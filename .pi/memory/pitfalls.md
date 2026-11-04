@@ -11,6 +11,7 @@ Append-only. Format: symptom → cause → fix.
 
 - **Clicking a pane doesn't focus it; can't type into subagent pane → tmux mouse is off by default.** Fix: think.ts enables mouse per-window (`set-window-option -t <window_id> mouse on`), window-scoped not global; `PI_THINKER_TMUX_MOUSE=0` to opt out.
 - **Result wasn't delivered until the pane was closed → delivery was tied to pane close, so the pane couldn't be closed without losing the result.** Fix: watch the child session JSONL (750 ms poll) and deliver as soon as `report` appears.
+- **Subagent `report` never shows in the parent terminal → pi was reloaded while a thinker pane was active (2026-11-05).** The reload killed the parent's in-flight `input` handler (the poll loop that delivers the report and returns focus). The child pane kept focus and its later reports had no listener. Not caused by memory.ts (child runs `-ne`; `think.ts` unchanged). Fix: don't reload pi while a thinker pane is active (wait for the report or close the pane); the next prompt spawns a fresh child and delivery works again (verified 2 reports). Optional hardening not applied: on `session_start`, deliver the latest unseen report from a live `.pi/thinker/` session.
 - **Typing a command via send-keys races pane shell startup → pane split runs the launch script directly (`split-window -d -v ... bash cmd-<stamp>.sh`), no send-keys.**
 
 ## General

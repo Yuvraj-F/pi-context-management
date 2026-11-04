@@ -185,6 +185,7 @@ async function runThinkerInteractive(
 	provider: string,
 	modelId: string,
 	ctx: ExtensionContext,
+	onLateReport?: (r: Report) => void,
 ): Promise<Result> {
 	// Session file + launch script live under .pi/thinker/ (project-local).
 	// Prepared BEFORE the pane exists so a failure here can't orphan a pane.
@@ -323,6 +324,25 @@ async function runThinkerInteractive(
 			`🧠 Thinker done — child pane ${pane} left open`,
 			"   Click the pane (or C-b o) to focus it · C-b & to close",
 		]);
+		// The pane stays open and the user may keep typing into it. Keep
+		// watching the session file so later reports are delivered too.
+		if (onLateReport) {
+			let seen = readSession(sessionFile)?.reports.length ?? 1;
+			void (async () => {
+				while (paneAlive(pane)) {
+					await sleep(1500);
+					const all = readSession(sessionFile)?.reports ?? [];
+					while (seen < all.length) {
+						try {
+							onLateReport(all[seen]);
+						} catch {
+							// best-effort
+						}
+						seen++;
+					}
+				}
+			})();
+		}
 		return { ok: true, report: completed };
 	}
 
@@ -337,7 +357,7 @@ async function runThinkerInteractive(
  */
 function readSession(
 	sessionFile: string,
-): { report?: Report; lastAssistantText: string } | null {
+): { report?: Report; reports: Report[]; lastAssistantText: string } | null {
 	let lines: string[];
 	try {
 		lines = readFileSync(sessionFile, "utf8").split("\n");
@@ -383,7 +403,10 @@ function readSession(
 			break;
 		}
 	}
-	return { report, lastAssistantText };
+	const reports = reportCalls
+		.filter((c) => !c.id || !failedIds.has(c.id))
+		.map((c) => c.report);
+	return { report, reports, lastAssistantText };
 }
 
 function extractFromSessionFile(sessionFile: string): Result {
@@ -745,6 +768,14 @@ export default function (pi: ExtensionAPI) {
 						provider,
 						modelId,
 						ctx,
+						(late) => {
+							const turn: Turn = {
+								prompt: "(follow-up typed in thinker pane)",
+								summary: late.findings,
+							};
+							turns.push(turn);
+							pi.appendEntry<Turn>("thinker-turn", turn);
+						},
 					);
 					applyResult(r, event.text);
 					// Keep the "done" widget up on success (it explains the pane

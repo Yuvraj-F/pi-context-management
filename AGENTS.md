@@ -10,6 +10,7 @@
 
 ## Decision-making
 
+- Be direct, decisive, and concise. Answer the exact question asked without exploring unnecessary 'what-ifs,' hypothetical edge cases, or tangential scenarios unless specifically requested. Do not include internal monologue, self-doubt, or meta-commentary like 'let me look at this again.' Deliver the best solution immediately and stop.
 - As soon as you have to make a decision or assumption, ask the user instead of silently choosing. Do not proceed past an ambiguity without confirmation.
 
 ## Sandbox: this directory only
