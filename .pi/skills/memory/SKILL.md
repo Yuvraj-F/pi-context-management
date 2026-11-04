@@ -6,8 +6,7 @@ description: Read/write protocol for the project memory store at .pi/memory/. Lo
 # memory — store protocol
 
 The per-turn contract and the generated index (`.pi/memory/INDEX.md`) are injected by
-`.pi/extensions/memory.ts`. This skill is the reference for writing. Spec:
-`.pi/memory/tasks/memory-mvp.md`.
+the memory extension. This skill is the reference for writing.
 
 ## Store layout (kind is determined by location)
 

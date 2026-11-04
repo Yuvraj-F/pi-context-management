@@ -27,4 +27,8 @@ Append-only. One entry per decision: date — what — why. Never delete; supers
 
 ## 2026-11-05 (limits raised)
 
-- **Index/rollup limits raised ~2.4x: body ≤120 lines AND ≤12288 bytes (was 50/5120), injection hard-truncate 16KB (was 7KB), rollup >15 done tasks → keep 8 (was 10 → 5).** Why: 5KB filled at ~20 findings, forcing manual archiving too early; 12KB ≈ 3k tokens per turn is still negligible vs context, and the 80% warn / 100% error scheme is unchanged. Constants in `.pi/extensions/memory.ts`; spec pins and design finding updated to match. Stale-task 14d and H2-join 360 unchanged.
+- **Index/rollup limits raised ~2.4x: body ≤120 lines AND ≤12288 bytes (was 50/5120), injection hard-truncate 16KB (was 7KB), rollup >15 done tasks → keep 8 (was 10 → 5).** Why: 5KB filled at ~20 findings, forcing manual archiving too early; 12KB ≈ 3k tokens per turn is still negligible vs context, and the 80% warn / 100% error scheme is unchanged. Constants in `ext/memory/index.ts`; spec pins and design finding updated to match. Stale-task 14d and H2-join 360 unchanged.
+
+## 2026-11-06 (portable memory)
+
+- **Memory extension moved to `ext/memory/` (index.ts + SKILL.md template + install.sh); installed globally by symlink; per-project via `/memory init`.** `install.sh` symlinks `ext/memory` into `~/.pi/agent/extensions/memory` (once per machine). `/memory init` in any project creates `.pi/memory/` (facts/decisions/pitfalls, findings/, tasks/, INDEX.md) and copies the skill to `.pi/skills/memory/SKILL.md`; idempotent, never overwrites. Extension is inert (no injection, no guards) in projects without `.pi/memory/`. Why: one code copy, no drift; project-relative paths keep contract/skill gate unchanged. Per-project only — no global store (user choice).
