@@ -27,13 +27,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 // ---- Pinned constants (Spec pins, finalized 2026-11-05) ----
 
 const STORE_REL = ".pi/memory";
-const BUDGET_LINES = 50; // index body budget (lines)
-const BUDGET_BYTES = 5120; // index body budget (~5KB; binds before the line cap)
+const BUDGET_LINES = 120; // index body budget (lines)
+const BUDGET_BYTES = 12288; // index body budget (~12KB ≈ 3k tokens; binds before the line cap)
 const BUDGET_WARN_RATIO = 0.8; // 80% → warn, 100% → error
-const INJECT_LIMIT_BYTES = 7 * 1024; // hard-truncate injected index at 7KB
+const INJECT_LIMIT_BYTES = 16 * 1024; // hard-truncate injected index at 16KB
 const H2_JOIN_MAX = 360; // catch-all H2 join: keep last titles ≤ this
-const ROLLUP_THRESHOLD = 10; // >10 done tasks → rollup
-const ROLLUP_KEEP = 5; // hysteresis: keep this many done tasks listed
+const ROLLUP_THRESHOLD = 15; // >15 done tasks → rollup
+const ROLLUP_KEEP = 8; // hysteresis: keep this many done tasks listed
 const STALE_TASK_DAYS = 14; // active task untouched this long → warn
 const LINT_CAP_PER_SIGNATURE = 2; // per distinct failure signature, per session
 const LINT_CAP_PER_PROMPT = 3; // per user prompt, reset at before_agent_start
@@ -181,7 +181,7 @@ function scanStore(_storeRoot: string): StoreEntry[] {
  * Order: `## Project` (root alphabetical, then findings/ by filename asc),
  * `## Tasks` (active before done, alphabetical by slug — never sort by
  * `updated`). H2 join: keep last titles ≤360 chars, prefix "… +K earlier · ";
- * any truncation → lint failure. Budget: ≤50 lines AND ≤5120 bytes.
+ * any truncation → lint failure. Budget: ≤120 lines AND ≤12288 bytes.
  * TODO.
  */
 function generateIndex(_entries: StoreEntry[]): string {

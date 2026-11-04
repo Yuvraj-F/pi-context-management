@@ -24,3 +24,7 @@ Append-only. One entry per decision: date — what — why. Never delete; supers
 ## 2026-11-05 (git workflow)
 
 - **Git repo initialised: `main` = project-directory state, memory implementation on `memory` branch.** `main` is committed as the pre-implementation baseline; all memory-system implementation commits go to `memory`. Never merge to `main` without explicit user permission — if there is a reason to merge, ask first. Why: keeps `main` a clean baseline so the memory work can be reviewed/reverted as a unit, and prevents unreviewed work landing on the baseline. Rule mirrored in AGENTS.md (always visible); `.pi/thinker/` (runtime session state) is git-ignored.
+
+## 2026-11-05 (limits raised)
+
+- **Index/rollup limits raised ~2.4x: body ≤120 lines AND ≤12288 bytes (was 50/5120), injection hard-truncate 16KB (was 7KB), rollup >15 done tasks → keep 8 (was 10 → 5).** Why: 5KB filled at ~20 findings, forcing manual archiving too early; 12KB ≈ 3k tokens per turn is still negligible vs context, and the 80% warn / 100% error scheme is unchanged. Constants in `.pi/extensions/memory.ts`; spec pins and design finding updated to match. Stale-task 14d and H2-join 360 unchanged.
