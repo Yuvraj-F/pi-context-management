@@ -1,12 +1,14 @@
 ---
-status: active
+status: done
 updated: 2026-11-05
+description: Memory MVP built: discovery skill plus enforcing extension (index, guards, lint, rollup, /memory)
 ---
 # memory-mvp
 goal: Implement the memory MVP — discovery skill + enforcing extension — so the .pi/memory/ store works without in-conversation knowledge.
 
 ## State
 
+- 2026-11-05: **Live dogfood done; task closed.** Rollup on a 17-done synthetic store with the local model: 9 archived, archive INDEX + main-index line, `rollup` telemetry + `memory-rollup` message. Lint cap test live: only 1 lint sent (caps ≤2/≤3 not exercised live; harness-verified). `/memory` verified by direct handler call only.
 - 2026-11-05: **Step 3f landed**: `/memory` command via `memoryStatus()` — plain text: entry/archived counts, budget % (lines/bytes), done tasks vs rollup threshold, fresh lint run (clean or per-failure message lines); shown with `ctx.ui.notify`. Verified by calling the handler on the real store (7%, 0 done, clean). Not verified in real pi UI. **Next**: live dogfood (rollup on a synthetic >15-done store; lint caps), then close the task.
 - 2026-11-05: **Step 3e landed**: rollup + archive — `scanArchive`, `generateArchiveIndex`, `rollup()` (done >15 → move oldest eligible by `updated` to `tasks/archive/` until 8 remain; collision → skip + `rollup-collision` lint), main index archive line (`N done tasks (oldest–latest)`), lint `archive-active/status/description/malformed`, `turn_end` runs rollup then re-snapshots + one `memory-rollup` message + `rollup` telemetry. Bash guard now allows a single plain `mv` to/from an `archive/` path (needed to undo a rollup). Verified in a fake-pi harness (17 done tasks, collision, active-in-archive) and 5 bash cases. Not verified live. **Next slice (3f)**: `/memory` command (plain text: budget %, done vs threshold, last lint), then live dogfood.
 - 2026-11-05: **Step 3d landed**: `turn_end` lint wiring — `snapshotStore`/`diffSnapshots` (path+mtime+size, INDEX.md excluded), null baseline lints pre-existing issues, unchanged → skip, failures sent via `pi.sendMessage` (customType `memory-lint`, display) capped ≤2/signature/session and ≤3/prompt (reset in before_agent_start), `lint` telemetry. Verified in a fake-pi harness on a store copy (clean baseline silent, no-change silent, bad finding flagged, 2nd flagged, 3rd capped). Not verified live: whether a steer message from the final turn_end triggers a follow-up turn (else it surfaces next prompt). **Next slice (3e)**: rollup + archive scan (+active-in-archive lint), then `/memory`, then live dogfood with the local model.
