@@ -442,13 +442,56 @@ function settleKnown(storeRoot: string, rawPath: string, cwd: string, known: Map
  * TODO.
  */
 function lintStore(
-  _entries: StoreEntry[],
-  _indexBody: string,
-  _today: string,
-  _changed: Set<string>,
+  entries: StoreEntry[],
+  indexBody: string,
+  today: string,
+  changed: Set<string>,
 ): LintFailure[] {
-  // TODO
-  return [];
+  const out: LintFailure[] = [];
+  const fail = (code: string, path: string, message: string) => out.push({ code, path, message });
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const PLACEHOLDER_RE = /^(various|misc|miscellaneous|etc\.?|todo|tbd|n\/a|notes?|stuff)$/i;
+
+  const b = indexBudget(indexBody);
+  if (b.ratio >= 1) {
+    fail("budget-error", "", `Index is over budget (${b.lines}/${BUDGET_LINES} lines, ${b.bytes}/${BUDGET_BYTES} bytes). Distill findings into curated files, then move them to findings/archive/.`);
+  } else if (b.ratio >= BUDGET_WARN_RATIO) {
+    fail("budget-warn", "", `Index is at ${Math.round(b.ratio * 100)}% of budget (${b.lines}/${BUDGET_LINES} lines, ${b.bytes}/${BUDGET_BYTES} bytes). Distill and archive old findings soon.`);
+  }
+
+  for (const e of entries) {
+    const p = e.path;
+    if (e.malformed) {
+      fail("malformed", p, `${p}: frontmatter is malformed. Fix it: a leading \`---\` block of single-line \`key: value\` pairs, closed by \`---\`.`);
+      continue; // other checks would be noise
+    }
+    if (!e.h1) fail("no-h1", p, `${p}: missing H1. Add a first line \`# <specific title>\` — it is the entry's name in the index.`);
+    if (joinH2s(e.h2).truncated) {
+      fail("h2-overflow", p, `${p}: too many H2 sections to list in the index. Split this file by topic into separate root *.md files.`);
+    }
+    if (e.kind === "catchall") {
+      if (Object.keys(e.meta).length) fail("catchall-frontmatter", p, `${p}: catch-all files take no frontmatter. Remove the leading \`---\` block.`);
+    } else if (e.kind === "finding") {
+      const d = e.meta.description;
+      if (!d) fail("finding-description", p, `${p}: missing \`description:\`. Add frontmatter \`description: <one specific line, 15–110 chars>\`.`);
+      else if (d.length < 15 || d.length > 110 || PLACEHOLDER_RE.test(d) || d === e.h1) {
+        fail("finding-description", p, `${p}: \`description:\` must be one specific line of 15–110 chars, not a placeholder, different from the H1 (now ${d.length} chars).`);
+      }
+      if (!FINDING_NAME_RE.test(p.split("/").pop() ?? "")) fail("finding-name", p, `${p}: rename to findings/YYYY-MM-DD-slug.md (lowercase, hyphens).`);
+    } else {
+      const st = e.meta.status;
+      const up = e.meta.updated;
+      if (st !== "active" && st !== "done") fail("task-status", p, `${p}: set frontmatter \`status: active\` or \`status: done\`.`);
+      if (!up || !DATE_RE.test(up)) fail("task-updated", p, `${p}: set frontmatter \`updated: ${today}\` (YYYY-MM-DD).`);
+      else if (changed.has(p) && up !== today) fail("task-updated", p, `${p}: you changed this task; set \`updated: ${today}\`.`);
+      if (st === "done" && !e.meta.description) fail("task-description", p, `${p}: done tasks need \`description: <one-line outcome>\` in frontmatter.`);
+      if (st === "active" && up && DATE_RE.test(up)) {
+        const days = Math.floor((Date.parse(today) - Date.parse(up)) / 86400000);
+        if (days >= STALE_TASK_DAYS) fail("task-stale", p, `${p}: active but untouched for ${days} days. Mark it \`status: done\` (with description) or update its State and \`updated: ${today}\`.`);
+      }
+    }
+  }
+  return out;
 }
 
 /**
