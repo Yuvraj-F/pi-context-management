@@ -20,8 +20,8 @@
  * instance can reuse the same code).
  */
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // ---- Pinned constants (Spec pins, finalized 2026-11-05) ----
@@ -315,6 +315,52 @@ function writeIndexIfChanged(dir: string, body: string): boolean {
 }
 
 /**
+ * Pin 4 (static rules only; prior-read `known` state is a later slice).
+ * Returns a block reason (rule + exact fix) or null to allow.
+ * Scope: store files minus tasks/<slug>/** artifacts and non-.md files.
+ */
+function guardCheck(storeRoot: string, tool: string, rawPath: string, cwd: string): string | null {
+  if (tool !== "write" && tool !== "edit") return null;
+  const real = (p: string): string => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return join(real(dirname(p)), p.slice(dirname(p).length + 1)); // missing leaf
+    }
+  };
+  let root: string;
+  let abs: string;
+  try {
+    root = real(resolve(storeRoot));
+    abs = real(resolve(cwd, rawPath.replace(/^@/, "")));
+  } catch {
+    return null; // cannot resolve → never fail closed
+  }
+  const rel = relative(root, abs).split("\\").join("/");
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null; // outside store
+  const parts = rel.split("/");
+  const name = parts[parts.length - 1];
+  if (name === "INDEX.md") {
+    return `${rel} is generated — never edit it. Edit the source file's H1/H2 titles or frontmatter instead; the index regenerates next turn.`;
+  }
+  if (parts[0] === "tasks" && parts.length > 2 && parts[1] !== ARCHIVE_SLUG) return null; // artifacts
+  if (!name.endsWith(".md")) return null;
+  const layout =
+    "Memory layout: findings/YYYY-MM-DD-slug.md · tasks/<slug>.md · tasks/<slug>/** (artifacts) · root *.md (catch-all).";
+  if (tool === "write") {
+    if (existsSync(abs)) {
+      return `\`write\` over existing store file ${rel} is not allowed. Use the read tool on it, then \`edit\` in place (supersede, don't delete).`;
+    }
+    const ok =
+      (parts.length === 1) ||
+      (parts[0] === "findings" && parts.length === 2 && FINDING_NAME_RE.test(name)) ||
+      (parts[0] === "tasks" && parts.length === 2 && TASK_SLUG_RE.test(name) && name !== `${ARCHIVE_SLUG}.md`);
+    if (!ok) return `New file ${rel} does not match the store layout. ${layout}`;
+  }
+  return null;
+}
+
+/**
  * Lint checklist (all warn, none block; message = rule + exact fix):
  *   budget (80% warn / 100% error) · frontmatter per kind · finding description
  *   (present, 15–110 chars, non-placeholder, ≠ H1) · task status/updated
@@ -409,22 +455,20 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  pi.on("tool_call", (event, _ctx) => {
-    // TODO (pin 4): guard store paths (realpath-resolved), excluding
-    // tasks/<slug>/** artifacts. Every block message states the rule + the
-    // exact fix:
-    //  - read   → known[realpath] = hash (any read, incl. offset/limit)
-    //  - write  → over existing store file: ALWAYS block ("use edit");
-    //             new file: path must match findings/YYYY-MM-DD-*.md,
-    //             tasks/<slug>.md, tasks/<slug>/**, or root *.md — otherwise
-    //             block and name the layout
-    //  - edit   → generated INDEX.md: always block ("edit the source file's
-    //             H2s or frontmatter instead"); store files: block unless
-    //             known[realpath] === current hash (missing → "read it first";
-    //             mismatch → "changed since you last read it; re-read, retry")
-    //  - settle known from this turn's own allowed writes (next tool_call /
-    //    turn_end); telemetry(pi, "block", {...}).
-    void event;
+  pi.on("tool_call", (event, ctx) => {
+    // Pin 4, static rules. TODO next slice: read → known[realpath]=hash;
+    // edit gated on known === current hash; settle known after own writes.
+    try {
+      const input = event.input as { path?: unknown };
+      if (typeof input?.path !== "string") return;
+      const reason = guardCheck(storeRootOf(ctx.cwd), event.toolName, input.path, ctx.cwd);
+      if (reason) {
+        telemetry(pi, "block", { tool: event.toolName, path: input.path });
+        return { block: true, reason };
+      }
+    } catch {
+      // guard must never break a tool call
+    }
   });
 
   pi.on("turn_end", (_event, _ctx) => {
