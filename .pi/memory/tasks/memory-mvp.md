@@ -5,8 +5,10 @@ goal: Implement the memory MVP — discovery skill + enforcing extension — so 
 ## State
 
 - 2026-11-05: Spec pins **finalized** — second opinions (`claude_spec_pins_answer.md`, `gemini_spec_pins_answer.md`, see Appendix) reconciled; all 6 pins decided, no open conflicts; `Next steps` + `Spec pins` below cite final text. Implementation-ready.
+- 2026-11-05: **Skeleton created**: `.pi/extensions/memory.ts` (pinned constants, store-model API stubs, hook registrations for `session_start`/`session_before_compact`/`before_agent_start`/`tool_call`/`turn_end`, `/memory` stub — loads and registers cleanly under Node type stripping) + `.pi/skills/memory/SKILL.md` (frontmatter + stubbed protocol sections). Remaining build order per Next steps: store upgrade (step 1) → store model + index generation → injection → write guard → lint → rollup.
+- 2026-11-05: Verified: extension loads via plain ESM `import()` under Node v22.23.4 (type stripping) — all 5 hooks + `/memory` registered. Keep the extension in erasable-only TS.
+- 2026-11-05: Observed an external edit to `INDEX.md` mid-session (line changed between reads) → store files can change underfoot; snapshot-diff + known-map logic (pins 3–4) is required, not over-engineering.
 - Store still hand-maintained, protocol prose-only inside INDEX.md until the build lands. Step 1 converts this file's `status:` line into a leading `---` frontmatter block (+`updated:`, `description:` when done) and adds finding `description:`s.
-- Not yet created: `.pi/skills/memory/`, `.pi/extensions/memory.ts`.
 
 ## Next steps (build plan — cites final Spec pins)
 
