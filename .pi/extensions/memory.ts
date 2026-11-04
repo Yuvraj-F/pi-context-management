@@ -20,7 +20,7 @@
  * instance can reuse the same code).
  */
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -200,6 +200,41 @@ function scanStore(storeRoot: string): StoreEntry[] {
     }
   }
   return out;
+}
+
+/** Pin 3: path+mtime+size of scanned store files (generated INDEX.md excluded by scanStore's filter). */
+function snapshotStore(storeRoot: string): Snapshot {
+  const snap: Snapshot = new Map();
+  for (const dir of ["", "findings", "tasks"]) {
+    const abs = dir ? join(storeRoot, dir) : storeRoot;
+    if (!existsSync(abs)) continue;
+    for (const d of readdirSync(abs, { withFileTypes: true })) {
+      if (!d.isFile() || !d.name.endsWith(".md") || d.name === "INDEX.md") continue;
+      try {
+        const st = statSync(join(abs, d.name));
+        snap.set(dir ? `${dir}/${d.name}` : d.name, { mtime: st.mtimeMs, size: st.size });
+      } catch {
+        // vanished mid-scan → skip
+      }
+    }
+  }
+  return snap;
+}
+
+/** Paths added or modified between two snapshots. */
+function diffSnapshots(prev: Snapshot, cur: Snapshot): Set<string> {
+  const ch = new Set<string>();
+  for (const [p, v] of cur) {
+    const o = prev.get(p);
+    if (!o || o.mtime !== v.mtime || o.size !== v.size) ch.add(p);
+  }
+  return ch;
+}
+
+function localDate(): string {
+  const d = new Date();
+  const z = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
 }
 
 /** Codepoint comparison (deterministic, locale-independent). */
@@ -543,6 +578,7 @@ export default function (pi: ExtensionAPI) {
   let lastGoodBody: string | null = null;
 
   pi.on("before_agent_start", (event, ctx) => {
+    sentThisPrompt = 0;
     const root = storeRootOf(ctx.cwd);
     const sections = event.systemPromptOptions.sections;
     if (!existsSync(root)) {
@@ -617,17 +653,41 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  pi.on("turn_end", (_event, _ctx) => {
-    // TODO:
-    //  1. Snapshot store files (paths + mtime + size, excluding generated
-    //     INDEX files) → re-baseline after our own fs writes.
-    //  2. Initial snapshot null → first turn lints pre-existing violations.
-    //     Otherwise compare vs last turn; no change → skip.
-    //  3. Lint → pi.sendMessage failures, capped: ≤2 per signature per
-    //     session AND ≤3 per prompt (reset at before_agent_start).
-    //  4. Rollup (pin 5): move + regenerate archive INDEX + re-snapshot +
-    //     one sendMessage ("archived N done tasks → tasks/archive/").
-    //  5. telemetry: lint failures, rollups.
+  // Lint state (pin 3): null baseline → first turn_end lints pre-existing issues.
+  let lastSnap: Snapshot | null = null;
+  const sentPerSig = new Map<string, number>();
+  let sentThisPrompt = 0;
+
+  pi.on("turn_end", (_event, ctx) => {
+    try {
+      const root = storeRootOf(ctx.cwd);
+      if (!existsSync(root)) return;
+      const cur = snapshotStore(root);
+      const changed = lastSnap ? diffSnapshots(lastSnap, cur) : new Set<string>();
+      if (lastSnap && changed.size === 0 && cur.size === lastSnap.size) return; // nothing changed
+      lastSnap = cur;
+      const entries = scanStore(root);
+      const failures = lintStore(entries, generateIndex(entries), localDate(), changed);
+      if (!failures.length) return;
+      telemetry(pi, "lint", { codes: failures.map((f) => `${f.code}:${f.path}`) });
+      const fresh = failures
+        .filter((f) => (sentPerSig.get(`${f.code}|${f.path}`) ?? 0) < LINT_CAP_PER_SIGNATURE)
+        .slice(0, Math.max(0, LINT_CAP_PER_PROMPT - sentThisPrompt));
+      if (!fresh.length) return;
+      for (const f of fresh) {
+        const k = `${f.code}|${f.path}`;
+        sentPerSig.set(k, (sentPerSig.get(k) ?? 0) + 1);
+      }
+      sentThisPrompt += fresh.length;
+      pi.sendMessage({
+        customType: "memory-lint",
+        content: `Memory store lint — fix these:\n${fresh.map((f) => `- ${f.message}`).join("\n")}`,
+        display: true,
+      });
+      // TODO (rollup, pin 5): after lint, rollup(root, entries) + re-snapshot + one sendMessage.
+    } catch {
+      // lint must never break a turn
+    }
   });
 
   pi.registerCommand("memory", {
