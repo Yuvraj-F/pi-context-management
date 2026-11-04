@@ -636,6 +636,26 @@ function telemetry(
   }
 }
 
+/** Plain-text status for `/memory`: budget, done vs rollup threshold, fresh lint. */
+function memoryStatus(root: string, today: string): string {
+  if (!existsSync(root)) return "memory: no store at .pi/memory/";
+  const entries = scanStore(root);
+  const archive = scanArchive(root);
+  const body = generateIndex(entries, archive);
+  const b = indexBudget(body);
+  const done = entries.filter((e) => !e.malformed && e.meta.status === "done").length;
+  const archived = archive.filter((e) => e.meta.status === "done").length;
+  const failures = lintStore(entries, body, today, new Set<string>(), archive, []);
+  const out = [
+    `Memory store (${entries.length} entries, ${archived} archived)`,
+    `Budget: ${Math.round(b.ratio * 100)}% (${b.lines}/${BUDGET_LINES} lines, ${b.bytes}/${BUDGET_BYTES} bytes)`,
+    `Done tasks: ${done} (rollup when >${ROLLUP_THRESHOLD}, keeps ${ROLLUP_KEEP})`,
+    failures.length ? `Lint: ${failures.length} issue(s)` : "Lint: clean",
+    ...failures.map((f) => `- ${f.message}`),
+  ];
+  return out.join("\n");
+}
+
 // ---- Extension factory ----
 
 export default function (pi: ExtensionAPI) {
@@ -793,8 +813,13 @@ export default function (pi: ExtensionAPI) {
     description:
       "Memory store status: index budget %, done tasks vs rollup threshold, last lint.",
     handler: async (_args, ctx) => {
-      // TODO (plain text): budget %, done count vs threshold, last lint result.
-      ctx.ui.notify("memory: not implemented yet (skeleton)", "info");
+      let text: string;
+      try {
+        text = memoryStatus(storeRootOf(ctx.cwd), localDate());
+      } catch (err) {
+        text = `memory: status failed (${err instanceof Error ? err.message : String(err)})`;
+      }
+      ctx.ui.notify(text, "info");
     },
   });
 }
