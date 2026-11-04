@@ -314,13 +314,20 @@ function writeIndexIfChanged(dir: string, body: string): boolean {
   return true;
 }
 
+type StorePath = {
+  abs: string;
+  rel: string; // store-root-relative, "/" separators
+  parts: string[];
+  name: string;
+  scope: "index" | "store"; // "store" = guarded .md file (not artifacts / non-md)
+};
+
 /**
- * Pin 4 (static rules only; prior-read `known` state is a later slice).
- * Returns a block reason (rule + exact fix) or null to allow.
- * Scope: store files minus tasks/<slug>/** artifacts and non-.md files.
+ * Resolve a tool path against the store (realpath, missing leaf ok).
+ * Returns null when outside the store, an artifact (tasks/<slug>/**), a
+ * non-.md file, or unresolvable (never fail closed).
  */
-function guardCheck(storeRoot: string, tool: string, rawPath: string, cwd: string): string | null {
-  if (tool !== "write" && tool !== "edit") return null;
+function classifyStorePath(storeRoot: string, rawPath: string, cwd: string): StorePath | null {
   const real = (p: string): string => {
     try {
       return realpathSync(p);
@@ -334,30 +341,76 @@ function guardCheck(storeRoot: string, tool: string, rawPath: string, cwd: strin
     root = real(resolve(storeRoot));
     abs = real(resolve(cwd, rawPath.replace(/^@/, "")));
   } catch {
-    return null; // cannot resolve → never fail closed
+    return null;
   }
   const rel = relative(root, abs).split("\\").join("/");
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null; // outside store
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
   const parts = rel.split("/");
   const name = parts[parts.length - 1];
-  if (name === "INDEX.md") {
+  if (name === "INDEX.md") return { abs, rel, parts, name, scope: "index" };
+  if (parts[0] === "tasks" && parts.length > 2 && parts[1] !== ARCHIVE_SLUG) return null;
+  if (!name.endsWith(".md")) return null;
+  return { abs, rel, parts, name, scope: "store" };
+}
+
+/**
+ * Pin 4: returns a block reason (rule + exact fix) or null to allow.
+ * `known` = realpath → content hash of the last version the model read/wrote.
+ */
+function guardCheck(
+  storeRoot: string,
+  tool: string,
+  rawPath: string,
+  cwd: string,
+  known: Map<string, string>,
+): string | null {
+  if (tool !== "write" && tool !== "edit") return null;
+  const sp = classifyStorePath(storeRoot, rawPath, cwd);
+  if (!sp) return null;
+  const { abs, rel, parts, name } = sp;
+  if (sp.scope === "index") {
     return `${rel} is generated — never edit it. Edit the source file's H1/H2 titles or frontmatter instead; the index regenerates next turn.`;
   }
-  if (parts[0] === "tasks" && parts.length > 2 && parts[1] !== ARCHIVE_SLUG) return null; // artifacts
-  if (!name.endsWith(".md")) return null;
-  const layout =
-    "Memory layout: findings/YYYY-MM-DD-slug.md · tasks/<slug>.md · tasks/<slug>/** (artifacts) · root *.md (catch-all).";
   if (tool === "write") {
     if (existsSync(abs)) {
       return `\`write\` over existing store file ${rel} is not allowed. Use the read tool on it, then \`edit\` in place (supersede, don't delete).`;
     }
     const ok =
-      (parts.length === 1) ||
+      parts.length === 1 ||
       (parts[0] === "findings" && parts.length === 2 && FINDING_NAME_RE.test(name)) ||
       (parts[0] === "tasks" && parts.length === 2 && TASK_SLUG_RE.test(name) && name !== `${ARCHIVE_SLUG}.md`);
-    if (!ok) return `New file ${rel} does not match the store layout. ${layout}`;
+    if (!ok) {
+      return `New file ${rel} does not match the store layout. Memory layout: findings/YYYY-MM-DD-slug.md · tasks/<slug>.md · tasks/<slug>/** (artifacts) · root *.md (catch-all).`;
+    }
+    return null;
+  }
+  // edit: needs a prior read whose content still matches the file on disk
+  if (!existsSync(abs)) return null; // the edit tool reports the missing file itself
+  let cur: string;
+  try {
+    cur = hashFile(abs);
+  } catch {
+    return null;
+  }
+  const seen = known.get(abs);
+  if (seen === undefined) {
+    return `Read ${rel} with the read tool before editing it (\`cat\` via bash doesn't count), then retry the edit.`;
+  }
+  if (seen !== cur) {
+    return `${rel} changed since you last read it (another process wrote it). Re-read it with the read tool, then retry the edit.`;
   }
   return null;
+}
+
+/** Record the current content hash of a guarded store file as known. */
+function settleKnown(storeRoot: string, rawPath: string, cwd: string, known: Map<string, string>): void {
+  const sp = classifyStorePath(storeRoot, rawPath, cwd);
+  if (!sp || sp.scope !== "store" || !existsSync(sp.abs)) return;
+  try {
+    known.set(sp.abs, hashFile(sp.abs));
+  } catch {
+    // unreadable → leave unknown
+  }
 }
 
 /**
@@ -456,18 +509,36 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", (event, ctx) => {
-    // Pin 4, static rules. TODO next slice: read → known[realpath]=hash;
-    // edit gated on known === current hash; settle known after own writes.
     try {
       const input = event.input as { path?: unknown };
       if (typeof input?.path !== "string") return;
-      const reason = guardCheck(storeRootOf(ctx.cwd), event.toolName, input.path, ctx.cwd);
+      const root = storeRootOf(ctx.cwd);
+      if (event.toolName === "read") {
+        settleKnown(root, input.path, ctx.cwd, known); // any read (incl. offset/limit)
+        return;
+      }
+      const reason = guardCheck(root, event.toolName, input.path, ctx.cwd, known);
       if (reason) {
         telemetry(pi, "block", { tool: event.toolName, path: input.path });
         return { block: true, reason };
       }
     } catch {
       // guard must never break a tool call
+    }
+  });
+
+  // Own successful writes/edits settle the known hash (no friction on
+  // consecutive own edits; external changes still mismatch).
+  pi.on("tool_result", (event, ctx) => {
+    try {
+      if (event.isError) return;
+      if (event.toolName !== "write" && event.toolName !== "edit") return;
+      const input = event.input as { path?: unknown };
+      if (typeof input?.path === "string") {
+        settleKnown(storeRootOf(ctx.cwd), input.path, ctx.cwd, known);
+      }
+    } catch {
+      // never break a turn
     }
   });
 
