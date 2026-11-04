@@ -19,6 +19,12 @@
 - No scratch files in `/tmp` or anywhere else — any temporary output must live inside this project directory.
 - Avoid commands that modify global state outside this directory (package installs into system/user paths, env changes, git config, etc.) unless the user explicitly asks for it.
 
+## Git
+
+- `main` represents the state of this project directory — a clean baseline, not a work area.
+- All memory-system implementation happens on the `memory` branch.
+- Never merge to `main` unless the user explicitly asks. If you have a reason to merge to `main`, ask first — don't merge otherwise.
+
 ## Reading strategy
 
 - For large files (roughly >1000 lines or >50KB), use `read_fresh` with a specific question instead of `read`. This reads the file in a fresh context and returns only the concise answer, avoiding context bloat.

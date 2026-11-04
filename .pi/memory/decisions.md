@@ -20,3 +20,7 @@ Append-only. One entry per decision: date — what — why. Never delete; supers
 ## 2026-11-05 (task layer)
 
 - **Task layer adopted inside the same store** — `tasks/<slug>.md`, one file per subgoal, entries listed under `## Tasks` in INDEX.md with visible status. Why: gives the agent per-task working memory (resume without re-exploration) without a second index/protocol surface. State/Next steps overwrite; Findings/Decisions append, dated; distilled into curated sections at completion.
+
+## 2026-11-05 (git workflow)
+
+- **Git repo initialised: `main` = project-directory state, memory implementation on `memory` branch.** `main` is committed as the pre-implementation baseline; all memory-system implementation commits go to `memory`. Never merge to `main` without explicit user permission — if there is a reason to merge, ask first. Why: keeps `main` a clean baseline so the memory work can be reviewed/reverted as a unit, and prevents unreviewed work landing on the baseline. Rule mirrored in AGENTS.md (always visible); `.pi/thinker/` (runtime session state) is git-ignored.
