@@ -20,7 +20,7 @@
  * instance can reuse the same code).
  */
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -202,6 +202,38 @@ function scanStore(storeRoot: string): StoreEntry[] {
   return out;
 }
 
+/** Entries of tasks/archive/*.md (pin 5), read like tasks. Missing dir → []. */
+function scanArchive(storeRoot: string): StoreEntry[] {
+  const abs = join(storeRoot, "tasks", ARCHIVE_SLUG);
+  if (!existsSync(abs)) return [];
+  const out: StoreEntry[] = [];
+  const names = readdirSync(abs, { withFileTypes: true })
+    .filter((d) => d.isFile() && d.name.endsWith(".md") && d.name !== "INDEX.md")
+    .map((d) => d.name)
+    .sort(cmp);
+  for (const name of names) {
+    const path = `tasks/${ARCHIVE_SLUG}/${name}`;
+    try {
+      const fm = parseFrontmatter(readFileSync(join(abs, name), "utf8"));
+      const hd = extractHeadings(fm.body);
+      out.push({ path, kind: "task", h1: hd.h1, h2: hd.h2, meta: fm.meta, malformed: fm.malformed });
+    } catch {
+      out.push({ path, kind: "task", h1: null, h2: [], meta: {}, malformed: true });
+    }
+  }
+  return out;
+}
+
+/** Pin 5: tasks/archive/INDEX.md body, one line per archived task. */
+function generateArchiveIndex(archive: StoreEntry[]): string {
+  const lines = [...archive].sort((a, b) => cmp(a.path, b.path)).map((e) => {
+    const upd = e.meta.updated ? ` (updated ${e.meta.updated})` : "";
+    const desc = e.meta.description ? ` — ${e.meta.description}` : "";
+    return `- [${entryName(e)}](${e.path}) — ${e.meta.status || "unknown"}${upd}${desc}`;
+  });
+  return lines.length ? lines.join("\n") + "\n" : "";
+}
+
 /** Pin 3: path+mtime+size of scanned store files (generated INDEX.md excluded by scanStore's filter). */
 function snapshotStore(storeRoot: string): Snapshot {
   const snap: Snapshot = new Map();
@@ -278,7 +310,7 @@ function entryName(e: StoreEntry): string {
  * Order: `## Project` (root alphabetical, then findings/ by filename asc),
  * `## Tasks` (active before done, alphabetical by slug). Empty sections omitted.
  */
-function generateIndex(entries: StoreEntry[]): string {
+function generateIndex(entries: StoreEntry[], archive: StoreEntry[] = []): string {
   const link = (e: StoreEntry) => `[${entryName(e)}](${e.path})`;
   const project: string[] = [];
   const root = entries.filter((e) => e.kind === "catchall").sort((a, b) => cmp(a.path, b.path));
@@ -300,6 +332,12 @@ function generateIndex(entries: StoreEntry[]): string {
     const desc = status === "done" && e.meta.description ? ` — ${e.meta.description}` : "";
     return `- ${link(e)} — ${status}${upd}${desc}`;
   });
+  const archDone = archive.filter((e) => e.meta.status === "done");
+  if (archDone.length) {
+    const ds = archDone.map((e) => e.meta.updated).filter((d): d is string => !!d).sort(cmp);
+    const range = ds.length ? ` (${ds[0]}–${ds[ds.length - 1]})` : "";
+    taskLines.push(`- [archive](tasks/${ARCHIVE_SLUG}/INDEX.md) — ${archDone.length} done tasks${range}`);
+  }
   const parts: string[] = [];
   if (project.length) parts.push(["## Project", "", ...project].join("\n"));
   if (taskLines.length) parts.push(["## Tasks", "", ...taskLines].join("\n"));
@@ -451,6 +489,9 @@ function guardCheck(
  */
 function bashStoreWriteCheck(command: string): string | null {
   if (!/\.pi\/memory\b/.test(command)) return null;
+  // Archive moves (rollup undo, manual findings archiving) are legitimate: one plain `mv`.
+  const mv = /^\s*(?:mkdir -p \S+\s*&&\s*)?mv\s+(?:-\S+\s+)?(\S+)\s+(\S+)\s*$/.exec(command);
+  if (mv && /(^|\/)archive(\/|$)/.test(`${mv[1]} ${mv[2]}`) && !/INDEX\.md/.test(command)) return null;
   const c = command.replace(/\d*>&\d+/g, "").replace(/\d*>>?\s*\/dev\/null/g, "");
   if (!/>|\btee\b|\bsed\s+(-\S*\s+)*-\S*i|\bperl\s+-\S*i|\b(mv|rm|cp|truncate|dd|install|ln)\b/.test(c)) return null;
   return `Don't modify the memory store through bash (it skips the store guards). Read ${SKILL_PATH}, read the file with the read tool, then use the \`edit\` tool.`;
@@ -481,6 +522,8 @@ function lintStore(
   indexBody: string,
   today: string,
   changed: Set<string>,
+  archive: StoreEntry[] = [],
+  skipped: string[] = [],
 ): LintFailure[] {
   const out: LintFailure[] = [];
   const fail = (code: string, path: string, message: string) => out.push({ code, path, message });
@@ -526,6 +569,16 @@ function lintStore(
       }
     }
   }
+  for (const e of archive) {
+    const p = e.path;
+    if (e.malformed) fail("malformed", p, `${p}: frontmatter is malformed. Fix it: a leading \`---\` block of single-line \`key: value\` pairs, closed by \`---\`.`);
+    else if (e.meta.status === "active") fail("archive-active", p, `${p}: active task inside tasks/archive/. Move it back: mv .pi/memory/${p} .pi/memory/tasks/`);
+    else if (e.meta.status !== "done") fail("archive-status", p, `${p}: archived tasks need \`status: done\` in frontmatter.`);
+    else if (!e.meta.description) fail("archive-description", p, `${p}: archived tasks need \`description: <one-line outcome>\` in frontmatter.`);
+  }
+  for (const p of skipped) {
+    fail("rollup-collision", p, `${p}: cannot archive, tasks/archive/ already has a file with that name. Rename one of them.`);
+  }
   return out;
 }
 
@@ -537,9 +590,36 @@ function lintStore(
  * tasks/archive/INDEX.md; return the one-line user message, or null.
  * TODO.
  */
-function rollup(_storeRoot: string, _entries: StoreEntry[]): string | null {
-  // TODO (pin 5)
-  return null;
+function rollup(
+  storeRoot: string,
+  entries: StoreEntry[],
+): { message: string | null; skipped: string[] } {
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const done = entries.filter((e) => e.kind === "task" && e.meta.status === "done");
+  if (done.length <= ROLLUP_THRESHOLD) return { message: null, skipped: [] };
+  const eligible = done
+    .filter((e) => !e.malformed && e.h1 && e.meta.description && DATE_RE.test(e.meta.updated ?? ""))
+    .sort((a, b) => cmp(a.meta.updated, b.meta.updated) || cmp(a.path, b.path));
+  const dir = join(storeRoot, "tasks", ARCHIVE_SLUG);
+  const skipped: string[] = [];
+  let moved = 0;
+  let remaining = done.length;
+  for (const e of eligible) {
+    if (remaining <= ROLLUP_KEEP) break;
+    const dest = join(dir, e.path.slice("tasks/".length));
+    if (existsSync(dest)) {
+      skipped.push(e.path);
+      continue;
+    }
+    mkdirSync(dir, { recursive: true });
+    renameSync(join(storeRoot, e.path), dest);
+    moved++;
+    remaining--;
+  }
+  if (moved === 0) return { message: null, skipped };
+  const arch = scanArchive(storeRoot);
+  writeIndexIfChanged(dir, generateArchiveIndex(arch));
+  return { message: `Memory rollup: archived ${moved} done tasks → tasks/archive/ (listed in tasks/archive/INDEX.md).`, skipped };
 }
 
 // ---- Telemetry (graduation signal) ----
@@ -588,7 +668,7 @@ export default function (pi: ExtensionAPI) {
     let body: string;
     try {
       const entries = scanStore(root);
-      body = generateIndex(entries);
+      body = generateIndex(entries, scanArchive(root));
       lastGoodBody = body;
       try {
         writeIndexIfChanged(root, body); // committed view; best-effort
@@ -666,8 +746,28 @@ export default function (pi: ExtensionAPI) {
       const changed = lastSnap ? diffSnapshots(lastSnap, cur) : new Set<string>();
       if (lastSnap && changed.size === 0 && cur.size === lastSnap.size) return; // nothing changed
       lastSnap = cur;
-      const entries = scanStore(root);
-      const failures = lintStore(entries, generateIndex(entries), localDate(), changed);
+      let entries = scanStore(root);
+      let archive = scanArchive(root);
+      let skipped: string[] = [];
+      try {
+        const r = rollup(root, entries);
+        skipped = r.skipped;
+        if (r.message) {
+          entries = scanStore(root);
+          archive = scanArchive(root);
+          lastSnap = snapshotStore(root); // re-baseline after our own fs moves
+          try {
+            writeIndexIfChanged(root, generateIndex(entries, archive));
+          } catch {
+            // best-effort
+          }
+          telemetry(pi, "rollup", { message: r.message });
+          pi.sendMessage({ customType: "memory-rollup", content: r.message, display: true });
+        }
+      } catch {
+        // rollup must never break a turn
+      }
+      const failures = lintStore(entries, generateIndex(entries, archive), localDate(), changed, archive, skipped);
       if (!failures.length) return;
       telemetry(pi, "lint", { codes: failures.map((f) => `${f.code}:${f.path}`) });
       const fresh = failures
@@ -684,7 +784,6 @@ export default function (pi: ExtensionAPI) {
         content: `Memory store lint — fix these:\n${fresh.map((f) => `- ${f.message}`).join("\n")}`,
         display: true,
       });
-      // TODO (rollup, pin 5): after lint, rollup(root, entries) + re-snapshot + one sendMessage.
     } catch {
       // lint must never break a turn
     }
