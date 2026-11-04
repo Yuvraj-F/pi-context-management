@@ -1,3 +1,6 @@
+---
+description: Spec for this store: layout, read/write protocol, task layer, review outcomes, backlog
+---
 # memory system design
 
 Spec, 2026-11-04. For this store and any future global store. Storage = markdown files; the index is the cheap layer of long-term memory.

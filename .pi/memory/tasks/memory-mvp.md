@@ -1,9 +1,13 @@
-# memory-mvp
+---
 status: active
+updated: 2026-11-05
+---
+# memory-mvp
 goal: Implement the memory MVP — discovery skill + enforcing extension — so the .pi/memory/ store works without in-conversation knowledge.
 
 ## State
 
+- 2026-11-05: **Steps 1–3a landed** (commit on `memory`): store upgraded to pin-2 frontmatter; `memory.ts` now has parseFrontmatter, extractHeadings, scanStore, joinH2s, generateIndex, indexBudget, truncateForInjection, writeIndexIfChanged, and a working `before_agent_start` (injects contract + generated index as `sections.memory`, write-trigger as `sections.memory_write_hint`, rewrites INDEX.md on change, telemetry via appendEntry). SKILL.md body filled. Verified with a fake-pi harness (deterministic re-generation, 1.7KB injection). **Not yet**: write guard, lint, rollup, `/memory`, budget warnings, real-pi dogfood (needs pi restart/reload to load the hook). Next: write guard (cheap rules first: block `write` over existing store file, block INDEX.md edits).
 - 2026-11-05: Spec pins **finalized** — second opinions (`claude_spec_pins_answer.md`, `gemini_spec_pins_answer.md`, see Appendix) reconciled; all 6 pins decided, no open conflicts; `Next steps` + `Spec pins` below cite final text. Implementation-ready.
 - 2026-11-05: **Skeleton created**: `.pi/extensions/memory.ts` (pinned constants, store-model API stubs, hook registrations for `session_start`/`session_before_compact`/`before_agent_start`/`tool_call`/`turn_end`, `/memory` stub — loads and registers cleanly under Node type stripping) + `.pi/skills/memory/SKILL.md` (frontmatter + stubbed protocol sections). Remaining build order per Next steps: store upgrade (step 1) → store model + index generation → injection → write guard → lint → rollup.
 - 2026-11-05: Verified: extension loads via plain ESM `import()` under Node v22.23.4 (type stripping) — all 5 hooks + `/memory` registered. Keep the extension in erasable-only TS.

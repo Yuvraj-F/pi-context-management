@@ -20,7 +20,7 @@
  * instance can reuse the same code).
  */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -152,7 +152,9 @@ function extractHeadings(body: string): { h1: string | null; h2: string[] } {
       continue;
     }
     m = /^## +(.+?)\s*#*\s*$/.exec(line);
-    if (m) h2.push(m[1].trim().replace(/^\d{4}-\d{2}-\d{2}\s+/, ""));
+    if (m) h2.push(
+        m[1].trim().replace(/^\d{4}-\d{2}-\d{2}\s+/, "").replace(/^\((.*)\)$/, "$1"),
+      );
   }
   return { h1, h2 };
 }
@@ -162,41 +164,154 @@ function extractHeadings(body: string): { h1: string | null; h2: string[] } {
  *   root *.md (except INDEX.md)          → catch-all
  *   findings/*.md                         → finding
  *   tasks/<slug>.md                       → task
- * Excluded from scan/indexing: INDEX.md, tasks/<slug>/** artifacts,
- * <dir>/archive/** (archive files keep frontmatter, integrity-linted).
- * TODO.
+ * Excluded: INDEX.md, tasks/<slug>/** artifacts, <dir>/archive/** (only
+ * top-level *.md files of each dir are read, so subdirs are skipped).
+ * A per-file parse problem yields a `malformed` entry, never a dropped one.
  */
-function scanStore(_storeRoot: string): StoreEntry[] {
-  // TODO (pins 1, 2)
-  return [];
+function scanStore(storeRoot: string): StoreEntry[] {
+  const out: StoreEntry[] = [];
+  const dirs: Array<[string, StoreKind]> = [
+    ["", "catchall"],
+    ["findings", "finding"],
+    ["tasks", "task"],
+  ];
+  for (const [dir, kind] of dirs) {
+    const abs = dir ? join(storeRoot, dir) : storeRoot;
+    if (!existsSync(abs)) continue;
+    const names = readdirSync(abs, { withFileTypes: true })
+      .filter((d) => d.isFile() && d.name.endsWith(".md") && d.name !== "INDEX.md")
+      .map((d) => d.name)
+      .sort(cmp);
+    for (const name of names) {
+      const path = dir ? `${dir}/${name}` : name;
+      let text = "";
+      try {
+        text = readFileSync(join(abs, name), "utf8");
+      } catch {
+        out.push({ path, kind, h1: null, h2: [], meta: {}, malformed: true });
+        continue;
+      }
+      const fm = parseFrontmatter(text);
+      const hd = extractHeadings(fm.body);
+      out.push({ path, kind, h1: hd.h1, h2: hd.h2, meta: fm.meta, malformed: fm.malformed });
+    }
+  }
+  return out;
+}
+
+/** Codepoint comparison (deterministic, locale-independent). */
+function cmp(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Pin 1: H2 join — keep the LAST titles that fit ≤ H2_JOIN_MAX chars,
+ * prefix "… +K earlier · " when older titles are dropped.
+ */
+function joinH2s(titles: string[]): { text: string; truncated: boolean } {
+  const SEP = " · ";
+  const full = titles.join(SEP);
+  if (full.length <= H2_JOIN_MAX) return { text: full, truncated: false };
+  const kept: string[] = [];
+  let len = 0;
+  for (let i = titles.length - 1; i >= 0; i--) {
+    const add = titles[i].length + (kept.length ? SEP.length : 0);
+    const prefix = `… +${i + 1} earlier${SEP}`.length;
+    if (len + add + prefix > H2_JOIN_MAX && kept.length) break;
+    kept.unshift(titles[i]);
+    len += add;
+  }
+  const dropped = titles.length - kept.length;
+  return { text: `… +${dropped} earlier${SEP}${kept.join(SEP)}`, truncated: dropped > 0 };
+}
+
+function entryName(e: StoreEntry): string {
+  const base = e.h1 ?? e.path.replace(/^.*\//, "").replace(/\.md$/, "");
+  return e.malformed ? `${base} ⚠ malformed frontmatter` : base;
 }
 
 /**
  * Pin 1: generate the index body deterministically (codepoint sort, LF,
  * trailing newline, no timestamps). Line grammar:
- *   catch-all  - [H1](facts.md) — <H2 titles, leading YYYY-MM-DD stripped, joined " · ">
+ *   catch-all  - [H1](facts.md) — <H2 titles joined " · ">
  *   finding    - [H1](findings/x.md) — <description>
  *   task       - [H1](tasks/x.md) — <status> (updated YYYY-MM-DD)
  *   done task  appends — <description>
  * Order: `## Project` (root alphabetical, then findings/ by filename asc),
- * `## Tasks` (active before done, alphabetical by slug — never sort by
- * `updated`). H2 join: keep last titles ≤360 chars, prefix "… +K earlier · ";
- * any truncation → lint failure. Budget: ≤120 lines AND ≤12288 bytes.
- * TODO.
+ * `## Tasks` (active before done, alphabetical by slug). Empty sections omitted.
  */
-function generateIndex(_entries: StoreEntry[]): string {
-  // TODO (pin 1)
-  return "";
+function generateIndex(entries: StoreEntry[]): string {
+  const link = (e: StoreEntry) => `[${entryName(e)}](${e.path})`;
+  const project: string[] = [];
+  const root = entries.filter((e) => e.kind === "catchall").sort((a, b) => cmp(a.path, b.path));
+  const finds = entries.filter((e) => e.kind === "finding").sort((a, b) => cmp(a.path, b.path));
+  for (const e of root) {
+    const j = joinH2s(e.h2).text;
+    project.push(`- ${link(e)}${j ? ` — ${j}` : ""}`);
+  }
+  for (const e of finds) {
+    project.push(`- ${link(e)} — ${e.meta.description || "(no description)"}`);
+  }
+  const rank = (e: StoreEntry) => (e.meta.status === "active" ? 0 : 1);
+  const tasks = entries
+    .filter((e) => e.kind === "task")
+    .sort((a, b) => rank(a) - rank(b) || cmp(a.path, b.path));
+  const taskLines = tasks.map((e) => {
+    const status = e.meta.status || "unknown";
+    const upd = e.meta.updated ? ` (updated ${e.meta.updated})` : "";
+    const desc = status === "done" && e.meta.description ? ` — ${e.meta.description}` : "";
+    return `- ${link(e)} — ${status}${upd}${desc}`;
+  });
+  const parts: string[] = [];
+  if (project.length) parts.push(["## Project", "", ...project].join("\n"));
+  if (taskLines.length) parts.push(["## Tasks", "", ...taskLines].join("\n"));
+  return parts.length ? parts.join("\n\n") + "\n" : "";
+}
+
+/** Budget on the body: non-empty lines and bytes vs caps. */
+function indexBudget(body: string): { lines: number; bytes: number; ratio: number } {
+  const lines = body.split("\n").filter((l) => l.trim() !== "").length;
+  const bytes = Buffer.byteLength(body, "utf8");
+  return { lines, bytes, ratio: Math.max(lines / BUDGET_LINES, bytes / BUDGET_BYTES) };
+}
+
+/** Injected-body hard truncation: drop oldest finding lines (never fail closed). */
+function truncateForInjection(body: string): string {
+  if (Buffer.byteLength(body, "utf8") <= INJECT_LIMIT_BYTES) return body;
+  const lines = body.split("\n");
+  let dropped = 0;
+  while (Buffer.byteLength(lines.join("\n"), "utf8") > INJECT_LIMIT_BYTES) {
+    const i = lines.findIndex((l) => l.includes("](findings/"));
+    if (i < 0) break;
+    lines.splice(i, 1);
+    dropped++;
+  }
+  const at = lines.findIndex((l) => l.startsWith("## Tasks"));
+  const note = `- … +${dropped} more findings not shown`;
+  if (dropped) lines.splice(at < 0 ? lines.length : Math.max(0, at - 1), 0, note);
+  return lines.join("\n");
+}
+
+function composeIndexFile(body: string): string {
+  return `${INDEX_TITLE}\n\n${INDEX_COMMENT}\n\n${body}`;
 }
 
 /**
- * Pin 3: write INDEX.md (and archive INDEX files) only when content differs,
- * via temp+rename. Never overwrite on scan failure (last-known-good instead).
- * TODO.
+ * Pin 3: write INDEX.md only when content differs, via temp+rename.
+ * Returns true if written. Callers never invoke this on scan failure.
  */
-function writeIndexIfChanged(_storeRoot: string, _body: string, _archive: boolean): boolean {
-  // TODO (pin 3)
-  return false;
+function writeIndexIfChanged(dir: string, body: string): boolean {
+  const target = join(dir, "INDEX.md");
+  const text = composeIndexFile(body);
+  try {
+    if (existsSync(target) && readFileSync(target, "utf8") === text) return false;
+  } catch {
+    // fall through and rewrite
+  }
+  const tmp = `${target}.${process.pid}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, target);
+  return true;
 }
 
 /**
@@ -234,11 +349,15 @@ function rollup(_storeRoot: string, _entries: StoreEntry[]): string | null {
 // ---- Telemetry (graduation signal) ----
 
 function telemetry(
-  _pi: ExtensionAPI,
-  _event: "inject" | "lint" | "block" | "rollup",
-  _data: Record<string, unknown>,
+  pi: ExtensionAPI,
+  event: "inject" | "lint" | "block" | "rollup",
+  data: Record<string, unknown>,
 ): void {
-  // TODO: pi.appendEntry("memory-telemetry", { event, ...data })
+  try {
+    pi.appendEntry("memory-telemetry", { event, ...data });
+  } catch {
+    // telemetry must never break a turn
+  }
 }
 
 // ---- Extension factory ----
@@ -257,20 +376,37 @@ export default function (pi: ExtensionAPI) {
     known.clear(); // after compaction the model no longer holds what it read
   });
 
+  let lastGoodBody: string | null = null;
+
   pi.on("before_agent_start", (event, ctx) => {
-    // TODO (pins 1, 3, 6):
-    //  1. scanStore + generateIndex; rewrite INDEX.md only on change (pin 3).
-    //  2. Section text = CONTRACT + "\n" + body (empty store → "(no entries
-    //     yet)"); body hard-truncated at INJECT_LIMIT_BYTES (drop oldest
-    //     finding lines + "… +K more findings not shown"); never fail closed
-    //     (scan failure → last-known-good body, else mark "(stale)").
-    //  3. Set event.systemPromptOptions.sections["memory"] (Pi diffs the
-    //     section → cache-safe patch).
-    //  4. If event.messageType === "user" && WRITE_TRIGGER_RE.test(event.prompt)
-    //     → append a line with WRITE_TRIGGER_TEXT (dynamic, outside the section).
-    //  5. telemetry(pi, "inject", { bytes }).
-    void event;
-    void ctx;
+    const root = storeRootOf(ctx.cwd);
+    const sections = event.systemPromptOptions.sections;
+    if (!existsSync(root)) {
+      delete sections.memory; // no store → inject nothing
+      return;
+    }
+    let body: string;
+    try {
+      const entries = scanStore(root);
+      body = generateIndex(entries);
+      lastGoodBody = body;
+      try {
+        writeIndexIfChanged(root, body); // committed view; best-effort
+      } catch {
+        // read-only fs etc. — injection still proceeds
+      }
+    } catch {
+      body = lastGoodBody ?? "(index unavailable — scan failed; read .pi/memory/INDEX.md if present)\n";
+    }
+    const shown = truncateForInjection(body).trimEnd() || "(no entries yet)";
+    sections.memory = `${CONTRACT}\n\n${shown}`;
+    telemetry(pi, "inject", { bytes: Buffer.byteLength(sections.memory, "utf8") });
+    // Write-trigger line: its own section (keeps the memory section stable).
+    if (event.messageType === "user" && WRITE_TRIGGER_RE.test(event.prompt ?? "")) {
+      sections.memory_write_hint = WRITE_TRIGGER_TEXT;
+    } else {
+      delete sections.memory_write_hint;
+    }
   });
 
   pi.on("tool_call", (event, _ctx) => {

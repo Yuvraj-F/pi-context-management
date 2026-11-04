@@ -1,3 +1,6 @@
+---
+description: How amosblomqvist/pi-config subagents work; what's ported into think.ts and what remains
+---
 # pi-interactive-subagents
 
 Findings, 2026-11-04. Repo: github.com/amosblomqvist/pi-config ("pi-interactive-subagents"), cloned at `pi-interactive-subagents/`. All APIs verified against installed pi 1.5.0.
