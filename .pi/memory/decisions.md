@@ -1,0 +1,22 @@
+# decisions
+
+Append-only. One entry per decision: date — what — why. Never delete; supersede by appending.
+
+## 2026-11-04 (thinker tmux rewrite)
+
+- **Interactive tmux pane mode is the default** (when pi runs inside tmux; headless `pi --mode json -p` is the fallback). Ported from amosblomqvist/pi-config. Why: user can watch and steer subagent thinking live.
+- **Dynamic model inheritance:** child uses `ctx.model` provider+model from the calling session; hardcoded llama.cpp fallback only when the session model is `unknown`. Why: works across provider switches without code edits.
+- **Delivery on `report`, not on pane close.** Old behavior required closing the pane to deliver the result. Pane now stays open after report for reading (close with C-b &).
+- **Focus + mouse UX:** focus moves to the child pane on spawn (user can type to steer), returns to main pane on completion; tmux mouse enabled per-window (not global) so clicking a pane focuses it; opt out via `PI_THINKER_TMUX_MOUSE=0`. Previous thinker pane is auto-killed on the next prompt.
+- **Launch via split-window, not send-keys:** the pane is split with `split-window -d -v` running a launch script (`bash cmd-<stamp>.sh`), avoiding a race with pane shell startup. Script self-deletes and keeps the pane open on non-zero exit so launch errors stay readable. `-e builtin:llama.cpp` is passed only when the provider is llama.cpp (guarded in both interactive and headless paths).
+- **Headless failure/timeout behavior kept:** hard time limit (default 60 s) emits captured progress instead of waiting; failures surface as a `thinker failed` error notification, never as "(thinker ended without a report)"; up to 6 rounds with handoff carry-over.
+- **Keep rollback snapshot** `.pi/extensions/backups/think-working.ts`. Don't delete.
+- **Thinking level left as-is:** `--thinking off` was researched and is safe to add anytime (standalone flag, not the `modelId:level` shorthand); user said "leave it for now". Optional variant: pass through `ctx.thinkingLevel`.
+
+## 2026-11-05 (memory system)
+
+- **This store implements the index-first design** — see findings/2026-11-04-memory-system-design.md. Project scope = `.pi/memory/` (this store); global scope `~/.pi/memory/` designed but not created. First population came from conversation context, not code.
+
+## 2026-11-05 (task layer)
+
+- **Task layer adopted inside the same store** — `tasks/<slug>.md`, one file per subgoal, entries listed under `## Tasks` in INDEX.md with visible status. Why: gives the agent per-task working memory (resume without re-exploration) without a second index/protocol surface. State/Next steps overwrite; Findings/Decisions append, dated; distilled into curated sections at completion.

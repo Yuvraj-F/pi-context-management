@@ -1,0 +1,784 @@
+/**
+ * think.ts — offloaded thinking via child process.
+ *
+ * The main session intercepts interactive input and spawns a child Pi process
+ * that runs a full agent loop with tools plus a `report` tool. Two modes:
+ *
+ *  - interactive (default when this session runs inside tmux): the child is
+ *    launched in a new tmux pane split BELOW this pane, so the user can watch
+ *    the sub-agent's thinking live (and type into it). The result is delivered
+ *    as soon as the child calls `report` — or if the user closes the pane
+ *    first — and the turn is persisted. The child pane is left open for
+ *    reading; the window has tmux mouse enabled so clicking a pane focuses it,
+ *    and C-b & closes it.
+ *  - headless (fallback when not inside tmux, or if the split fails): the
+ *    child runs `pi --mode json -p` and its JSON stream is parsed for the
+ *    report tool result. Up to MAX_ROUNDS rounds with handoff carry-over.
+ *
+ * The `report` tool carries the agent's FINAL conclusions and findings only
+ * (no length limit, no reasoning/exploration). Thinking blocks are never
+ * captured: only assistant `text` blocks and the report arguments are read.
+ *
+ * Headless runs are capped by a hard time limit (default 1 minute, override
+ * with PI_THINKER_TIME_LIMIT_MS; 0 disables the limit). On expiry the child
+ * is killed and the progress captured so far (tool calls, latest output) is
+ * emitted as the turn result instead of waiting.
+ *
+ * Each turn is persisted via appendEntry("thinker-turn") and rendered by a
+ * custom renderer. History of previous turns (last HISTORY_MAX_TURNS, each
+ * truncated to HISTORY_MAX_CHARS) is passed into every new run.
+ *
+ * Child session files and launch scripts are written under .pi/thinker/
+ * (project-local, nothing in /tmp).
+ */
+import { spawn, execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Box, Text } from "@earendil-works/pi-tui";
+import { Type } from "@earendil-works/pi-ai";
+import {
+	defineTool,
+	type ExtensionAPI,
+	type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+
+// Path of this file, so the child can load it as an extension. Override with
+// PI_THINKER_SELF if auto-detection ever picks the wrong path.
+const SELF_FALLBACK =
+	"/home/yuvraj/projects/pi_test/.pi/extensions/think.ts";
+const SELF =
+	process.env.PI_THINKER_SELF ??
+	(typeof __filename === "string" ? __filename : SELF_FALLBACK);
+
+function envNumber(name: string, fallback: number): number {
+	const raw = process.env[name];
+	if (raw === undefined || raw.trim() === "") return fallback;
+	const n = Number(raw);
+	return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+const MAX_ROUNDS = 6;
+// 0 = no time limit.
+const TIME_LIMIT_MS = envNumber("PI_THINKER_TIME_LIMIT_MS", 60_000);
+const LIMIT_LABEL = Math.round(TIME_LIMIT_MS / 1000);
+const CHILD_PROVIDER = "llama.cpp";
+const CHILD_MODEL =
+	"HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P";
+const CHILD_TOOLS = "read,bash,edit,write,grep,find,ls,report";
+const REPORT_RULES =
+	"Finish by calling `report` once, alone. Put your complete final conclusions " +
+	"and findings in `findings`: there is no length limit, so include everything " +
+	"the user needs (answers, results, file paths, code, commands, numbers). " +
+	"Include ONLY what you concluded and found — never your reasoning, " +
+	"exploration, step-by-step narration, or dead ends.";
+const HEADLESS_RULES = REPORT_RULES;
+const INTERACTIVE_RULES =
+	"You are running in an interactive tmux pane that the user can watch. " +
+	REPORT_RULES +
+	" After calling report, stop and wait — the user is reading this pane, " +
+	"may type in it for follow-ups, and will close it when done.";
+const TRACE_MAX_LINES = 30;
+const HISTORY_MAX_TURNS = envNumber("PI_THINKER_HISTORY_TURNS", 10);
+const HISTORY_MAX_CHARS = envNumber("PI_THINKER_HISTORY_CHARS", 4000);
+
+// Pane of the most recent interactive thinker, so the next run can close the
+// previous one instead of letting panes pile up.
+let activeThinkerPane: string | undefined;
+
+type Report = { findings: string; handoff?: string; done: boolean };
+// `summary` holds the report's findings (field name kept so turns saved by
+// earlier versions still load).
+type Turn = { prompt: string; summary: string };
+type Result =
+	| { ok: true; report: Report }
+	| { ok: false; error: string }
+	| { ok: false; timeout: true; progress: string };
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((r) => setTimeout(r, ms));
+}
+
+/** Validate raw `report` tool arguments. Returns undefined if unusable. */
+function normalizeReport(raw: any): Report | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	if (typeof raw.findings !== "string" || !raw.findings.trim()) {
+		return undefined;
+	}
+	return {
+		findings: raw.findings,
+		handoff: typeof raw.handoff === "string" ? raw.handoff : undefined,
+		done: raw.done !== false,
+	};
+}
+
+function formatHistory(turns: Turn[]): string {
+	return turns
+		.slice(-HISTORY_MAX_TURNS)
+		.map((t) => {
+			const s =
+				t.summary.length > HISTORY_MAX_CHARS
+					? t.summary.slice(0, HISTORY_MAX_CHARS) + "\n…[truncated]"
+					: t.summary;
+			return `User: ${t.prompt}\nAssistant: ${s}`;
+		})
+		.join("\n\n");
+}
+
+// ---- tmux helpers (interactive mode) ----
+
+let tmuxBinaryKnown: boolean | null = null;
+
+function hasTmuxBinary(): boolean {
+	if (tmuxBinaryKnown === null) {
+		try {
+			execFileSync("tmux", ["-V"], { stdio: "ignore" });
+			tmuxBinaryKnown = true;
+		} catch {
+			tmuxBinaryKnown = false;
+		}
+	}
+	return tmuxBinaryKnown;
+}
+
+function tmuxAvailable(): boolean {
+	return !!process.env.TMUX && !!process.env.TMUX_PANE && hasTmuxBinary();
+}
+
+function tmuxExec(args: string[]): string {
+	return execFileSync("tmux", args, { encoding: "utf8" });
+}
+
+function shellEscape(s: string): string {
+	return "'" + s.replace(/'/g, "'\\''") + "'";
+}
+
+function paneAlive(pane: string): boolean {
+	try {
+		tmuxExec(["list-panes", "-t", pane]);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function paneLastLine(pane: string): string {
+	try {
+		const lines = tmuxExec(["capture-pane", "-p", "-t", pane]).split("\n");
+		for (let i = lines.length - 1; i >= 0; i--) {
+			const line = lines[i].trim();
+			if (line) return line.slice(0, 100);
+		}
+	} catch {
+		// pane gone
+	}
+	return "";
+}
+
+/**
+ * Launch the child in a new tmux pane split below this pane and wait until
+ * it reports (or the user closes the pane). The result is read from the
+ * child's session file. Throws only for pre-launch failures, so the caller
+ * can fall back to headless mode; no pane is created in that case.
+ */
+async function runThinkerInteractive(
+	prompt: string,
+	provider: string,
+	modelId: string,
+	ctx: ExtensionContext,
+): Promise<Result> {
+	// Session file + launch script live under .pi/thinker/ (project-local).
+	// Prepared BEFORE the pane exists so a failure here can't orphan a pane.
+	const workDir = join(ctx.cwd, ".pi", "thinker");
+	mkdirSync(workDir, { recursive: true });
+	const stamp = Date.now().toString(36);
+	const sessionFile = join(workDir, `thinker-${stamp}.jsonl`);
+	const scriptFile = join(workDir, `cmd-${stamp}.sh`);
+
+	const parts: string[] = ["pi", "--session", shellEscape(sessionFile)];
+	if (provider === "llama.cpp") parts.push("-e", "builtin:llama.cpp");
+	parts.push(
+		"-ne",
+		"-nc",
+		"-e",
+		shellEscape(SELF),
+		"--tools",
+		CHILD_TOOLS,
+		"--provider",
+		shellEscape(provider),
+		"--model",
+		shellEscape(modelId),
+		"--append-system-prompt",
+		shellEscape(INTERACTIVE_RULES),
+		"--",
+		shellEscape(prompt),
+	);
+	// The script deletes itself, and keeps the pane open on a non-zero exit so
+	// launch errors (e.g. `pi` not found) stay readable.
+	writeFileSync(
+		scriptFile,
+		[
+			"#!/bin/bash",
+			'rm -f -- "$0"',
+			"export PI_THINKER_CHILD=1",
+			parts.join(" "),
+			"code=$?",
+			'if [ "$code" -ne 0 ]; then',
+			"  echo",
+			'  echo "thinker exited with code $code — press Enter to close"',
+			"  read -r",
+			"fi",
+			"",
+		].join("\n"),
+		{ mode: 0o755 },
+	);
+
+	// Split a pane below this pane without stealing focus. The command is
+	// passed to split-window directly (no send-keys), which avoids racing the
+	// pane's shell startup; -c makes the child start in the project directory.
+	const pane = tmuxExec([
+		"split-window",
+		"-d",
+		"-v",
+		"-t",
+		process.env.TMUX_PANE!,
+		"-c",
+		ctx.cwd,
+		"-P",
+		"-F",
+		"#{pane_id}",
+		`bash ${shellEscape(scriptFile)}`,
+	])
+		.trim()
+		.split("\n")
+		.pop()!;
+	if (!pane.startsWith("%")) {
+		throw new Error(`unexpected tmux pane id: ${pane}`);
+	}
+
+	// Close the previous thinker pane (its result was already delivered) so
+	// panes don't accumulate across prompts.
+	if (activeThinkerPane) {
+		try {
+			tmuxExec(["kill-pane", "-t", activeThinkerPane]);
+		} catch {
+			// already closed
+		}
+	}
+	activeThinkerPane = pane;
+
+	// Enable click-to-focus for this window (window-scoped, not global), so
+	// the user can click a pane to focus it and reach it with C-b &. Without
+	// this, panes can only be reached via C-b o / select-pane keybindings.
+	// Set PI_THINKER_TMUX_MOUSE=0 to opt out.
+	if (process.env.PI_THINKER_TMUX_MOUSE !== "0") {
+		try {
+			const windowId = tmuxExec(["display-message", "-p", "#{window_id}"])
+				.trim();
+			tmuxExec(["set-window-option", "-t", windowId, "mouse", "on"]);
+		} catch {
+			// best-effort
+		}
+	}
+
+	ctx.ui.setWidget("thinker", [
+		`🧠 Thinker pane ${pane} — ${provider}/${modelId}`,
+		"   child starting...",
+		"   Type into the pane to steer it · C-b & closes the pane",
+	]);
+
+	// Focus the child pane: keystrokes go to the subagent, so the user can
+	// type follow-ups into it while it thinks.
+	try {
+		tmuxExec(["select-pane", "-t", pane]);
+	} catch {
+		// best-effort
+	}
+
+	// Watch the pane: deliver as soon as the child reports (or fall back to
+	// the session file if the child exits / the user closes the pane first).
+	let completed: Report | undefined;
+	while (paneAlive(pane)) {
+		await sleep(750);
+		const rep = readSession(sessionFile)?.report;
+		if (rep) {
+			completed = rep;
+			break;
+		}
+		const tail = paneLastLine(pane);
+		ctx.ui.setWidget("thinker", [
+			`🧠 Thinker pane ${pane} — ${provider}/${modelId}`,
+			tail ? `   ▶ ${tail}` : "   (no output yet)",
+			"   Type into the pane to steer it · C-b & closes the pane",
+		]);
+	}
+
+	if (completed) {
+		// Return focus to this pane and leave the child open for reading.
+		try {
+			tmuxExec(["select-pane", "-t", process.env.TMUX_PANE!]);
+		} catch {
+			// best-effort
+		}
+		ctx.ui.setWidget("thinker", [
+			`🧠 Thinker done — child pane ${pane} left open`,
+			"   Click the pane (or C-b o) to focus it · C-b & to close",
+		]);
+		return { ok: true, report: completed };
+	}
+
+	return extractFromSessionFile(sessionFile);
+}
+
+/**
+ * Read the child's session JSONL. Returns the last VALID `report` tool call
+ * (non-empty findings, and not rejected by the tool) plus the last assistant
+ * text. Thinking blocks are ignored. Returns null if the file is
+ * missing/unreadable.
+ */
+function readSession(
+	sessionFile: string,
+): { report?: Report; lastAssistantText: string } | null {
+	let lines: string[];
+	try {
+		lines = readFileSync(sessionFile, "utf8").split("\n");
+	} catch {
+		return null;
+	}
+	const reportCalls: { id?: string; report: Report }[] = [];
+	const failedIds = new Set<string>();
+	let lastAssistantText = "";
+	for (const line of lines) {
+		if (!line.trim()) continue;
+		let entry: any;
+		try {
+			entry = JSON.parse(line);
+		} catch {
+			continue; // partial line still being written
+		}
+		if (entry.type !== "message") continue;
+		const m = entry.message;
+		if (!m) continue;
+		if (m.role === "toolResult") {
+			if (m.toolName === "report" && m.isError && m.toolCallId) {
+				failedIds.add(m.toolCallId);
+			}
+			continue;
+		}
+		if (m.role !== "assistant") continue;
+		let text = "";
+		for (const block of m.content ?? []) {
+			if (block.type === "text") text += block.text ?? "";
+			if (block.type === "toolCall" && block.name === "report") {
+				const r = normalizeReport(block.arguments);
+				if (r) reportCalls.push({ id: block.id, report: r });
+			}
+		}
+		if (text.trim()) lastAssistantText = text.trim();
+	}
+	let report: Report | undefined;
+	for (let i = reportCalls.length - 1; i >= 0; i--) {
+		const c = reportCalls[i];
+		if (!c.id || !failedIds.has(c.id)) {
+			report = c.report;
+			break;
+		}
+	}
+	return { report, lastAssistantText };
+}
+
+function extractFromSessionFile(sessionFile: string): Result {
+	const parsed = readSession(sessionFile);
+	if (!parsed) {
+		return {
+			ok: false,
+			error: "child pane closed, but the session file is missing or unreadable",
+		};
+	}
+	if (parsed.report) return { ok: true, report: parsed.report };
+	if (parsed.lastAssistantText) {
+		return {
+			ok: true,
+			report: { findings: parsed.lastAssistantText, done: true },
+		};
+	}
+	return { ok: false, error: "child pane closed with no assistant output" };
+}
+
+// ---- headless child run (fallback) ----
+
+function runThinker(
+	prompt: string,
+	provider: string,
+	modelId: string,
+	ctx: ExtensionContext,
+	deadline: number,
+): Promise<Result> {
+	return new Promise((resolve) => {
+		let settled = false;
+		const settle = (r: Result) => {
+			if (settled) return;
+			settled = true;
+			resolve(r);
+		};
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+		let buf = "";
+		let report: Report | undefined;
+		let lastText = "";
+		let stderr = "";
+		const toolTraces: string[] = [];
+
+		const digest = () => {
+			const lines = [
+				`⏱ time limit (${LIMIT_LABEL}s) reached — progress so far:`,
+				...toolTraces.slice(-(TRACE_MAX_LINES - 2)),
+			];
+			if (lastText) {
+				const tail = lastText.replace(/\s+/g, " ").trim();
+				lines.push("   " + (tail.length > 300 ? tail.slice(-300) : tail));
+			}
+			if (toolTraces.length === 0 && !lastText) {
+				lines.push("   (no activity captured yet)");
+			}
+			return lines.join("\n");
+		};
+
+		const showWidget = () => {
+			const limited = Number.isFinite(deadline);
+			const secsLeft = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+			const lines: string[] = [
+				`🧠 Thinker — ${provider}/${modelId} (${
+					limited ? `⏱ ${secsLeft}s left` : "no time limit"
+				})`,
+			];
+			lines.push(...toolTraces.slice(-(TRACE_MAX_LINES - 2)));
+			if (lastText) {
+				lines.push("   " + (lastText.split("\n").pop() ?? ""));
+			}
+			ctx.ui.setWidget("thinker", lines);
+		};
+
+		// Check the budget BEFORE spawning, otherwise the child would be
+		// started and never killed.
+		const remaining = deadline - Date.now();
+		if (remaining < 1000) {
+			ctx.ui.setWidget("thinker", undefined);
+			settle({ ok: false, timeout: true, progress: digest() });
+			return;
+		}
+
+		const args = ["--mode", "json", "-p", "--no-session"];
+		if (provider === "llama.cpp") args.push("-e", "builtin:llama.cpp");
+		args.push(
+			"-ne",
+			"-nc",
+			"-e",
+			SELF,
+			"--tools",
+			CHILD_TOOLS,
+			"--provider",
+			provider,
+			"--model",
+			modelId,
+			"--append-system-prompt",
+			HEADLESS_RULES,
+		);
+
+		// detached: child gets its own process group so the timeout can kill
+		// it plus any tool subprocesses it spawned.
+		const child = spawn("pi", args, {
+			cwd: ctx.cwd,
+			env: {
+				...process.env,
+				PI_THINKER_CHILD: "1",
+			},
+			detached: true,
+		});
+
+		const killChild = (sig: "SIGTERM" | "SIGKILL") => {
+			try {
+				if (child.pid) process.kill(-child.pid, sig);
+				else child.kill(sig);
+			} catch {
+				try {
+					child.kill(sig);
+				} catch {
+					// already dead
+				}
+			}
+		};
+
+		const handleLine = (raw: string) => {
+			const line = raw.replace(/\r$/, "").trim();
+			if (!line) return;
+			let ev: any;
+			try {
+				ev = JSON.parse(line);
+			} catch {
+				return; // ignore non-JSON lines
+			}
+			if (ev.type === "tool_execution_end") {
+				toolTraces.push(
+					ev.isError
+						? `   ✗ ${ev.toolName ?? "tool"}`
+						: `   ✓ ${ev.toolName ?? "tool"}`,
+				);
+				if (ev.toolName === "report" && !ev.isError) {
+					const r = normalizeReport(ev.result?.details);
+					if (r) report = r;
+				}
+			}
+			// Only `text` blocks: thinking blocks are deliberately excluded.
+			if (ev.type === "message_end" && ev.message?.role === "assistant") {
+				const t = (ev.message.content ?? [])
+					.filter((b: { type: string }) => b.type === "text")
+					.map((b: { text: string }) => b.text)
+					.join("\n")
+					.trim();
+				if (t) lastText = t;
+			}
+		};
+
+		child.stdout?.setEncoding("utf8");
+		child.stdout?.on("data", (d: string) => {
+			buf += d;
+			let i: number;
+			while ((i = buf.indexOf("\n")) >= 0) {
+				const line = buf.slice(0, i);
+				buf = buf.slice(i + 1);
+				handleLine(line);
+			}
+			showWidget();
+		});
+
+		child.stderr?.setEncoding("utf8");
+		child.stderr?.on("data", (d: string) => {
+			stderr += d;
+		});
+
+		child.on("error", (err: Error) => {
+			if (timer) clearTimeout(timer);
+			ctx.ui.setWidget("thinker", undefined);
+			settle({ ok: false, error: err.message });
+		});
+
+		child.on("close", (code: number | null) => {
+			if (timer) clearTimeout(timer);
+			if (killTimer) clearTimeout(killTimer);
+			// Process a final line that had no trailing newline.
+			if (buf.trim()) handleLine(buf);
+			buf = "";
+			ctx.ui.setWidget("thinker", undefined);
+			if (report) {
+				settle({ ok: true, report });
+			} else if (code === 0 && lastText) {
+				settle({ ok: true, report: { findings: lastText, done: true } });
+			} else {
+				settle({
+					ok: false,
+					error: `exit ${code}: ${stderr.slice(-800).trim() || "no report emitted"}`,
+				});
+			}
+		});
+
+		if (Number.isFinite(remaining)) {
+			timer = setTimeout(() => {
+				if (settled) return;
+				ctx.ui.setWidget("thinker", [
+					`⏱ Thinker time limit (${LIMIT_LABEL}s) reached — saving progress`,
+					...toolTraces.slice(-(TRACE_MAX_LINES - 2)),
+				]);
+				killChild("SIGTERM");
+				killTimer = setTimeout(() => killChild("SIGKILL"), 1500);
+				killTimer.unref();
+				settle({ ok: false, timeout: true, progress: digest() });
+			}, remaining);
+		}
+
+		showWidget();
+		// Child may die before reading stdin; an unhandled EPIPE would crash us.
+		child.stdin.on("error", () => {});
+		child.stdin.end(prompt);
+	});
+}
+
+export default function (pi: ExtensionAPI) {
+	// ---- child process: register report tool ----
+	if (process.env.PI_THINKER_CHILD === "1") {
+		const reportTool = defineTool({
+			name: "report",
+			label: "Report",
+			description:
+				"Call once, alone, when finished or when you want a fresh context. " +
+				"Delivers your final conclusions and findings to the user.",
+			parameters: Type.Object({
+				findings: Type.String({
+					description:
+						"Your complete final answer for the user: all conclusions, " +
+						"findings and results, plus any concrete details they need " +
+						"(file paths, code, commands, numbers). No length limit. " +
+						"Do NOT include your reasoning, exploration, narration of " +
+						"the steps you took, or dead ends — only what you concluded " +
+						"and found. Write it as a standalone answer; markdown is fine.",
+				}),
+				handoff: Type.Optional(
+					Type.String({
+						description:
+							"Notes for the next round. Hidden from human.",
+					}),
+				),
+				done: Type.Optional(
+					Type.Boolean({
+						description:
+							"Set to false only if more work remains and another round is needed. Defaults to true.",
+					}),
+				),
+			}),
+			async execute(_toolCallId, params) {
+				return {
+					content: [{ type: "text", text: "ok" }],
+					details: params,
+					terminate: true,
+				};
+			},
+		});
+		pi.registerTool(reportTool);
+		return;
+	}
+
+	// ---- main session: intercept input ----
+	let turns: Turn[] = [];
+	let busy = false;
+
+	// Restore turns from custom entries
+	pi.on("session_start", (_e, ctx) => {
+		turns = ctx.sessionManager
+			.getEntries()
+			.filter(
+				(e: { type: string; customType?: string }) =>
+					e.type === "custom" && e.customType === "thinker-turn",
+			)
+			.map((e: { data?: Turn }) => e.data!)
+			.filter((t): t is Turn => !!t && typeof t.summary === "string");
+	});
+
+	// Register a renderer for the custom entry type (optional, TUI mode)
+	pi.registerEntryRenderer<Turn>(
+		"thinker-turn",
+		(entry, _o, theme) => {
+			const t = entry.data as Turn;
+			const box = new Box(
+				1,
+				1,
+				(s: string) => theme.bg("customMessageBg", s),
+			);
+			box.addChild(
+				new Text(
+					`${theme.fg("dim", "› " + t.prompt)}\n\n${t.summary}`,
+					0,
+					0,
+				),
+			);
+			return box;
+		},
+	);
+
+	pi.on("input", async (event, ctx) => {
+		// Skip non-interactive or slash commands
+		if (event.source !== "interactive" || event.text.startsWith("/")) {
+			return { action: "continue" };
+		}
+		if (busy) {
+			ctx.ui.notify(
+				"thinker is still running — wait for its report (or close the child pane) first",
+				"warning",
+			);
+			// Swallow the input; "continue" would send it to the main agent.
+			return { action: "handled" };
+		}
+
+		const model = ctx.model;
+		const provider =
+			model && model.provider !== "unknown" ? model.provider : CHILD_PROVIDER;
+		const modelId = model && model.id !== "unknown" ? model.id : CHILD_MODEL;
+
+		const history = formatHistory(turns);
+		const basePrompt =
+			(history
+				? `Conversation so far (previous final findings):\n${history}\n\n`
+				: "") +
+			`Current request:\n${event.text}`;
+
+		busy = true;
+		let keepWidget = false;
+		try {
+			const applyResult = (r: Result, prompt: string) => {
+				if (r.ok) {
+					const turn: Turn = {
+						prompt,
+						summary: r.report.findings,
+					};
+					turns.push(turn);
+					pi.appendEntry<Turn>("thinker-turn", turn);
+				} else if ("timeout" in r) {
+					const turn: Turn = {
+						prompt,
+						summary: r.progress,
+					};
+					turns.push(turn);
+					pi.appendEntry<Turn>("thinker-turn", turn);
+					ctx.ui.notify(
+						`thinker hit the ${LIMIT_LABEL}s time limit — progress saved`,
+						"warning",
+					);
+				} else {
+					ctx.ui.notify(`thinker failed: ${r.error}`, "error");
+				}
+			};
+
+			// Preferred: interactive tmux pane split below this pane.
+			if (tmuxAvailable()) {
+				try {
+					const r = await runThinkerInteractive(
+						basePrompt,
+						provider,
+						modelId,
+						ctx,
+					);
+					applyResult(r, event.text);
+					// Keep the "done" widget up on success (it explains the pane
+					// state); on failure the finally block clears it.
+					keepWidget = r.ok;
+					return { action: "handled" };
+				} catch (err) {
+					ctx.ui.notify(
+						`interactive thinker failed (${
+							err instanceof Error ? err.message : String(err)
+						}); falling back to headless`,
+						"warning",
+					);
+				}
+			}
+
+			// Headless fallback with multi-round handoff.
+			let carry: string | undefined;
+			const deadline =
+				TIME_LIMIT_MS > 0 ? Date.now() + TIME_LIMIT_MS : Number.POSITIVE_INFINITY;
+			for (let round = 1; round <= MAX_ROUNDS; round++) {
+				const prompt =
+					basePrompt +
+					(carry ? `\n\nNotes from your previous round:\n${carry}` : "");
+				const r = await runThinker(prompt, provider, modelId, ctx, deadline);
+				applyResult(r, round === 1 ? event.text : "(continuing)");
+				if (!r.ok) return { action: "handled" };
+				if (r.report.done) break;
+				carry = r.report.handoff ?? r.report.findings;
+			}
+			return { action: "handled" };
+		} finally {
+			busy = false;
+			if (!keepWidget) ctx.ui.setWidget("thinker", undefined);
+		}
+	});
+}
