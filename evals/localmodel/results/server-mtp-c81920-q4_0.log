@@ -1,0 +1,94 @@
+0.00.010.354 I srv  llama_server: initializing ...
+0.00.010.356 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.010.357 I srv  server_run_r: starting server in router mode. models will be automatically loaded on-demand
+0.00.042.075 I srv    operator(): Available models (1):
+0.00.042.077 I srv    operator():   [     cache] HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P
+0.00.042.118 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.042.122 W srv  server_setup: security: router mode enabled - do not expose to untrusted environments
+0.00.043.408 I srv  server_on_li: listening on http://127.0.0.1:8080
+0.04.983.034 I srv          load: spawning server instance with name=HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 48095
+0.04.983.060 I srv          load: spawning server instance with args:
+0.04.983.061 I srv          load:   /home/yuvraj/.local/bin/llama
+0.04.983.061 I srv          load:   serve
+0.04.983.061 I srv          load:   --host
+0.04.983.061 I srv          load:   127.0.0.1
+0.04.983.062 I srv          load:   --jinja
+0.04.983.062 I srv          load:   --log-colors
+0.04.983.062 I srv          load:   off
+0.04.983.062 I srv          load:   --port
+0.04.983.062 I srv          load:   48095
+0.04.983.063 I srv          load:   --spec-type
+0.04.983.063 I srv          load:   draft-mtp
+0.04.983.063 I srv          load:   --alias
+0.04.983.063 I srv          load:   HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P
+0.04.983.063 I srv          load:   --ctx-size
+0.04.983.063 I srv          load:   81920
+0.04.983.063 I srv          load:   --cache-type-k
+0.04.983.064 I srv          load:   q4_0
+0.04.983.064 I srv          load:   --cache-type-v
+0.04.983.064 I srv          load:   q4_0
+0.04.983.064 I srv          load:   --flash-attn
+0.04.983.064 I srv          load:   on
+0.04.983.064 I srv          load:   --hf-repo
+0.04.983.065 I srv          load:   HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P
+0.04.983.065 I srv          load:   --n-gpu-layers
+0.04.983.065 I srv          load:   all
+0.04.983.065 I srv          load:   --parallel
+0.04.983.065 I srv          load:   1
+[48095] 0.00.012.414 I srv  llama_server: initializing ...
+[48095] 0.00.898.752 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+[48095] 0.00.899.191 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+[48095] 0.00.900.832 I srv    load_model: loading model 'HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P'
+[48095] 0.02.007.281 I cmn          init: llama threadpool init, n_threads = 8
+[48095] 0.02.087.252 I common_speculative_init_result: creating MTP draft context against the target model '/home/yuvraj/.cache/huggingface/hub/models--HauhauCS--Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF/snapshots/993a5971fda8f30dd1b7eb2654792ba4415c7460/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-Q2_K_P.gguf'
+[48095] 0.02.098.083 W load_hparams: Qwen-VL models require at minimum 1024 image tokens to function correctly on grounding tasks
+[48095] 0.02.098.084 W load_hparams: if you encounter problems with accuracy, try adding --image-min-tokens 1024
+[48095] 0.02.098.085 W load_hparams: more info: https://github.com/ggml-org/llama.cpp/issues/16842
+[48095] 
+[48095] 0.02.229.395 I srv    load_model: loaded multimodal model, '/home/yuvraj/.cache/huggingface/hub/models--HauhauCS--Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF/snapshots/993a5971fda8f30dd1b7eb2654792ba4415c7460/mmproj-Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-BF16.gguf'
+[48095] 0.02.229.398 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 81920, kv_unified = 'false'
+[48095] 0.02.247.683 W srv          init: chat template supports preserving reasoning, it is enabled by default (may use more tokens, disable via --no-reasoning-preserve)
+[48095] 0.02.247.691 I srv  server_run_i: model loaded
+[48095] 0.02.247.694 I srv  server_on_li: listening on http://127.0.0.1:48095
+[48095] 0.02.247.736 I srv    operator(): child server monitoring thread started, waiting for EOF on stdin...
+0.08.014.294 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 48095
+[48095] 0.03.009.664 I slot get_availabl: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+[48095] 0.03.009.709 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+[48095] 0.06.443.385 I slot print_timing: id  0 | task 0 | n_gen =    154, tg =  50.46 t/s, tg_3s =  50.79 t/s
+[48095] 0.09.489.659 I slot print_timing: id  0 | task 0 | n_gen =    328, tg =  53.80 t/s, tg_3s =  57.12 t/s
+[48095] 0.10.653.213 I slot print_timing: id  0 | task 0 | prompt eval time =     401.29 ms /    24 tokens (   16.72 ms per token,    59.81 tokens per second)
+[48095] 0.10.653.215 I slot print_timing: id  0 | task 0 |        eval time =    7242.13 ms /   400 tokens (   18.15 ms per token,    55.09 tokens per second)
+[48095] 0.10.653.215 I slot print_timing: id  0 | task 0 |       total time =    7643.42 ms /   424 tokens
+[48095] 0.10.653.216 I slot print_timing: id  0 | task 0 |    graphs reused =        148
+[48095] 0.10.653.216 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[48095] 0.10.653.219 I slot print_timing: id  0 | task 0 | draft acceptance = 0.55333 (  249 accepted /   450 generated), mean len =  2.66
+[48095] 0.10.653.241 I slot      release: id  0 | task 0 | stop processing: n_tokens = 423, truncated = 0
+0.15.664.941 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 48095
+[48095] 0.10.659.863 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.125 (> 0.100 thold), f_keep = 0.007
+[48095] 0.10.715.844 I slot launch_slot_: id  0 | task 153 | processing task, is_child = 0
+[48095] 0.13.881.859 I slot print_timing: id  0 | task 153 | n_gen =    135, tg =  44.15 t/s, tg_3s =  44.48 t/s
+[48095] 0.16.925.344 I slot print_timing: id  0 | task 153 | n_gen =    260, tg =  42.61 t/s, tg_3s =  41.07 t/s
+[48095] 0.17.653.969 I slot print_timing: id  0 | task 153 | prompt eval time =     130.98 ms /    24 tokens (    5.46 ms per token,   183.24 tokens per second)
+[48095] 0.17.653.971 I slot print_timing: id  0 | task 153 |        eval time =    6807.06 ms /   288 tokens (   23.72 ms per token,    42.16 tokens per second)
+[48095] 0.17.653.972 I slot print_timing: id  0 | task 153 |       total time =    6938.04 ms /   312 tokens
+[48095] 0.17.653.972 I slot print_timing: id  0 | task 153 |    graphs reused =        287
+[48095] 0.17.653.972 I slot print_timing: id  0 | task 153 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[48095] 0.17.653.975 I slot print_timing: id  0 | task 153 | draft acceptance = 0.34515 (  146 accepted /   423 generated), mean len =  2.04
+[48095] 0.17.653.994 I slot      release: id  0 | task 153 | stop processing: n_tokens = 311, truncated = 0
+0.22.665.742 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 48095
+[48095] 0.17.660.666 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.136 (> 0.100 thold), f_keep = 0.010
+[48095] 0.17.715.192 I slot launch_slot_: id  0 | task 297 | processing task, is_child = 0
+[48095] 0.20.880.999 I slot print_timing: id  0 | task 297 | n_gen =    190, tg =  62.23 t/s, tg_3s =  62.56 t/s
+[48095] 0.23.891.557 I slot print_timing: id  0 | task 297 | n_gen =    347, tg =  57.21 t/s, tg_3s =  52.15 t/s
+[48095] 0.24.856.366 I slot print_timing: id  0 | task 297 | prompt eval time =     128.54 ms /    22 tokens (    5.84 ms per token,   171.15 tokens per second)
+[48095] 0.24.856.368 I slot print_timing: id  0 | task 297 |        eval time =    7012.55 ms /   400 tokens (   17.58 ms per token,    56.90 tokens per second)
+[48095] 0.24.856.369 I slot print_timing: id  0 | task 297 |       total time =    7141.09 ms /   422 tokens
+[48095] 0.24.856.372 I slot print_timing: id  0 | task 297 |    graphs reused =        429
+[48095] 0.24.856.373 I slot print_timing: id  0 | task 297 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[48095] 0.24.856.375 I slot print_timing: id  0 | task 297 | draft acceptance = 0.58661 (  254 accepted /   433 generated), mean len =  2.75
+[48095] 0.24.856.393 I slot      release: id  0 | task 297 | stop processing: n_tokens = 421, truncated = 0
+[48095] 0.30.609.448 I srv    operator(): operator(): cleaning up before exit...
+0.35.615.607 I srv    operator(): operator(): cleaning up before exit...
+0.35.615.627 I srv    unload_all: stopping model instance name=HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P
+[48095] 0.30.609.766 I srv    operator(): exit command received, exiting...
+0.35.780.952 I srv           run: instance name=HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P exited with status 0
