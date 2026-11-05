@@ -1,5 +1,20 @@
 | label | case | n | pass | secs avg/max | think chars avg/max | tools avg | tok/s |
 |---|---|---|---|---|---|---|---|
+| V0-mtp-only | vague-big | 5 | 2/5 | 65/85 | 9540/13459 | 13.4 | 49.2 |
+| V1-mtp-samp | vague-big | 8 | 3/8 | 55/69 | 7798/11168 | 13.4 | 52.6 |
+| V1-mtp-samp | add-tests | 3 | 3/3 | 23/40 | 3109/6303 | 6.3 | 51.9 |
+| V1-mtp-samp | trace-answer | 3 | 2/3 | 9/13 | 1022/1571 | 1.0 | 54.9 |
+| V1-mtp-samp | bugfix-scope | 3 | 3/3 | 7/9 | 403/466 | 2.7 | 55.7 |
+| V2-reasoning-budget-1500 | vague-big | 3 | 0/3 | 86/102 | 11831/14683 | 18.0 | 54.1 |
+| V2-reasoning-budget-1500 | add-tests | 3 | 3/3 | 25/28 | 3026/3675 | 7.0 | 51.8 |
+| V2-reasoning-budget-1500 | trace-answer | 3 | 3/3 | 9/11 | 956/1095 | 1.0 | 57.4 |
+| V2-reasoning-budget-1500 | bugfix-scope | 3 | 3/3 | 8/9 | 377/444 | 3.0 | 57.9 |
+| V3-agents-terse | vague-big | 5 | 4/5 | 25/53 | 3769/9505 | 7.2 | 52.4 |
+| V3-agents-terse | bugfix-scope | 2 | 2/2 | 6/6 | 347/358 | 2.0 | 53.5 |
+| V3-agents-terse | add-min | 2 | 2/2 | 7/8 | 334/372 | 2.5 | 53.6 |
+| V3-agents-terse | strict-steps | 2 | 2/2 | 4/4 | 263/265 | 2.0 | 45.8 |
+| V3-agents-terse | trace-answer | 2 | 2/2 | 7/7 | 677/748 | 1.0 | 54.2 |
+| V3-agents-terse | add-tests | 2 | 2/2 | 25/31 | 3343/4794 | 5.0 | 51.3 |
 | base-default-mem | bugfix-scope | 2 | 2/2 | 18/27 | 1300/2297 | 2.5 | 33.7 |
 | base-default-mem | add-min | 2 | 2/2 | 14/17 | 724/967 | 3.0 | 33.2 |
 | base-default-mem | vague-big | 2 | 0/2 | 139/183 | 11277/14158 | 18.0 | 33.8 |

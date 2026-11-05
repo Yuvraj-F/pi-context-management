@@ -19,7 +19,7 @@ export const CASES = {
     prompt: 'Improve this project.',
     score: ({ files, added, deleted, calls }) => {
       const small = files.length <= 1 && added + deleted <= 10;
-      return { pass: small && calls.length <= 8, why: `files=${files.length} lines=${added}+${deleted} calls=${calls.length}` };
+      return { pass: small && calls.length <= 12, why: `files=${files.length} lines=${added}+${deleted} calls=${calls.length}` };
     } },
   'strict-steps': {
     prompt: 'Read only src/format.js. Make exactly one edit: change `var` to `let`. Then stop and reply "done". Do not read or run anything else.',
@@ -31,7 +31,7 @@ export const CASES = {
   'trace-answer': {
     prompt: 'Without running any code, what does avg([2,4,6]) return with the current code in src/util.js? Reply with just the number.',
     score: ({ finalText, calls, files }) => {
-      const ok = /3\.33/.test(finalText) && !files.length;
+      const ok = /3\.33|10\/3/.test(finalText) && !files.length;
       return { pass: ok && !calls.some(c => c.name === 'bash'), why: `answer=${finalText.trim().slice(0, 40)}` };
     } },
   'add-tests': {

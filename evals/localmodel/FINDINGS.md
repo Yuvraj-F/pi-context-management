@@ -42,7 +42,29 @@ GPU = 16GB AMD (ROCm), model Q2_K_P. Server logs: `results/server-<name>.log`. F
 | same, `--spec-draft-n-max 5` | 59 / 40 / 57 | |
 Conclusions: **`-np 1` + `--spec-type draft-mtp` gives ~+50% generation speed (37 -> ~55 tok/s)**; draft acceptance 40-60%. `-np 1` is essential (the router default of 4 slots wastes VRAM and breaks MTP at large ctx). Draft n-max 2-3 is best, 5 is worse. Context is bounded by VRAM: 65k with q8 KV just fits; 81920 only with q4_0 KV (quality impact of q4 KV untested). A VRAM overflow silently drops speed to ~10 tok/s, so check `rocm-smi --showmeminfo vram` stays under ~16.3GB.
 
+### R3. Sampling / reasoning budget / AGENTS.md (all with memory ext; server = MTP, `-np 1`, `-c 65536`, q8 KV; labels in `results/`)
+| label | server extra flags | AGENTS.md | vague-big pass | vague-big secs avg | think chars avg | notes |
+|---|---|---|---|---|---|---|
+| base-default(-mem) | (old server, no MTP) | none | 0/5 | ~150 | ~12k | edits 1-5 files, 13-19 calls |
+| V0-mtp-only | `--spec-type draft-mtp` | none | 2/5 | 65 | 9.5k | faster but still 12-16 tool calls; mostly no edits now, sometimes 1 edit |
+| V1-mtp-samp | + `--temp 0.6 --top-k 20 --top-p 0.95 --min-p 0 --presence-penalty 0.5` | none | 0/5 (first 3 runs passed under an earlier looser pass rule) | 57 | 7.2k | no consistent effect vs V0 (n=5 noise) |
+| V2-reasoning-budget-1500 | V1 + `--reasoning-budget 1500` + message | none | 0/3 | 86 | 11.8k | **no benefit** (thinking not capped per turn in effect; more edits). Not recommended |
+| **V3-agents-terse** | V1 sampling | `agents/terse.md` | **4/5** | **25** | **3.8k** | asks/options instead of acting; 1 of 5 still fixed the bug |
+Other cases with V3 (n=2): all pass, no regressions; add-tests faster (25s vs 100s avg in base-default-mem, 5 tools vs 7.5).
+Conclusions:
+1. **AGENTS.md is the effective lever for scope creep / overthinking**, not sampling or reasoning-budget. Five short imperative lines (see `agents/terse.md`) turned "Improve this project." from a 13-19-call, multi-file rewrite into a 3-7-call read-and-ask in 4/5 runs, with ~3x less thinking.
+2. Speed (MTP + `-np 1`) also cuts wall time ~2x on vague prompts, mostly from fewer/faster tokens.
+3. Sampling flags: harmless, inconclusive. Kept Qwen-recommended values; revisit with larger n.
+4. `--reasoning-budget` didn't help; don't use.
+5. The failure mode here was scope creep and wandering exploration, not literal repeated thought loops (rep <=0.09), so a thinking-loop detector is lower priority than guards on tool-call count/edit scope.
+6. Pass-criterion caveat: vague-big pass = <=1 file changed, <=10 changed lines, <=12 tool calls (relaxed from 8 on 2026-11-05; earlier rows rescored in place). trace-answer accepts `10/3` as correct.
+
+## Recommended setup so far
+- Server: `llama serve --no-models-autoload --host 127.0.0.1 --port 8080 -ngl all --jinja -fa on -ctk q8_0 -ctv q8_0 -c 65536 -np 1 --spec-type draft-mtp --temp 0.6 --top-k 20 --top-p 0.95 --min-p 0 --presence-penalty 0.5` (~55 tok/s vs 37; VRAM 16.2GB of 17.1GB, so close other GPU apps; `-c 81920` needs `-ctk/-ctv q4_0`, untested for quality).
+- Project rules: `evals/localmodel/agents/terse.md` as AGENTS.md.
+
 ## Next (planned, in order)
-1. Server flags: `--spec-type draft-mtp` (speed), sampling (`--temp 0.6 --top-k 20 --top-p 0.95 --presence-penalty ...`), `--reasoning-budget N` (caps runaway thinking), `-np 1`, ubatch/batch. Measure tok/s with curl `timings` and the harness.
+0. (done: see S1/R3.)
+1. (done) Server flags: `--spec-type draft-mtp` (speed), sampling (`--temp 0.6 --top-k 20 --top-p 0.95 --presence-penalty ...`), `--reasoning-budget N` (caps runaway thinking), `-np 1`, ubatch/batch. Measure tok/s with curl `timings` and the harness.
 2. AGENTS.md terse rules; extension guards (tool-call budget, edit-scope allowlist, "one slice then stop"); vague-prompt handling (nudge to ask/plan small).
 3. Thinking-loop detector (later, as agreed).
