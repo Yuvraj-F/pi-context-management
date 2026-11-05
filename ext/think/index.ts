@@ -30,10 +30,28 @@
  *
  * Child session files and launch scripts are written under .pi/thinker/
  * (project-local, nothing in /tmp).
+ *
+ * GLOBAL USE: install once with ext/think/install.sh (symlink into
+ * ~/.pi/agent/extensions). The extension is inert in a project until
+ * `/think init` creates `.pi/thinker/` there. `/think off` / `/think on`
+ * pause/resume (marker file `.pi/thinker/disabled`); `/think` shows status.
+ * The child loads the project's AGENTS.md/CLAUDE.md (context files) and the
+ * memory extension when the project has a store, so project rules and the
+ * memory contract/guards apply to the sub-agent. `/think init` creates a terse
+ * AGENTS.md from AGENTS.template.md if the project has none (never overwrites).
  */
 import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	realpathSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "@earendil-works/pi-ai";
 import {
@@ -44,11 +62,20 @@ import {
 
 // Path of this file, so the child can load it as an extension. Override with
 // PI_THINKER_SELF if auto-detection ever picks the wrong path.
-const SELF_FALLBACK =
-	"/home/yuvraj/projects/pi_test/.pi/extensions/think.ts";
-const SELF =
-	process.env.PI_THINKER_SELF ??
-	(typeof __filename === "string" ? __filename : SELF_FALLBACK);
+function detectSelf(): string {
+	if (process.env.PI_THINKER_SELF) return process.env.PI_THINKER_SELF;
+	if (typeof __filename === "string") {
+		try {
+			return realpathSync(__filename); // resolve the global symlink
+		} catch {
+			return __filename;
+		}
+	}
+	return "";
+}
+const SELF = detectSelf();
+// Sibling memory extension (ext/memory/index.ts next to ext/think/).
+const MEMORY_EXT = join(dirname(SELF), "..", "memory", "index.ts");
 
 function envNumber(name: string, fallback: number): number {
 	const raw = process.env[name];
@@ -80,6 +107,11 @@ const INTERACTIVE_RULES =
 const TRACE_MAX_LINES = 30;
 const HISTORY_MAX_TURNS = envNumber("PI_THINKER_HISTORY_TURNS", 10);
 const HISTORY_MAX_CHARS = envNumber("PI_THINKER_HISTORY_CHARS", 4000);
+// Total history budget. When exceeded, the OLDEST turns are dropped down to
+// 60% of it in one step (hysteresis) so the prompt prefix stays byte-stable
+// between compactions and llama.cpp's prompt cache keeps hitting.
+const HISTORY_BUDGET_CHARS = envNumber("PI_THINKER_HISTORY_BUDGET", 24_000);
+const KEEP_SESSIONS = envNumber("PI_THINKER_KEEP_SESSIONS", 20);
 
 // Pane of the most recent interactive thinker, so the next run can close the
 // previous one instead of letting panes pile up.
@@ -111,17 +143,81 @@ function normalizeReport(raw: any): Report | undefined {
 	};
 }
 
+function renderTurn(t: Turn): string {
+	const s =
+		t.summary.length > HISTORY_MAX_CHARS
+			? t.summary.slice(0, HISTORY_MAX_CHARS) + "\n…[truncated]"
+			: t.summary;
+	return `User: ${t.prompt}\nAssistant: ${s}`;
+}
+
+// Index of the first turn to include. Stateless but stable: it only moves
+// when the budget is exceeded, then jumps (see HISTORY_BUDGET_CHARS).
+function historyStart(turns: Turn[]): number {
+	const sizes = turns.map((t) => renderTurn(t).length + 2);
+	const total = (from: number) => sizes.slice(from).reduce((a, b) => a + b, 0);
+	let start = Math.max(0, turns.length - HISTORY_MAX_TURNS);
+	// Align to a block boundary so the start only changes every few turns.
+	start = Math.floor(start / 5) * 5;
+	if (total(start) > HISTORY_BUDGET_CHARS) {
+		const target = HISTORY_BUDGET_CHARS * 0.6;
+		while (start < turns.length - 1 && total(start) > target) start++;
+	}
+	return start;
+}
+
 function formatHistory(turns: Turn[]): string {
-	return turns
-		.slice(-HISTORY_MAX_TURNS)
-		.map((t) => {
-			const s =
-				t.summary.length > HISTORY_MAX_CHARS
-					? t.summary.slice(0, HISTORY_MAX_CHARS) + "\n…[truncated]"
-					: t.summary;
-			return `User: ${t.prompt}\nAssistant: ${s}`;
-		})
-		.join("\n\n");
+	return turns.slice(historyStart(turns)).map(renderTurn).join("\n\n");
+}
+
+// ---- project opt-in + housekeeping ----
+
+const thinkerDir = (cwd: string) => join(cwd, ".pi", "thinker");
+const thinkerEnabled = (cwd: string) =>
+	existsSync(thinkerDir(cwd)) && !existsSync(join(thinkerDir(cwd), "disabled"));
+
+function initThinker(cwd: string): string {
+	const dir = thinkerDir(cwd);
+	const had = existsSync(dir);
+	mkdirSync(dir, { recursive: true });
+	// Self-contained ignore: session logs are runtime state, not project content.
+	const gi = join(dir, ".gitignore");
+	if (!existsSync(gi)) writeFileSync(gi, "*\n");
+	rmSync(join(dir, "disabled"), { force: true });
+	let note = "";
+	const hasRules = ["AGENTS.md", "CLAUDE.md"].some((f) => existsSync(join(cwd, f)));
+	const tpl = join(dirname(SELF), "AGENTS.template.md");
+	if (!hasRules && existsSync(tpl)) {
+		writeFileSync(join(cwd, "AGENTS.md"), readFileSync(tpl));
+		note = " Created AGENTS.md with terse scope rules (edit freely).";
+	}
+	return (
+		(had
+			? "thinker: already initialized here; enabled."
+			: "thinker: enabled for this project. Every prompt now runs in a sub-agent that reports back (`/think off` to pause).") + note
+	);
+}
+
+/** Keep only the newest KEEP_SESSIONS child session files. */
+function pruneSessions(cwd: string) {
+	try {
+		const dir = thinkerDir(cwd);
+		const files = readdirSync(dir)
+			.filter((f) => /^thinker-.*\.jsonl$/.test(f))
+			.map((f) => ({ f, t: statSync(join(dir, f)).mtimeMs }))
+			.sort((a, b) => b.t - a.t);
+		for (const x of files.slice(KEEP_SESSIONS)) rmSync(join(dir, x.f), { force: true });
+	} catch {
+		// best-effort
+	}
+}
+
+function childExtArgs(cwd: string): string[] {
+	// Load the memory extension in the child when this project has a store.
+	if (existsSync(join(cwd, ".pi", "memory")) && existsSync(MEMORY_EXT)) {
+		return ["-e", MEMORY_EXT];
+	}
+	return [];
 }
 
 // ---- tmux helpers (interactive mode) ----
@@ -199,9 +295,9 @@ async function runThinkerInteractive(
 	if (provider === "llama.cpp") parts.push("-e", "builtin:llama.cpp");
 	parts.push(
 		"-ne",
-		"-nc",
 		"-e",
 		shellEscape(SELF),
+		...childExtArgs(ctx.cwd).map(shellEscape),
 		"--tools",
 		CHILD_TOOLS,
 		"--provider",
@@ -495,9 +591,9 @@ function runThinker(
 		if (provider === "llama.cpp") args.push("-e", "builtin:llama.cpp");
 		args.push(
 			"-ne",
-			"-nc",
-			"-e",
+				"-e",
 			SELF,
+			...childExtArgs(ctx.cwd),
 			"--tools",
 			CHILD_TOOLS,
 			"--provider",
@@ -709,9 +805,14 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("input", async (event, ctx) => {
 		// Skip non-interactive or slash commands
-		if (event.source !== "interactive" || event.text.startsWith("/")) {
+		if (
+			event.source !== "interactive" ||
+			event.text.startsWith("/") ||
+			!thinkerEnabled(ctx.cwd)
+		) {
 			return { action: "continue" };
 		}
+		pruneSessions(ctx.cwd);
 		if (busy) {
 			ctx.ui.notify(
 				"thinker is still running — wait for its report (or close the child pane) first",
@@ -811,5 +912,39 @@ export default function (pi: ExtensionAPI) {
 			busy = false;
 			if (!keepWidget) ctx.ui.setWidget("thinker", undefined);
 		}
+	});
+
+	pi.registerCommand("think", {
+		description:
+			"Sub-agent mode: every prompt runs in a child pi that reports back. `/think init` enables it in this project, `/think off|on` pauses/resumes.",
+		handler: async (args, ctx) => {
+			const a = (args ?? "").trim();
+			try {
+				if (a === "init") {
+					ctx.ui.notify(initThinker(ctx.cwd), "info");
+				} else if (a === "off") {
+					if (!existsSync(thinkerDir(ctx.cwd))) {
+						ctx.ui.notify("thinker: not initialized here (run `/think init`).", "warning");
+					} else {
+						writeFileSync(join(thinkerDir(ctx.cwd), "disabled"), "");
+						ctx.ui.notify("thinker: paused — prompts go to this session's model.", "info");
+					}
+				} else if (a === "on") {
+					ctx.ui.notify(initThinker(ctx.cwd), "info");
+				} else {
+					const st = thinkerEnabled(ctx.cwd)
+						? "enabled"
+						: existsSync(thinkerDir(ctx.cwd))
+							? "paused (`/think on`)"
+							: "not initialized (`/think init`)";
+					ctx.ui.notify(
+						`thinker: ${st}; ${turns.length} turn(s) in history; memory ext in child: ${childExtArgs(ctx.cwd).length ? "yes" : "no"}`,
+						"info",
+					);
+				}
+			} catch (err) {
+				ctx.ui.notify(`think: failed (${err instanceof Error ? err.message : String(err)})`, "error");
+			}
+		},
 	});
 }
