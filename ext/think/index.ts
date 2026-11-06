@@ -20,18 +20,16 @@
  * TIME WARNING at PI_THINKER_WARN_AT of the budget (default 0.75 = 25% left)
  * and a TIME IS UP message at 100%; the child then reports either done
  * (conclusions) or done=false + `handoff`. done=false starts a fresh round
- * seeded with the handoff (up to MAX_ROUNDS). There is no deadline kill: if
- * no report arrives within PI_THINKER_GRACE_MS after the budget, we simply
- * keep waiting for the report or the pane to die (the child's two deadline
- * warnings steer it; a mid-write kill would lose in-flight work).
+ * seeded with the handoff (up to MAX_ROUNDS). If no report arrives within
+ * PI_THINKER_GRACE_MS after the budget, the pane is killed and the last
+ * assistant text is saved as the turn.
  *
  * The `report` tool carries the agent's FINAL conclusions and findings only
  * (no length limit, no reasoning/exploration). Thinking blocks are never
  * captured: only assistant `text` blocks and the report arguments are read.
  *
- * Headless runs have no deadline kill either (0 disables the limit): the
- * child settles via its report or exit, and `deadline` only drives the
- * widget countdown.
+ * Headless runs are hard-killed at the limit (0 disables the limit) and the
+ * progress captured so far is emitted as the turn result.
  *
  * Each turn is persisted via appendEntry("thinker-turn") and rendered by a
  * custom renderer. History of previous turns (last HISTORY_MAX_TURNS, each
@@ -100,8 +98,8 @@ const LIMIT_LABEL = Math.round(TIME_LIMIT_MS / 1000);
 // Fraction of the budget after which the child gets the strict warning
 // (0.75 = warning when 25% of the time is left).
 const WARN_AT = Math.min(0.95, envNumber("PI_THINKER_WARN_AT", 0.75));
-// After the budget is spent, the parent keeps waiting this long extra for
-// the forced report (the old code then killed the pane; that kill was removed).
+// After the budget is spent, the parent waits this long for the forced report
+// before killing the pane.
 const GRACE_MS = envNumber("PI_THINKER_GRACE_MS", 120_000);
 // Headless mode is legacy/unused: only used when PI_THINKER_HEADLESS=1.
 const HEADLESS_ENABLED = process.env.PI_THINKER_HEADLESS === "1";
@@ -334,8 +332,7 @@ async function runThinkerInteractive(
 	const sessionFile = join(workDir, `thinker-${stamp}.jsonl`);
 	const scriptFile = join(workDir, `cmd-${stamp}.sh`);
 
-	// Hard deadline: budget + grace. The old code killed the pane here — that
-	// kill was removed; the value now only drives the widget countdown.
+	// Hard deadline: budget + grace, then the pane is killed.
 	const hardDeadline =
 		TIME_LIMIT_MS > 0
 			? Date.now() + TIME_LIMIT_MS + GRACE_MS
@@ -455,12 +452,7 @@ async function runThinkerInteractive(
 			completed = rep;
 			break;
 		}
-		// REMOVED (deadline kill): this killed the pane at the hard deadline and
-		// salvaged the last assistant text. Why removed: the child is steered
-		// by its two deadline warnings, and `report` only registers after its
-		// full argument stream completes — a mid-write kill could lose in-flight
-		// work, so we just wait for the report or the pane to die.
-		/* if (Date.now() > hardDeadline) {
+		if (Date.now() > hardDeadline) {
 			// Child ignored the warnings: kill it and salvage what it wrote.
 			try {
 				tmuxExec(["kill-pane", "-t", pane]);
@@ -476,7 +468,7 @@ async function runThinkerInteractive(
 					`⏱ time limit (${LIMIT_LABEL}s + ${Math.round(GRACE_MS / 1000)}s grace) reached without a report. Last output:\n` +
 					(last ? last.slice(-HISTORY_MAX_CHARS) : "(none)"),
 			};
-		} */
+		}
 		const tail = paneLastLine(pane);
 		const left = Number.isFinite(hardDeadline)
 			? ` · ⏱ ${Math.max(0, Math.ceil((hardDeadline - GRACE_MS - Date.now()) / 1000))}s left`
@@ -620,8 +612,6 @@ function runThinker(
 		};
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let killTimer: ReturnType<typeof setTimeout> | undefined;
-		// Kept as no-ops: the deadline-kill timers were removed (see below);
-		// these are now only ever cleared in the error/close handlers.
 
 		let buf = "";
 		let report: Report | undefined;
@@ -629,9 +619,7 @@ function runThinker(
 		let stderr = "";
 		const toolTraces: string[] = [];
 
-		// REMOVED (deadline kill): progress digest for the timeout settle.
-		// Why removed: only the commented-out timeout paths below used it.
-		/* const digest = () => {
+		const digest = () => {
 			const lines = [
 				`⏱ time limit (${LIMIT_LABEL}s) reached — progress so far:`,
 				...toolTraces.slice(-(TRACE_MAX_LINES - 2)),
@@ -644,7 +632,7 @@ function runThinker(
 				lines.push("   (no activity captured yet)");
 			}
 			return lines.join("\n");
-		}; */
+		};
 
 		const showWidget = () => {
 			const limited = Number.isFinite(deadline);
@@ -661,18 +649,14 @@ function runThinker(
 			ctx.ui.setWidget("thinker", lines);
 		};
 
-		// REMOVED (deadline kill): early-timeout settle before spawn.
-		// Why removed: no hard kills anymore — the child settles via its
-		// report or exit, steered by its deadline warnings. (`remaining` is
-		// gone with it; `deadline` still drives showWidget().)
-		/* // Check the budget BEFORE spawning, otherwise the child would be
+		// Check the budget BEFORE spawning, otherwise the child would be
 		// started and never killed.
 		const remaining = deadline - Date.now();
 		if (remaining < 1000) {
 			ctx.ui.setWidget("thinker", undefined);
 			settle({ ok: false, timeout: true, progress: digest() });
 			return;
-		} */
+		}
 
 		const args = ["--mode", "json", "-p", "--no-session"];
 		if (provider === "llama.cpp") args.push("-e", "builtin:llama.cpp");
@@ -702,9 +686,7 @@ function runThinker(
 			detached: true,
 		});
 
-		// REMOVED (deadline kill): SIGTERM/SIGKILL helper for the timeout timer
-		// below. Why removed: no hard kills anymore.
-		/* const killChild = (sig: "SIGTERM" | "SIGKILL") => {
+		const killChild = (sig: "SIGTERM" | "SIGKILL") => {
 			try {
 				if (child.pid) process.kill(-child.pid, sig);
 				else child.kill(sig);
@@ -715,7 +697,7 @@ function runThinker(
 					// already dead
 				}
 			}
-		}; */
+		};
 
 		const handleLine = (raw: string) => {
 			const line = raw.replace(/\r$/, "").trim();
@@ -790,11 +772,7 @@ function runThinker(
 			}
 		});
 
-		// REMOVED (deadline kill): hard-kill timer (SIGTERM, then SIGKILL after
-		// 1.5s). Why removed: the child is steered by its two deadline
-		// warnings and settles via report/exit; killing at the limit could lose
-		// in-flight work.
-		/* if (Number.isFinite(remaining)) {
+		if (Number.isFinite(remaining)) {
 			timer = setTimeout(() => {
 				if (settled) return;
 				ctx.ui.setWidget("thinker", [
@@ -806,7 +784,7 @@ function runThinker(
 				killTimer.unref();
 				settle({ ok: false, timeout: true, progress: digest() });
 			}, remaining);
-		} */
+		}
 
 		showWidget();
 		// Child may die before reading stdin; an unhandled EPIPE would crash us.
@@ -1069,7 +1047,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			// LEGACY / UNUSED: headless fallback, only with PI_THINKER_HEADLESS=1.
-			// No hard kill at the limit — the child settles via report/exit.
+			// Not deadline-aware (hard kill at the limit).
 			let carry: string | undefined;
 			const deadline =
 				TIME_LIMIT_MS > 0 ? Date.now() + TIME_LIMIT_MS : Number.POSITIVE_INFINITY;
