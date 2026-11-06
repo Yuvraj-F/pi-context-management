@@ -6,6 +6,7 @@ Append-only. Format: symptom → cause → fix.
 
 - **`modelId:level` shorthand breaks for GGUF model IDs → they contain `:` (the quant suffix, e.g. `...GGUF:Q2_K_P`).** Fix: use the standalone `--thinking <level>` flag; works identically with `--provider`/`--model`.
 - **Child thinker inherits provider auth via `process.env` → an OAuth-only provider would fail with "No API key found".** Fine for the current llama.cpp setup. Fix when needed: pass explicit auth to the child, or restrict dynamic inheritance to env-auth providers.
+- **Slow local model + big context eats the thinker grace period → pane killed before the reply even with 120 s grace.** Cause: after long file reads the model spent >80 s just processing the large context. Fix: raise `PI_THINKER_GRACE_MS` for slow models / big contexts; model speed is the main variable in deadline tests.
 
 ## tmux
 

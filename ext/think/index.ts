@@ -11,18 +11,25 @@
  *    first — and the turn is persisted. The child pane is left open for
  *    reading; the window has tmux mouse enabled so clicking a pane focuses it,
  *    and C-b & closes it.
- *  - headless (fallback when not inside tmux, or if the split fails): the
+ *  - headless (LEGACY / UNUSED; only with PI_THINKER_HEADLESS=1): the
  *    child runs `pi --mode json -p` and its JSON stream is parsed for the
- *    report tool result. Up to MAX_ROUNDS rounds with handoff carry-over.
+ *    report tool result. Without the opt-in, no tmux = error.
+ *
+ * Deadline (interactive): each round has a budget (PI_THINKER_TIME_LIMIT_MS,
+ * default 3 min). The child's own copy of this extension steers a strict
+ * TIME WARNING at PI_THINKER_WARN_AT of the budget (default 0.75 = 25% left)
+ * and a TIME IS UP message at 100%; the child then reports either done
+ * (conclusions) or done=false + `handoff`. done=false starts a fresh round
+ * seeded with the handoff (up to MAX_ROUNDS). If no report arrives within
+ * PI_THINKER_GRACE_MS after the budget, the pane is killed and the last
+ * assistant text is saved as the turn.
  *
  * The `report` tool carries the agent's FINAL conclusions and findings only
  * (no length limit, no reasoning/exploration). Thinking blocks are never
  * captured: only assistant `text` blocks and the report arguments are read.
  *
- * Headless runs are capped by a hard time limit (default 1 minute, override
- * with PI_THINKER_TIME_LIMIT_MS; 0 disables the limit). On expiry the child
- * is killed and the progress captured so far (tool calls, latest output) is
- * emitted as the turn result instead of waiting.
+ * Headless runs are hard-killed at the limit (0 disables the limit) and the
+ * progress captured so far is emitted as the turn result.
  *
  * Each turn is persisted via appendEntry("thinker-turn") and rendered by a
  * custom renderer. History of previous turns (last HISTORY_MAX_TURNS, each
@@ -84,10 +91,18 @@ function envNumber(name: string, fallback: number): number {
 	return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
-const MAX_ROUNDS = 6;
-// 0 = no time limit.
-const TIME_LIMIT_MS = envNumber("PI_THINKER_TIME_LIMIT_MS", 60_000);
+const MAX_ROUNDS = Math.max(1, envNumber("PI_THINKER_MAX_ROUNDS", 6));
+// Per-round time budget. 0 = no time limit.
+const TIME_LIMIT_MS = envNumber("PI_THINKER_TIME_LIMIT_MS", 180_000);
 const LIMIT_LABEL = Math.round(TIME_LIMIT_MS / 1000);
+// Fraction of the budget after which the child gets the strict warning
+// (0.75 = warning when 25% of the time is left).
+const WARN_AT = Math.min(0.95, envNumber("PI_THINKER_WARN_AT", 0.75));
+// After the budget is spent, the parent waits this long for the forced report
+// before killing the pane.
+const GRACE_MS = envNumber("PI_THINKER_GRACE_MS", 120_000);
+// Headless mode is legacy/unused: only used when PI_THINKER_HEADLESS=1.
+const HEADLESS_ENABLED = process.env.PI_THINKER_HEADLESS === "1";
 const CHILD_PROVIDER = "llama.cpp";
 const CHILD_MODEL =
 	"HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P";
@@ -99,11 +114,36 @@ const REPORT_RULES =
 	"Include ONLY what you concluded and found — never your reasoning, " +
 	"exploration, step-by-step narration, or dead ends.";
 const HEADLESS_RULES = REPORT_RULES;
+const DEADLINE_RULES =
+	TIME_LIMIT_MS > 0
+		? ` Time budget: about ${LIMIT_LABEL}s for this round. When ${Math.round(
+				(1 - WARN_AT) * 100,
+			)}% of it is left you will get a TIME WARNING message. When you get it, ` +
+			"stop exploring and decide immediately: if the request is answered, call " +
+			"`report` with your conclusions (done defaults to true); if not, call " +
+			"`report` with done=false, the condensed findings so far in `findings`, " +
+			"and in `handoff` everything a fresh continuation round needs (what is " +
+			"verified, what remains, exact next steps, relevant paths). The next " +
+			"round starts with fresh context and sees only the request plus your " +
+			"handoff. If the round runs out without a report, your work is lost."
+		: "";
 const INTERACTIVE_RULES =
 	"You are running in an interactive tmux pane that the user can watch. " +
 	REPORT_RULES +
+	DEADLINE_RULES +
 	" After calling report, stop and wait — the user is reading this pane, " +
 	"may type in it for follow-ups, and will close it when done.";
+const WARN_TEXT =
+	`⏱ TIME WARNING: only ~${Math.round(
+		TIME_LIMIT_MS * (1 - WARN_AT) / 1000,
+	)}s of your ${LIMIT_LABEL}s budget are left. Stop exploring now. ` +
+	"Decide: if the request is answered, call `report` with your conclusions. " +
+	"If not, call `report` with done=false, condensed findings in `findings`, " +
+	"and continuation notes in `handoff` (verified facts, what remains, next steps). " +
+	"Your next action must be the report call.";
+const FINAL_TEXT =
+	"⏱ TIME IS UP. Call `report` now as your very next action — no other tool " +
+	"calls. Use done=false with a `handoff` if the work is incomplete.";
 const TRACE_MAX_LINES = 30;
 const HISTORY_MAX_TURNS = envNumber("PI_THINKER_HISTORY_TURNS", 10);
 const HISTORY_MAX_CHARS = envNumber("PI_THINKER_HISTORY_CHARS", 4000);
@@ -281,6 +321,7 @@ async function runThinkerInteractive(
 	provider: string,
 	modelId: string,
 	ctx: ExtensionContext,
+	round: number,
 	onLateReport?: (r: Report) => void,
 ): Promise<Result> {
 	// Session file + launch script live under .pi/thinker/ (project-local).
@@ -290,6 +331,13 @@ async function runThinkerInteractive(
 	const stamp = Date.now().toString(36);
 	const sessionFile = join(workDir, `thinker-${stamp}.jsonl`);
 	const scriptFile = join(workDir, `cmd-${stamp}.sh`);
+
+	// Hard deadline: budget + grace, then the pane is killed.
+	const hardDeadline =
+		TIME_LIMIT_MS > 0
+			? Date.now() + TIME_LIMIT_MS + GRACE_MS
+			: Number.POSITIVE_INFINITY;
+	const roundLabel = round > 1 ? ` (round ${round}/${MAX_ROUNDS})` : "";
 
 	const parts: string[] = ["pi", "--session", shellEscape(sessionFile)];
 	if (provider === "llama.cpp") parts.push("-e", "builtin:llama.cpp");
@@ -317,6 +365,9 @@ async function runThinkerInteractive(
 			"#!/bin/bash",
 			'rm -f -- "$0"',
 			"export PI_THINKER_CHILD=1",
+			// tmux panes inherit the tmux server env, not ours: pass knobs explicitly.
+			`export PI_THINKER_TIME_LIMIT_MS=${TIME_LIMIT_MS}`,
+			`export PI_THINKER_WARN_AT=${WARN_AT}`,
 			parts.join(" "),
 			"code=$?",
 			'if [ "$code" -ne 0 ]; then',
@@ -378,7 +429,7 @@ async function runThinkerInteractive(
 	}
 
 	ctx.ui.setWidget("thinker", [
-		`🧠 Thinker pane ${pane} — ${provider}/${modelId}`,
+		`🧠 Thinker pane ${pane} — ${provider}/${modelId}${roundLabel}`,
 		"   child starting...",
 		"   Type into the pane to steer it · C-b & closes the pane",
 	]);
@@ -401,9 +452,29 @@ async function runThinkerInteractive(
 			completed = rep;
 			break;
 		}
+		if (Date.now() > hardDeadline) {
+			// Child ignored the warnings: kill it and salvage what it wrote.
+			try {
+				tmuxExec(["kill-pane", "-t", pane]);
+			} catch {
+				// already closed
+			}
+			if (activeThinkerPane === pane) activeThinkerPane = undefined;
+			const last = readSession(sessionFile)?.lastAssistantText ?? "";
+			return {
+				ok: false,
+				timeout: true,
+				progress:
+					`⏱ time limit (${LIMIT_LABEL}s + ${Math.round(GRACE_MS / 1000)}s grace) reached without a report. Last output:\n` +
+					(last ? last.slice(-HISTORY_MAX_CHARS) : "(none)"),
+			};
+		}
 		const tail = paneLastLine(pane);
+		const left = Number.isFinite(hardDeadline)
+			? ` · ⏱ ${Math.max(0, Math.ceil((hardDeadline - GRACE_MS - Date.now()) / 1000))}s left`
+			: "";
 		ctx.ui.setWidget("thinker", [
-			`🧠 Thinker pane ${pane} — ${provider}/${modelId}`,
+			`🧠 Thinker pane ${pane} — ${provider}/${modelId}${roundLabel}${left}`,
 			tail ? `   ▶ ${tail}` : "   (no output yet)",
 			"   Type into the pane to steer it · C-b & closes the pane",
 		]);
@@ -725,6 +796,13 @@ function runThinker(
 export default function (pi: ExtensionAPI) {
 	// ---- child process: register report tool ----
 	if (process.env.PI_THINKER_CHILD === "1") {
+		let started = false;
+		let reported = false;
+		let timers: ReturnType<typeof setTimeout>[] = [];
+		const clearTimers = () => {
+			for (const t of timers) clearTimeout(t);
+			timers = [];
+		};
 		const reportTool = defineTool({
 			name: "report",
 			label: "Report",
@@ -755,6 +833,8 @@ export default function (pi: ExtensionAPI) {
 				),
 			}),
 			async execute(_toolCallId, params) {
+				reported = true;
+				clearTimers();
 				return {
 					content: [{ type: "text", text: "ok" }],
 					details: params,
@@ -763,6 +843,41 @@ export default function (pi: ExtensionAPI) {
 			},
 		});
 		pi.registerTool(reportTool);
+
+		// Deadline: the budget starts with the first agent run (the delegated
+		// request). Follow-ups the user types after the report are untimed.
+		const steer = (content: string) =>
+			pi.sendMessage(
+				{ customType: "thinker-deadline", content, display: true },
+				{ deliverAs: "steer", triggerTurn: true },
+			);
+		pi.on("agent_start", () => {
+			if (started || reported || TIME_LIMIT_MS <= 0) return;
+			started = true;
+			const arm = (ms: number, text: string) => {
+				const t = setTimeout(() => {
+					if (!reported) steer(text);
+				}, ms);
+				t.unref?.();
+				timers.push(t);
+			};
+			arm(TIME_LIMIT_MS * WARN_AT, WARN_TEXT);
+			arm(TIME_LIMIT_MS, FINAL_TEXT);
+		});
+		// A report call is only executed after its (possibly long) stream ends;
+		// stop the timers as soon as it starts streaming so no deadline message
+		// is queued behind it (which would trigger a duplicate report).
+		pi.on("message_update", (event: any) => {
+			if (reported || timers.length === 0) return;
+			const content = event?.message?.content;
+			if (
+				Array.isArray(content) &&
+				content.some((b: any) => b?.type === "toolCall" && b?.name === "report")
+			) {
+				reported = true;
+				clearTimers();
+			}
+		});
 		return;
 	}
 
@@ -861,39 +976,78 @@ export default function (pi: ExtensionAPI) {
 				}
 			};
 
-			// Preferred: interactive tmux pane split below this pane.
+			// Interactive tmux pane split below this pane. A report with
+			// done=false starts a fresh round seeded with its handoff.
 			if (tmuxAvailable()) {
 				try {
-					const r = await runThinkerInteractive(
-						basePrompt,
-						provider,
-						modelId,
-						ctx,
-						(late) => {
-							const turn: Turn = {
-								prompt: "(follow-up typed in thinker pane)",
-								summary: late.findings,
-							};
-							turns.push(turn);
-							pi.appendEntry<Turn>("thinker-turn", turn);
-						},
-					);
-					applyResult(r, event.text);
-					// Keep the "done" widget up on success (it explains the pane
-					// state); on failure the finally block clears it.
-					keepWidget = r.ok;
+					let carry: string | undefined;
+					for (let round = 1; round <= MAX_ROUNDS; round++) {
+						const prompt =
+							basePrompt +
+							(carry
+								? `\n\nContinuation — round ${round} of max ${MAX_ROUNDS}. ` +
+									"Your previous round ran out of time and handed off these notes. " +
+									"Continue from them; do not redo work they mark as done:\n" +
+									carry
+								: "");
+						const r = await runThinkerInteractive(
+							prompt,
+							provider,
+							modelId,
+							ctx,
+							round,
+							(late) => {
+								const turn: Turn = {
+									prompt: "(follow-up typed in thinker pane)",
+									summary: late.findings,
+								};
+								turns.push(turn);
+								pi.appendEntry<Turn>("thinker-turn", turn);
+							},
+						);
+						applyResult(
+							r,
+							round === 1 ? event.text : `(continuing, round ${round})`,
+						);
+						// Keep the "done" widget up on success (it explains the pane
+						// state); on failure the finally block clears it.
+						keepWidget = r.ok;
+						if (!r.ok || r.report.done) break;
+						if (round === MAX_ROUNDS) {
+							ctx.ui.notify(
+								`thinker: still not done after ${MAX_ROUNDS} rounds — stopping`,
+								"warning",
+							);
+							break;
+						}
+						carry = r.report.handoff?.trim() || r.report.findings;
+						ctx.ui.notify(
+							`thinker: round ${round} handed off — starting round ${round + 1}`,
+							"info",
+						);
+					}
 					return { action: "handled" };
 				} catch (err) {
+					const msg = err instanceof Error ? err.message : String(err);
+					if (!HEADLESS_ENABLED) {
+						ctx.ui.notify(`interactive thinker failed (${msg})`, "error");
+						return { action: "handled" };
+					}
 					ctx.ui.notify(
-						`interactive thinker failed (${
-							err instanceof Error ? err.message : String(err)
-						}); falling back to headless`,
+						`interactive thinker failed (${msg}); falling back to headless`,
 						"warning",
 					);
 				}
+			} else if (!HEADLESS_ENABLED) {
+				ctx.ui.notify(
+					"thinker needs tmux (run pi inside tmux); headless mode is disabled (PI_THINKER_HEADLESS=1 enables it)",
+					"error",
+				);
+				return { action: "handled" };
 			}
 
-			// Headless fallback with multi-round handoff.
+			// LEGACY / UNUSED: headless fallback, only with PI_THINKER_HEADLESS=1.
+			// Not deadline-aware (hard kill at the limit).
 			let carry: string | undefined;
 			const deadline =
 				TIME_LIMIT_MS > 0 ? Date.now() + TIME_LIMIT_MS : Number.POSITIVE_INFINITY;
