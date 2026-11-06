@@ -29,7 +29,7 @@ so keep H1/H2 titles specific and accurate; rename a heading rather than describ
 - The index is already in your prompt. Pick entries from names + descriptions; read only those
   paths (target headings with offset/limit for long files). Never bulk-read.
 - Nothing relevant → don't read memory.
-- Request continues an active task → read `tasks/<slug>.md` first.
+- Request continues an active or backlog task → read `tasks/<slug>.md` first.
 
 ## Write protocol
 
