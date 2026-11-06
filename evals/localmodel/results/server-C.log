@@ -1,0 +1,526 @@
+0.00.016.061 I srv  llama_server: initializing ...
+0.00.016.064 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.016.064 I srv  server_run_r: starting server in router mode. models will be automatically loaded on-demand
+0.00.055.635 I srv    operator(): Available models (1):
+0.00.055.637 I srv    operator():   [     cache] HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P
+0.00.055.686 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.055.691 W srv  server_setup: security: router mode enabled - do not expose to untrusted environments
+0.00.057.021 I srv  server_on_li: listening on http://127.0.0.1:8080
+0.04.981.650 I srv          load: spawning server instance with name=HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+0.04.981.666 I srv          load: spawning server instance with args:
+0.04.981.667 I srv          load:   /home/yuvraj/.local/bin/llama
+0.04.981.667 I srv          load:   serve
+0.04.981.667 I srv          load:   --host
+0.04.981.667 I srv          load:   127.0.0.1
+0.04.981.667 I srv          load:   --jinja
+0.04.981.667 I srv          load:   --log-colors
+0.04.981.667 I srv          load:   off
+0.04.981.667 I srv          load:   --port
+0.04.981.667 I srv          load:   37441
+0.04.981.668 I srv          load:   --spec-type
+0.04.981.668 I srv          load:   draft-mtp
+0.04.981.668 I srv          load:   --alias
+0.04.981.668 I srv          load:   HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P
+0.04.981.668 I srv          load:   --ctx-size
+0.04.981.668 I srv          load:   65536
+0.04.981.668 I srv          load:   --cache-type-k
+0.04.981.668 I srv          load:   q8_0
+0.04.981.668 I srv          load:   --cache-type-v
+0.04.981.668 I srv          load:   q8_0
+0.04.981.668 I srv          load:   --flash-attn
+0.04.981.669 I srv          load:   on
+0.04.981.669 I srv          load:   --hf-repo
+0.04.981.669 I srv          load:   HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P
+0.04.981.669 I srv          load:   --n-gpu-layers
+0.04.981.669 I srv          load:   all
+0.04.981.669 I srv          load:   --parallel
+0.04.981.669 I srv          load:   1
+[37441] 0.00.015.533 I srv  llama_server: initializing ...
+[37441] 0.01.049.877 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+[37441] 0.01.050.297 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+[37441] 0.01.051.867 I srv    load_model: loading model 'HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P'
+[37441] 0.02.163.957 I cmn          init: llama threadpool init, n_threads = 8
+[37441] 0.02.241.186 I common_speculative_init_result: creating MTP draft context against the target model '/home/yuvraj/.cache/huggingface/hub/models--HauhauCS--Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF/snapshots/993a5971fda8f30dd1b7eb2654792ba4415c7460/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-Q2_K_P.gguf'
+[37441] 0.02.251.063 W load_hparams: Qwen-VL models require at minimum 1024 image tokens to function correctly on grounding tasks
+[37441] 0.02.251.064 W load_hparams: if you encounter problems with accuracy, try adding --image-min-tokens 1024
+[37441] 0.02.251.065 W load_hparams: more info: https://github.com/ggml-org/llama.cpp/issues/16842
+[37441] 
+[37441] 0.02.381.985 I srv    load_model: loaded multimodal model, '/home/yuvraj/.cache/huggingface/hub/models--HauhauCS--Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF/snapshots/993a5971fda8f30dd1b7eb2654792ba4415c7460/mmproj-Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-BF16.gguf'
+[37441] 0.02.381.988 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 65536, kv_unified = 'false'
+[37441] 0.02.399.327 W srv          init: chat template supports preserving reasoning, it is enabled by default (may use more tokens, disable via --no-reasoning-preserve)
+[37441] 0.02.399.338 I srv  server_run_i: model loaded
+[37441] 0.02.399.341 I srv  server_on_li: listening on http://127.0.0.1:37441
+[37441] 0.02.399.390 I srv    operator(): child server monitoring thread started, waiting for EOF on stdin...
+0.08.011.119 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 0.03.007.119 I slot get_availabl: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+[37441] 0.03.007.165 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+[37441] 0.06.445.539 I slot print_timing: id  0 | task 0 | n_gen =    157, tg =  51.37 t/s, tg_3s =  51.70 t/s
+[37441] 0.09.489.018 I slot print_timing: id  0 | task 0 | n_gen =    357, tg =  58.55 t/s, tg_3s =  65.71 t/s
+[37441] 0.10.310.806 I slot print_timing: id  0 | task 0 | prompt eval time =     401.54 ms /    24 tokens (   16.73 ms per token,    59.77 tokens per second)
+[37441] 0.10.310.808 I slot print_timing: id  0 | task 0 |        eval time =    6902.03 ms /   400 tokens (   17.30 ms per token,    57.81 tokens per second)
+[37441] 0.10.310.808 I slot print_timing: id  0 | task 0 |       total time =    7303.57 ms /   424 tokens
+[37441] 0.10.310.808 I slot print_timing: id  0 | task 0 |    graphs reused =        141
+[37441] 0.10.310.809 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 0.10.310.812 I slot print_timing: id  0 | task 0 | draft acceptance = 0.59674 (  256 accepted /   429 generated), mean len =  2.79
+[37441] 0.10.310.832 I slot      release: id  0 | task 0 | stop processing: n_tokens = 423, truncated = 0
+0.15.320.870 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 0.10.316.796 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.125 (> 0.100 thold), f_keep = 0.007
+[37441] 0.10.372.199 I slot launch_slot_: id  0 | task 146 | processing task, is_child = 0
+[37441] 0.13.551.662 I slot print_timing: id  0 | task 146 | n_gen =    158, tg =  51.63 t/s, tg_3s =  51.96 t/s
+[37441] 0.15.775.092 I slot print_timing: id  0 | task 146 | prompt eval time =     138.70 ms /    24 tokens (    5.78 ms per token,   173.04 tokens per second)
+[37441] 0.15.775.094 I slot print_timing: id  0 | task 146 |        eval time =    5264.12 ms /   248 tokens (   21.31 ms per token,    46.92 tokens per second)
+[37441] 0.15.775.095 I slot print_timing: id  0 | task 146 |       total time =    5402.82 ms /   272 tokens
+[37441] 0.15.775.095 I slot print_timing: id  0 | task 146 |    graphs reused =        248
+[37441] 0.15.775.096 I slot print_timing: id  0 | task 146 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 0.15.775.098 I slot print_timing: id  0 | task 146 | draft acceptance = 0.42202 (  138 accepted /   327 generated), mean len =  2.27
+[37441] 0.15.775.114 I slot      release: id  0 | task 146 | stop processing: n_tokens = 271, truncated = 0
+0.20.785.232 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 0.15.781.105 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.136 (> 0.100 thold), f_keep = 0.011
+[37441] 0.15.834.660 I slot launch_slot_: id  0 | task 258 | processing task, is_child = 0
+[37441] 0.19.005.020 I slot print_timing: id  0 | task 258 | n_gen =    201, tg =  65.75 t/s, tg_3s =  66.08 t/s
+[37441] 0.20.022.329 I slot print_timing: id  0 | task 258 | prompt eval time =     128.37 ms /    22 tokens (    5.83 ms per token,   171.38 tokens per second)
+[37441] 0.20.022.331 I slot print_timing: id  0 | task 258 |        eval time =    4059.24 ms /   269 tokens (   15.15 ms per token,    66.02 tokens per second)
+[37441] 0.20.022.332 I slot print_timing: id  0 | task 258 |       total time =    4187.60 ms /   291 tokens
+[37441] 0.20.022.332 I slot print_timing: id  0 | task 258 |    graphs reused =        330
+[37441] 0.20.022.332 I slot print_timing: id  0 | task 258 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 0.20.022.336 I slot print_timing: id  0 | task 258 | draft acceptance = 0.73016 (  184 accepted /   252 generated), mean len =  3.19
+[37441] 0.20.022.352 I slot      release: id  0 | task 258 | stop processing: n_tokens = 290, truncated = 0
+0.25.320.325 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 0.20.320.877 I slot get_availabl: id  0 | task -1 | selected slot by LRU, n_tokens = 290, t_last = 56123387027
+[37441] 0.20.374.855 I slot launch_slot_: id  0 | task 345 | processing task, is_child = 0
+[37441] 0.25.800.418 I slot print_timing: id  0 | task 345 | n_gen =    149, tg =  49.17 t/s, tg_3s =  49.50 t/s
+[37441] 0.26.836.340 I slot print_timing: id  0 | task 345 | prompt eval time =    2415.59 ms /  3197 tokens (    0.76 ms per token,  1323.49 tokens per second)
+[37441] 0.26.836.341 I slot print_timing: id  0 | task 345 |        eval time =    4045.82 ms /   217 tokens (   18.73 ms per token,    53.39 tokens per second)
+[37441] 0.26.836.342 I slot print_timing: id  0 | task 345 |       total time =    6461.41 ms /  3414 tokens
+[37441] 0.26.836.342 I slot print_timing: id  0 | task 345 |    graphs reused =        410
+[37441] 0.26.836.342 I slot print_timing: id  0 | task 345 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 0.26.836.345 I slot print_timing: id  0 | task 345 | draft acceptance = 0.54878 (  135 accepted /   246 generated), mean len =  2.65
+[37441] 0.26.836.418 I slot      release: id  0 | task 345 | stop processing: n_tokens = 3414, truncated = 0
+0.31.852.207 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 0.26.853.441 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.991 (> 0.100 thold), f_keep = 1.000
+[37441] 0.26.853.593 I slot launch_slot_: id  0 | task 433 | processing task, is_child = 0
+[37441] 0.29.232.620 I slot print_timing: id  0 | task 433 | prompt eval time =     155.88 ms /    32 tokens (    4.87 ms per token,   205.28 tokens per second)
+[37441] 0.29.232.623 I slot print_timing: id  0 | task 433 |        eval time =    2223.08 ms /   169 tokens (   13.23 ms per token,    75.57 tokens per second)
+[37441] 0.29.232.624 I slot print_timing: id  0 | task 433 |       total time =    2378.96 ms /   201 tokens
+[37441] 0.29.232.624 I slot print_timing: id  0 | task 433 |    graphs reused =        453
+[37441] 0.29.232.625 I slot print_timing: id  0 | task 433 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 0.29.232.627 I slot print_timing: id  0 | task 433 | draft acceptance = 0.91852 (  124 accepted /   135 generated), mean len =  3.76
+[37441] 0.29.232.714 I slot      release: id  0 | task 433 | stop processing: n_tokens = 3615, truncated = 0
+0.34.243.133 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 0.29.247.167 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.972 (> 0.100 thold), f_keep = 1.000
+[37441] 0.29.247.323 I slot launch_slot_: id  0 | task 481 | processing task, is_child = 0
+[37441] 0.31.433.348 I slot print_timing: id  0 | task 481 | prompt eval time =     204.21 ms /   104 tokens (    1.96 ms per token,   509.28 tokens per second)
+[37441] 0.31.433.349 I slot print_timing: id  0 | task 481 |        eval time =    1981.73 ms /   155 tokens (   12.87 ms per token,    77.71 tokens per second)
+[37441] 0.31.433.350 I slot print_timing: id  0 | task 481 |       total time =    2185.95 ms /   259 tokens
+[37441] 0.31.433.350 I slot print_timing: id  0 | task 481 |    graphs reused =        491
+[37441] 0.31.433.350 I slot print_timing: id  0 | task 481 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 0.31.433.353 I slot print_timing: id  0 | task 481 | draft acceptance = 0.95833 (  115 accepted /   120 generated), mean len =  3.88
+[37441] 0.31.433.441 I slot      release: id  0 | task 481 | stop processing: n_tokens = 3874, truncated = 0
+0.36.470.501 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 0.31.475.639 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.925 (> 0.100 thold), f_keep = 1.000
+[37441] 0.31.475.790 I slot launch_slot_: id  0 | task 524 | processing task, is_child = 0
+[37441] 0.34.853.041 I slot print_timing: id  0 | task 524 | n_gen =    181, tg =  59.34 t/s, tg_3s =  59.67 t/s
+[37441] 0.37.886.667 I slot print_timing: id  0 | task 524 | n_gen =    347, tg =  57.03 t/s, tg_3s =  54.72 t/s
+[37441] 0.40.932.391 I slot print_timing: id  0 | task 524 | n_gen =    468, tg =  51.25 t/s, tg_3s =  39.73 t/s
+[37441] 0.43.938.027 I slot print_timing: id  0 | task 524 | n_gen =    615, tg =  50.67 t/s, tg_3s =  48.91 t/s
+[37441] 0.46.948.865 I slot print_timing: id  0 | task 524 | n_gen =    733, tg =  48.38 t/s, tg_3s =  39.19 t/s
+[37441] 0.49.959.035 I slot print_timing: id  0 | task 524 | n_gen =    882, tg =  48.57 t/s, tg_3s =  49.50 t/s
+[37441] 0.52.971.354 I slot print_timing: id  0 | task 524 | n_gen =   1059, tg =  50.02 t/s, tg_3s =  58.76 t/s
+[37441] 0.53.626.337 I slot print_timing: id  0 | task 524 | prompt eval time =     343.90 ms /   312 tokens (    1.10 ms per token,   907.23 tokens per second)
+[37441] 0.53.626.339 I slot print_timing: id  0 | task 524 |        eval time =   21806.57 ms /  1105 tokens (   19.75 ms per token,    50.63 tokens per second)
+[37441] 0.53.626.340 I slot print_timing: id  0 | task 524 |       total time =   22150.48 ms /  1417 tokens
+[37441] 0.53.626.340 I slot print_timing: id  0 | task 524 |    graphs reused =        922
+[37441] 0.53.626.340 I slot print_timing: id  0 | task 524 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 0.53.626.343 I slot print_timing: id  0 | task 524 | draft acceptance = 0.51070 (  668 accepted /  1308 generated), mean len =  2.53
+[37441] 0.53.626.441 I slot      release: id  0 | task 524 | stop processing: n_tokens = 5290, truncated = 0
+0.58.669.045 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 0.53.675.085 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.931 (> 0.100 thold), f_keep = 1.000
+[37441] 0.53.675.248 I slot launch_slot_: id  0 | task 963 | processing task, is_child = 0
+[37441] 0.57.118.281 I slot print_timing: id  0 | task 963 | n_gen =    167, tg =  54.96 t/s, tg_3s =  55.29 t/s
+[37441] 1.00.137.091 I slot print_timing: id  0 | task 963 | n_gen =    305, tg =  50.34 t/s, tg_3s =  45.71 t/s
+[37441] 1.03.152.482 I slot print_timing: id  0 | task 963 | n_gen =    422, tg =  46.50 t/s, tg_3s =  38.80 t/s
+[37441] 1.06.175.878 I slot print_timing: id  0 | task 963 | n_gen =    570, tg =  47.11 t/s, tg_3s =  48.95 t/s
+[37441] 1.08.392.797 I slot print_timing: id  0 | task 963 | prompt eval time =     422.72 ms /   390 tokens (    1.08 ms per token,   922.60 tokens per second)
+[37441] 1.08.392.800 I slot print_timing: id  0 | task 963 |        eval time =   14294.76 ms /   728 tokens (   19.66 ms per token,    50.86 tokens per second)
+[37441] 1.08.392.800 I slot print_timing: id  0 | task 963 |       total time =   14717.48 ms /  1118 tokens
+[37441] 1.08.392.800 I slot print_timing: id  0 | task 963 |    graphs reused =       1202
+[37441] 1.08.392.801 I slot print_timing: id  0 | task 963 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.08.392.803 I slot print_timing: id  0 | task 963 | draft acceptance = 0.51995 (  443 accepted /   852 generated), mean len =  2.56
+[37441] 1.08.392.928 I slot      release: id  0 | task 963 | stop processing: n_tokens = 6407, truncated = 0
+1.13.403.948 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.08.410.855 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.992 (> 0.100 thold), f_keep = 1.000
+[37441] 1.08.411.028 I slot launch_slot_: id  0 | task 1250 | processing task, is_child = 0
+[37441] 1.11.002.328 I slot print_timing: id  0 | task 1250 | prompt eval time =     169.96 ms /    50 tokens (    3.40 ms per token,   294.18 tokens per second)
+[37441] 1.11.002.330 I slot print_timing: id  0 | task 1250 |        eval time =    2421.27 ms /   142 tokens (   17.17 ms per token,    58.23 tokens per second)
+[37441] 1.11.002.331 I slot print_timing: id  0 | task 1250 |       total time =    2591.23 ms /   192 tokens
+[37441] 1.11.002.331 I slot print_timing: id  0 | task 1250 |    graphs reused =       1249
+[37441] 1.11.002.331 I slot print_timing: id  0 | task 1250 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.11.002.334 I slot print_timing: id  0 | task 1250 | draft acceptance = 0.64583 (   93 accepted /   144 generated), mean len =  2.94
+[37441] 1.11.002.461 I slot      release: id  0 | task 1250 | stop processing: n_tokens = 6598, truncated = 0
+1.16.010.571 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.11.018.050 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.979 (> 0.100 thold), f_keep = 1.000
+[37441] 1.11.018.228 I slot launch_slot_: id  0 | task 1301 | processing task, is_child = 0
+[37441] 1.12.224.169 I slot print_timing: id  0 | task 1301 | prompt eval time =     243.32 ms /   140 tokens (    1.74 ms per token,   575.37 tokens per second)
+[37441] 1.12.224.171 I slot print_timing: id  0 | task 1301 |        eval time =     962.55 ms /    68 tokens (   14.37 ms per token,    69.61 tokens per second)
+[37441] 1.12.224.172 I slot print_timing: id  0 | task 1301 |       total time =    1205.87 ms /   208 tokens
+[37441] 1.12.224.172 I slot print_timing: id  0 | task 1301 |    graphs reused =       1267
+[37441] 1.12.224.172 I slot print_timing: id  0 | task 1301 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.12.224.175 I slot print_timing: id  0 | task 1301 | draft acceptance = 0.84211 (   48 accepted /    57 generated), mean len =  3.53
+[37441] 1.12.224.308 I slot      release: id  0 | task 1301 | stop processing: n_tokens = 6805, truncated = 0
+1.17.273.858 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.12.281.252 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.998 (> 0.100 thold), f_keep = 1.000
+[37441] 1.12.281.414 I slot launch_slot_: id  0 | task 1323 | processing task, is_child = 0
+[37441] 1.15.466.248 I slot print_timing: id  0 | task 1323 | n_gen =    153, tg =  50.06 t/s, tg_3s =  50.39 t/s
+[37441] 1.17.642.643 I slot print_timing: id  0 | task 1323 | prompt eval time =     148.69 ms /    17 tokens (    8.75 ms per token,   114.34 tokens per second)
+[37441] 1.17.642.645 I slot print_timing: id  0 | task 1323 |        eval time =    5212.48 ms /   280 tokens (   18.68 ms per token,    53.53 tokens per second)
+[37441] 1.17.642.645 I slot print_timing: id  0 | task 1323 |       total time =    5361.16 ms /   297 tokens
+[37441] 1.17.642.646 I slot print_timing: id  0 | task 1323 |    graphs reused =       1368
+[37441] 1.17.642.646 I slot print_timing: id  0 | task 1323 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.17.642.648 I slot print_timing: id  0 | task 1323 | draft acceptance = 0.56958 (  176 accepted /   309 generated), mean len =  2.71
+[37441] 1.17.642.782 I slot      release: id  0 | task 1323 | stop processing: n_tokens = 7101, truncated = 0
+1.22.652.167 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.17.664.885 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.871 (> 0.100 thold), f_keep = 1.000
+[37441] 1.17.665.042 I slot launch_slot_: id  0 | task 1429 | processing task, is_child = 0
+[37441] 1.21.589.872 I slot print_timing: id  0 | task 1429 | n_gen =    133, tg =  43.79 t/s, tg_3s =  44.12 t/s
+[37441] 1.24.604.369 I slot print_timing: id  0 | task 1429 | n_gen =    279, tg =  46.11 t/s, tg_3s =  48.43 t/s
+[37441] 1.27.623.668 I slot print_timing: id  0 | task 1429 | n_gen =    417, tg =  45.98 t/s, tg_3s =  45.71 t/s
+[37441] 1.28.493.723 I slot print_timing: id  0 | task 1429 | prompt eval time =     910.36 ms /  1056 tokens (    0.86 ms per token,  1159.98 tokens per second)
+[37441] 1.28.493.725 I slot print_timing: id  0 | task 1429 |        eval time =    9918.21 ms /   468 tokens (   21.24 ms per token,    47.09 tokens per second)
+[37441] 1.28.493.726 I slot print_timing: id  0 | task 1429 |       total time =   10828.57 ms /  1524 tokens
+[37441] 1.28.493.726 I slot print_timing: id  0 | task 1429 |    graphs reused =       1559
+[37441] 1.28.493.727 I slot print_timing: id  0 | task 1429 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.28.493.729 I slot print_timing: id  0 | task 1429 | draft acceptance = 0.47079 (  274 accepted /   582 generated), mean len =  2.41
+[37441] 1.28.493.935 I slot      release: id  0 | task 1429 | stop processing: n_tokens = 8625, truncated = 0
+1.33.505.050 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.28.515.334 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.997 (> 0.100 thold), f_keep = 1.000
+[37441] 1.28.515.511 I slot launch_slot_: id  0 | task 1627 | processing task, is_child = 0
+[37441] 1.31.085.182 I slot print_timing: id  0 | task 1627 | prompt eval time =     159.10 ms /    25 tokens (    6.36 ms per token,   157.13 tokens per second)
+[37441] 1.31.085.184 I slot print_timing: id  0 | task 1627 |        eval time =    2410.50 ms /   140 tokens (   17.34 ms per token,    57.66 tokens per second)
+[37441] 1.31.085.185 I slot print_timing: id  0 | task 1627 |       total time =    2569.60 ms /   165 tokens
+[37441] 1.31.085.185 I slot print_timing: id  0 | task 1627 |    graphs reused =       1604
+[37441] 1.31.085.185 I slot print_timing: id  0 | task 1627 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.31.085.188 I slot print_timing: id  0 | task 1627 | draft acceptance = 0.65248 (   92 accepted /   141 generated), mean len =  2.96
+[37441] 1.31.085.353 I slot      release: id  0 | task 1627 | stop processing: n_tokens = 8789, truncated = 0
+1.36.093.715 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.31.104.613 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.996 (> 0.100 thold), f_keep = 1.000
+[37441] 1.31.104.767 I slot launch_slot_: id  0 | task 1677 | processing task, is_child = 0
+[37441] 1.34.288.628 I slot print_timing: id  0 | task 1677 | n_gen =    151, tg =  49.61 t/s, tg_3s =  49.94 t/s
+[37441] 1.37.008.313 I slot print_timing: id  0 | task 1677 | prompt eval time =     159.98 ms /    36 tokens (    4.44 ms per token,   225.03 tokens per second)
+[37441] 1.37.008.315 I slot print_timing: id  0 | task 1677 |        eval time =    5743.48 ms /   342 tokens (   16.84 ms per token,    59.37 tokens per second)
+[37441] 1.37.008.316 I slot print_timing: id  0 | task 1677 |       total time =    5903.46 ms /   378 tokens
+[37441] 1.37.008.316 I slot print_timing: id  0 | task 1677 |    graphs reused =       1714
+[37441] 1.37.008.317 I slot print_timing: id  0 | task 1677 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.37.008.319 I slot print_timing: id  0 | task 1677 | draft acceptance = 0.68155 (  229 accepted /   336 generated), mean len =  3.04
+[37441] 1.37.008.535 I slot      release: id  0 | task 1677 | stop processing: n_tokens = 9166, truncated = 0
+1.42.017.627 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.37.028.599 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.994 (> 0.100 thold), f_keep = 1.000
+[37441] 1.37.028.775 I slot launch_slot_: id  0 | task 1792 | processing task, is_child = 0
+[37441] 1.40.242.819 I slot print_timing: id  0 | task 1792 | n_gen =    144, tg =  47.15 t/s, tg_3s =  47.47 t/s
+[37441] 1.43.278.080 I slot print_timing: id  0 | task 1792 | n_gen =    318, tg =  52.24 t/s, tg_3s =  57.33 t/s
+[37441] 1.43.535.468 I slot print_timing: id  0 | task 1792 | prompt eval time =     180.84 ms /    54 tokens (    3.35 ms per token,   298.60 tokens per second)
+[37441] 1.43.535.470 I slot print_timing: id  0 | task 1792 |        eval time =    6325.78 ms /   327 tokens (   19.40 ms per token,    51.54 tokens per second)
+[37441] 1.43.535.470 I slot print_timing: id  0 | task 1792 |       total time =    6506.62 ms /   381 tokens
+[37441] 1.43.535.471 I slot print_timing: id  0 | task 1792 |    graphs reused =       1835
+[37441] 1.43.535.471 I slot print_timing: id  0 | task 1792 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.43.535.475 I slot print_timing: id  0 | task 1792 | draft acceptance = 0.55014 (  203 accepted /   369 generated), mean len =  2.65
+[37441] 1.43.535.660 I slot      release: id  0 | task 1792 | stop processing: n_tokens = 9546, truncated = 0
+1.48.829.527 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.43.829.999 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.889 (> 0.100 thold), f_keep = 0.298
+[37441] 1.44.460.742 I slot launch_slot_: id  0 | task 1918 | processing task, is_child = 0
+[37441] 1.48.119.568 I slot print_timing: id  0 | task 1918 | n_gen =    161, tg =  53.03 t/s, tg_3s =  53.36 t/s
+[37441] 1.51.137.421 I slot print_timing: id  0 | task 1918 | n_gen =    300, tg =  49.54 t/s, tg_3s =  46.06 t/s
+[37441] 1.53.416.568 I slot print_timing: id  0 | task 1918 | prompt eval time =     641.60 ms /   516 tokens (    1.24 ms per token,   804.24 tokens per second)
+[37441] 1.53.416.570 I slot print_timing: id  0 | task 1918 |        eval time =    8314.16 ms /   425 tokens (   19.61 ms per token,    51.00 tokens per second)
+[37441] 1.53.416.571 I slot print_timing: id  0 | task 1918 |       total time =    8955.75 ms /   941 tokens
+[37441] 1.53.416.571 I slot print_timing: id  0 | task 1918 |    graphs reused =       2000
+[37441] 1.53.416.571 I slot print_timing: id  0 | task 1918 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.53.416.574 I slot print_timing: id  0 | task 1918 | draft acceptance = 0.50794 (  256 accepted /   504 generated), mean len =  2.52
+[37441] 1.53.416.665 I slot      release: id  0 | task 1918 | stop processing: n_tokens = 3621, truncated = 0
+1.58.432.352 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.53.434.556 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.984 (> 0.100 thold), f_keep = 1.000
+[37441] 1.53.434.713 I slot launch_slot_: id  0 | task 2090 | processing task, is_child = 0
+[37441] 1.55.838.550 I slot print_timing: id  0 | task 2090 | prompt eval time =     171.48 ms /    58 tokens (    2.96 ms per token,   338.24 tokens per second)
+[37441] 1.55.838.552 I slot print_timing: id  0 | task 2090 |        eval time =    2232.25 ms /   130 tokens (   17.30 ms per token,    57.79 tokens per second)
+[37441] 1.55.838.552 I slot print_timing: id  0 | task 2090 |       total time =    2403.72 ms /   188 tokens
+[37441] 1.55.838.553 I slot print_timing: id  0 | task 2090 |    graphs reused =       2044
+[37441] 1.55.838.553 I slot print_timing: id  0 | task 2090 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.55.838.556 I slot print_timing: id  0 | task 2090 | draft acceptance = 0.62222 (   84 accepted /   135 generated), mean len =  2.87
+[37441] 1.55.838.646 I slot      release: id  0 | task 2090 | stop processing: n_tokens = 3808, truncated = 0
+2.00.849.074 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.55.851.725 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.973 (> 0.100 thold), f_keep = 1.000
+[37441] 1.55.852.022 I slot launch_slot_: id  0 | task 2138 | processing task, is_child = 0
+[37441] 1.59.093.174 I slot print_timing: id  0 | task 2138 | n_gen =    213, tg =  69.81 t/s, tg_3s =  70.13 t/s
+[37441] 1.59.193.063 I slot print_timing: id  0 | task 2138 | prompt eval time =     204.08 ms /   104 tokens (    1.96 ms per token,   509.61 tokens per second)
+[37441] 1.59.193.065 I slot print_timing: id  0 | task 2138 |        eval time =    3136.89 ms /   221 tokens (   14.26 ms per token,    70.13 tokens per second)
+[37441] 1.59.193.065 I slot print_timing: id  0 | task 2138 |       total time =    3340.97 ms /   325 tokens
+[37441] 1.59.193.065 I slot print_timing: id  0 | task 2138 |    graphs reused =       2105
+[37441] 1.59.193.066 I slot print_timing: id  0 | task 2138 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 1.59.193.068 I slot print_timing: id  0 | task 2138 | draft acceptance = 0.83069 (  157 accepted /   189 generated), mean len =  3.49
+[37441] 1.59.193.154 I slot      release: id  0 | task 2138 | stop processing: n_tokens = 4132, truncated = 0
+2.04.203.015 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 1.59.207.541 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.914 (> 0.100 thold), f_keep = 1.000
+[37441] 1.59.207.813 I slot launch_slot_: id  0 | task 2204 | processing task, is_child = 0
+[37441] 2.02.669.044 I slot print_timing: id  0 | task 2204 | n_gen =    163, tg =  53.21 t/s, tg_3s =  53.53 t/s
+[37441] 2.05.713.204 I slot print_timing: id  0 | task 2204 | n_gen =    315, tg =  51.57 t/s, tg_3s =  49.93 t/s
+[37441] 2.08.713.250 I slot print_timing: id  0 | task 2204 | n_gen =    478, tg =  52.48 t/s, tg_3s =  54.33 t/s
+[37441] 2.11.713.279 I slot print_timing: id  0 | task 2204 | n_gen =    608, tg =  50.21 t/s, tg_3s =  43.33 t/s
+[37441] 2.14.718.002 I slot print_timing: id  0 | task 2204 | n_gen =    763, tg =  50.48 t/s, tg_3s =  51.59 t/s
+[37441] 2.15.669.253 I slot print_timing: id  0 | task 2204 | prompt eval time =     416.38 ms /   391 tokens (    1.06 ms per token,   939.05 tokens per second)
+[37441] 2.15.669.255 I slot print_timing: id  0 | task 2204 |        eval time =   16044.99 ms /   833 tokens (   19.28 ms per token,    51.85 tokens per second)
+[37441] 2.15.669.255 I slot print_timing: id  0 | task 2204 |       total time =   16461.37 ms /  1224 tokens
+[37441] 2.15.669.256 I slot print_timing: id  0 | task 2204 |    graphs reused =       2422
+[37441] 2.15.669.256 I slot print_timing: id  0 | task 2204 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 2.15.669.259 I slot print_timing: id  0 | task 2204 | draft acceptance = 0.53167 (  512 accepted /   963 generated), mean len =  2.60
+[37441] 2.15.669.370 I slot      release: id  0 | task 2204 | stop processing: n_tokens = 5356, truncated = 0
+2.20.692.452 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 2.15.698.584 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.944 (> 0.100 thold), f_keep = 1.000
+[37441] 2.15.698.817 I slot launch_slot_: id  0 | task 2528 | processing task, is_child = 0
+[37441] 2.19.065.994 I slot print_timing: id  0 | task 2528 | n_gen =    158, tg =  52.02 t/s, tg_3s =  52.35 t/s
+[37441] 2.22.086.689 I slot print_timing: id  0 | task 2528 | n_gen =    286, tg =  47.20 t/s, tg_3s =  42.37 t/s
+[37441] 2.25.108.438 I slot print_timing: id  0 | task 2528 | n_gen =    436, tg =  48.01 t/s, tg_3s =  49.64 t/s
+[37441] 2.27.932.670 I slot print_timing: id  0 | task 2528 | prompt eval time =     349.31 ms /   320 tokens (    1.09 ms per token,   916.10 tokens per second)
+[37441] 2.27.932.672 I slot print_timing: id  0 | task 2528 |        eval time =   11884.46 ms /   584 tokens (   20.39 ms per token,    49.06 tokens per second)
+[37441] 2.27.932.673 I slot print_timing: id  0 | task 2528 |       total time =   12233.77 ms /   904 tokens
+[37441] 2.27.932.673 I slot print_timing: id  0 | task 2528 |    graphs reused =       2655
+[37441] 2.27.932.673 I slot print_timing: id  0 | task 2528 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 2.27.932.676 I slot print_timing: id  0 | task 2528 | draft acceptance = 0.49011 (  347 accepted /   708 generated), mean len =  2.47
+[37441] 2.27.932.831 I slot      release: id  0 | task 2528 | stop processing: n_tokens = 6259, truncated = 0
+2.33.226.357 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 2.28.226.848 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.889 (> 0.100 thold), f_keep = 0.454
+[37441] 2.28.527.293 I slot launch_slot_: id  0 | task 2767 | processing task, is_child = 0
+[37441] 2.30.841.235 I slot print_timing: id  0 | task 2767 | prompt eval time =     585.18 ms /   516 tokens (    1.13 ms per token,   881.78 tokens per second)
+[37441] 2.30.841.237 I slot print_timing: id  0 | task 2767 |        eval time =    1728.69 ms /   104 tokens (   16.78 ms per token,    59.58 tokens per second)
+[37441] 2.30.841.238 I slot print_timing: id  0 | task 2767 |       total time =    2313.87 ms /   620 tokens
+[37441] 2.30.841.238 I slot print_timing: id  0 | task 2767 |    graphs reused =       2689
+[37441] 2.30.841.238 I slot print_timing: id  0 | task 2767 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 2.30.841.243 I slot print_timing: id  0 | task 2767 | draft acceptance = 0.64762 (   68 accepted /   105 generated), mean len =  2.94
+[37441] 2.30.841.328 I slot      release: id  0 | task 2767 | stop processing: n_tokens = 3300, truncated = 0
+2.35.857.400 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 2.30.859.701 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.990 (> 0.100 thold), f_keep = 1.000
+[37441] 2.30.859.867 I slot launch_slot_: id  0 | task 2806 | processing task, is_child = 0
+[37441] 2.33.638.395 I slot print_timing: id  0 | task 2806 | prompt eval time =     154.67 ms /    33 tokens (    4.69 ms per token,   213.35 tokens per second)
+[37441] 2.33.638.399 I slot print_timing: id  0 | task 2806 |        eval time =    2623.77 ms /   201 tokens (   13.12 ms per token,    76.23 tokens per second)
+[37441] 2.33.638.399 I slot print_timing: id  0 | task 2806 |       total time =    2778.44 ms /   234 tokens
+[37441] 2.33.638.400 I slot print_timing: id  0 | task 2806 |    graphs reused =       2741
+[37441] 2.33.638.400 I slot print_timing: id  0 | task 2806 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 2.33.638.403 I slot print_timing: id  0 | task 2806 | draft acceptance = 0.92453 (  147 accepted /   159 generated), mean len =  3.77
+[37441] 2.33.638.509 I slot      release: id  0 | task 2806 | stop processing: n_tokens = 3533, truncated = 0
+2.38.676.917 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 2.33.680.676 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.948 (> 0.100 thold), f_keep = 1.000
+[37441] 2.33.680.832 I slot launch_slot_: id  0 | task 2862 | processing task, is_child = 0
+[37441] 2.35.428.924 I slot print_timing: id  0 | task 2862 | prompt eval time =     258.91 ms /   193 tokens (    1.34 ms per token,   745.44 tokens per second)
+[37441] 2.35.428.927 I slot print_timing: id  0 | task 2862 |        eval time =    1489.12 ms /   111 tokens (   13.54 ms per token,    73.87 tokens per second)
+[37441] 2.35.428.927 I slot print_timing: id  0 | task 2862 |       total time =    1748.02 ms /   304 tokens
+[37441] 2.35.428.927 I slot print_timing: id  0 | task 2862 |    graphs reused =       2770
+[37441] 2.35.428.928 I slot print_timing: id  0 | task 2862 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 2.35.428.930 I slot print_timing: id  0 | task 2862 | draft acceptance = 0.88889 (   80 accepted /    90 generated), mean len =  3.67
+[37441] 2.35.429.021 I slot      release: id  0 | task 2862 | stop processing: n_tokens = 3836, truncated = 0
+2.40.437.536 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 2.35.442.603 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.944 (> 0.100 thold), f_keep = 1.000
+[37441] 2.35.442.766 I slot launch_slot_: id  0 | task 2895 | processing task, is_child = 0
+[37441] 2.38.757.901 I slot print_timing: id  0 | task 2895 | n_gen =    170, tg =  55.63 t/s, tg_3s =  55.96 t/s
+[37441] 2.41.799.449 I slot print_timing: id  0 | task 2895 | n_gen =    313, tg =  51.32 t/s, tg_3s =  47.02 t/s
+[37441] 2.44.843.041 I slot print_timing: id  0 | task 2895 | n_gen =    452, tg =  49.44 t/s, tg_3s =  45.67 t/s
+[37441] 2.46.540.899 I slot print_timing: id  0 | task 2895 | prompt eval time =     277.36 ms /   226 tokens (    1.23 ms per token,   814.82 tokens per second)
+[37441] 2.46.540.901 I slot print_timing: id  0 | task 2895 |        eval time =   10820.70 ms /   573 tokens (   18.92 ms per token,    52.86 tokens per second)
+[37441] 2.46.540.902 I slot print_timing: id  0 | task 2895 |       total time =   11098.06 ms /   799 tokens
+[37441] 2.46.540.902 I slot print_timing: id  0 | task 2895 |    graphs reused =       2983
+[37441] 2.46.540.902 I slot print_timing: id  0 | task 2895 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 2.46.540.905 I slot print_timing: id  0 | task 2895 | draft acceptance = 0.54531 (  355 accepted /   651 generated), mean len =  2.64
+[37441] 2.46.540.993 I slot      release: id  0 | task 2895 | stop processing: n_tokens = 4634, truncated = 0
+2.51.567.682 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 2.46.572.606 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.914 (> 0.100 thold), f_keep = 1.000
+[37441] 2.46.572.769 I slot launch_slot_: id  0 | task 3115 | processing task, is_child = 0
+[37441] 2.50.003.537 I slot print_timing: id  0 | task 3115 | n_gen =    147, tg =  48.54 t/s, tg_3s =  48.87 t/s
+[37441] 2.53.007.878 I slot print_timing: id  0 | task 3115 | n_gen =    289, tg =  47.90 t/s, tg_3s =  47.26 t/s
+[37441] 2.56.020.067 I slot print_timing: id  0 | task 3115 | n_gen =    431, tg =  47.65 t/s, tg_3s =  47.14 t/s
+[37441] 2.59.029.598 I slot print_timing: id  0 | task 3115 | n_gen =    564, tg =  46.78 t/s, tg_3s =  44.19 t/s
+[37441] 3.02.048.586 I slot print_timing: id  0 | task 3115 | n_gen =    715, tg =  47.43 t/s, tg_3s =  50.02 t/s
+[37441] 3.05.066.832 I slot print_timing: id  0 | task 3115 | n_gen =    834, tg =  46.10 t/s, tg_3s =  39.43 t/s
+[37441] 3.08.087.671 I slot print_timing: id  0 | task 3115 | n_gen =    982, tg =  46.51 t/s, tg_3s =  48.99 t/s
+[37441] 3.11.110.951 I slot print_timing: id  0 | task 3115 | n_gen =   1136, tg =  47.07 t/s, tg_3s =  50.94 t/s
+[37441] 3.14.135.772 I slot print_timing: id  0 | task 3115 | n_gen =   1255, tg =  46.20 t/s, tg_3s =  39.34 t/s
+[37441] 3.17.166.194 I slot print_timing: id  0 | task 3115 | n_gen =   1360, tg =  45.04 t/s, tg_3s =  34.65 t/s
+[37441] 3.20.197.841 I slot print_timing: id  0 | task 3115 | n_gen =   1519, tg =  45.72 t/s, tg_3s =  52.45 t/s
+[37441] 3.23.236.300 I slot print_timing: id  0 | task 3115 | n_gen =   1659, tg =  45.75 t/s, tg_3s =  46.08 t/s
+[37441] 3.24.856.985 I slot print_timing: id  0 | task 3115 | prompt eval time =     422.88 ms /   434 tokens (    0.97 ms per token,  1026.30 tokens per second)
+[37441] 3.24.856.987 I slot print_timing: id  0 | task 3115 |        eval time =   37861.27 ms /  1746 tokens (   21.70 ms per token,    46.09 tokens per second)
+[37441] 3.24.856.988 I slot print_timing: id  0 | task 3115 |       total time =   38284.15 ms /  2180 tokens
+[37441] 3.24.856.988 I slot print_timing: id  0 | task 3115 |    graphs reused =       3727
+[37441] 3.24.856.988 I slot print_timing: id  0 | task 3115 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 3.24.856.991 I slot print_timing: id  0 | task 3115 | draft acceptance = 0.44016 (  993 accepted /  2256 generated), mean len =  2.32
+[37441] 3.24.857.102 I slot      release: id  0 | task 3115 | stop processing: n_tokens = 6813, truncated = 0
+3.29.868.156 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 3.24.878.369 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.961 (> 0.100 thold), f_keep = 1.000
+[37441] 3.24.878.527 I slot launch_slot_: id  0 | task 3870 | processing task, is_child = 0
+[37441] 3.28.262.346 I slot print_timing: id  0 | task 3870 | n_gen =    174, tg =  56.72 t/s, tg_3s =  57.05 t/s
+[37441] 3.30.906.662 I slot print_timing: id  0 | task 3870 | prompt eval time =     333.66 ms /   277 tokens (    1.20 ms per token,   830.18 tokens per second)
+[37441] 3.30.906.664 I slot print_timing: id  0 | task 3870 |        eval time =    5694.38 ms /   309 tokens (   18.49 ms per token,    54.09 tokens per second)
+[37441] 3.30.906.665 I slot print_timing: id  0 | task 3870 |       total time =    6028.05 ms /   586 tokens
+[37441] 3.30.906.665 I slot print_timing: id  0 | task 3870 |    graphs reused =       3837
+[37441] 3.30.906.665 I slot print_timing: id  0 | task 3870 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 3.30.906.668 I slot print_timing: id  0 | task 3870 | draft acceptance = 0.58333 (  196 accepted /   336 generated), mean len =  2.75
+[37441] 3.30.906.853 I slot      release: id  0 | task 3870 | stop processing: n_tokens = 7398, truncated = 0
+3.36.228.007 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 3.31.228.492 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.889 (> 0.100 thold), f_keep = 0.384
+[37441] 3.31.228.759 W srv         alloc:  - making room for prompt cache entry, removing oldest entry (size = 314.969 MiB)
+[37441] 3.31.237.220 W srv         alloc:  - making room for prompt cache entry, removing oldest entry (size = 309.322 MiB)
+[37441] 3.31.244.713 W srv         alloc:  - making room for prompt cache entry, removing oldest entry (size = 310.028 MiB)
+[37441] 3.31.252.045 W srv         alloc:  - making room for prompt cache entry, removing oldest entry (size = 4244.963 MiB)
+[37441] 3.31.691.058 I slot launch_slot_: id  0 | task 3985 | processing task, is_child = 0
+[37441] 3.35.302.249 I slot print_timing: id  0 | task 3985 | n_gen =    156, tg =  51.34 t/s, tg_3s =  51.67 t/s
+[37441] 3.38.324.687 I slot print_timing: id  0 | task 3985 | n_gen =    314, tg =  51.81 t/s, tg_3s =  52.28 t/s
+[37441] 3.41.350.108 I slot print_timing: id  0 | task 3985 | n_gen =    476, tg =  52.39 t/s, tg_3s =  53.55 t/s
+[37441] 3.41.548.141 I slot print_timing: id  0 | task 3985 | prompt eval time =     592.11 ms /   516 tokens (    1.15 ms per token,   871.46 tokens per second)
+[37441] 3.41.548.143 I slot print_timing: id  0 | task 3985 |        eval time =    9264.90 ms /   491 tokens (   18.91 ms per token,    52.89 tokens per second)
+[37441] 3.41.548.143 I slot print_timing: id  0 | task 3985 |       total time =    9857.01 ms /  1007 tokens
+[37441] 3.41.548.144 I slot print_timing: id  0 | task 3985 |    graphs reused =       4021
+[37441] 3.41.548.144 I slot print_timing: id  0 | task 3985 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 3.41.548.146 I slot print_timing: id  0 | task 3985 | draft acceptance = 0.54189 (  304 accepted /   561 generated), mean len =  2.63
+[37441] 3.41.548.226 I slot      release: id  0 | task 3985 | stop processing: n_tokens = 3688, truncated = 0
+3.46.566.105 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 3.41.568.216 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.985 (> 0.100 thold), f_keep = 1.000
+[37441] 3.41.568.404 I slot launch_slot_: id  0 | task 4176 | processing task, is_child = 0
+[37441] 3.43.828.237 I slot print_timing: id  0 | task 4176 | prompt eval time =     172.56 ms /    57 tokens (    3.03 ms per token,   330.33 tokens per second)
+[37441] 3.43.828.239 I slot print_timing: id  0 | task 4176 |        eval time =    2087.21 ms /   159 tokens (   13.21 ms per token,    75.70 tokens per second)
+[37441] 3.43.828.239 I slot print_timing: id  0 | task 4176 |       total time =    2259.76 ms /   216 tokens
+[37441] 3.43.828.239 I slot print_timing: id  0 | task 4176 |    graphs reused =       4061
+[37441] 3.43.828.240 I slot print_timing: id  0 | task 4176 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 3.43.828.242 I slot print_timing: id  0 | task 4176 | draft acceptance = 0.92063 (  116 accepted /   126 generated), mean len =  3.76
+[37441] 3.43.828.328 I slot      release: id  0 | task 4176 | stop processing: n_tokens = 3903, truncated = 0
+3.48.838.204 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 3.43.842.538 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.974 (> 0.100 thold), f_keep = 1.000
+[37441] 3.43.842.722 I slot launch_slot_: id  0 | task 4221 | processing task, is_child = 0
+[37441] 3.47.089.131 I slot print_timing: id  0 | task 4221 | n_gen =    142, tg =  46.41 t/s, tg_3s =  46.74 t/s
+[37441] 3.49.431.030 I slot print_timing: id  0 | task 4221 | prompt eval time =     208.01 ms /   104 tokens (    2.00 ms per token,   499.98 tokens per second)
+[37441] 3.49.431.032 I slot print_timing: id  0 | task 4221 |        eval time =    5380.23 ms /   310 tokens (   17.41 ms per token,    57.43 tokens per second)
+[37441] 3.49.431.033 I slot print_timing: id  0 | task 4221 |       total time =    5588.24 ms /   414 tokens
+[37441] 3.49.431.034 I slot print_timing: id  0 | task 4221 |    graphs reused =       4167
+[37441] 3.49.431.034 I slot print_timing: id  0 | task 4221 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 3.49.431.037 I slot print_timing: id  0 | task 4221 | draft acceptance = 0.62037 (  201 accepted /   324 generated), mean len =  2.86
+[37441] 3.49.431.151 I slot      release: id  0 | task 4221 | stop processing: n_tokens = 4316, truncated = 0
+3.54.440.028 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 3.49.446.071 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.932 (> 0.100 thold), f_keep = 1.000
+[37441] 3.49.446.232 I slot launch_slot_: id  0 | task 4332 | processing task, is_child = 0
+[37441] 3.52.842.285 I slot print_timing: id  0 | task 4332 | n_gen =    168, tg =  54.78 t/s, tg_3s =  55.11 t/s
+[37441] 3.55.843.417 I slot print_timing: id  0 | task 4332 | n_gen =    300, tg =  49.42 t/s, tg_3s =  43.98 t/s
+[37441] 3.58.647.988 I slot print_timing: id  0 | task 4332 | prompt eval time =     347.44 ms /   313 tokens (    1.11 ms per token,   900.87 tokens per second)
+[37441] 3.58.647.990 I slot print_timing: id  0 | task 4332 |        eval time =    8854.25 ms /   518 tokens (   17.13 ms per token,    58.39 tokens per second)
+[37441] 3.58.647.991 I slot print_timing: id  0 | task 4332 |       total time =    9201.69 ms /   831 tokens
+[37441] 3.58.647.991 I slot print_timing: id  0 | task 4332 |    graphs reused =       4341
+[37441] 3.58.647.991 I slot print_timing: id  0 | task 4332 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 3.58.647.994 I slot print_timing: id  0 | task 4332 | draft acceptance = 0.64218 (  341 accepted /   531 generated), mean len =  2.93
+[37441] 3.58.648.094 I slot      release: id  0 | task 4332 | stop processing: n_tokens = 5147, truncated = 0
+4.03.658.847 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 3.58.664.665 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.971 (> 0.100 thold), f_keep = 1.000
+[37441] 3.58.664.823 I slot launch_slot_: id  0 | task 4512 | processing task, is_child = 0
+[37441] 4.01.918.315 I slot print_timing: id  0 | task 4512 | prompt eval time =     240.36 ms /   152 tokens (    1.58 ms per token,   632.40 tokens per second)
+[37441] 4.01.918.317 I slot print_timing: id  0 | task 4512 |        eval time =    3013.07 ms /   162 tokens (   18.71 ms per token,    53.43 tokens per second)
+[37441] 4.01.918.318 I slot print_timing: id  0 | task 4512 |       total time =    3253.42 ms /   314 tokens
+[37441] 4.01.918.318 I slot print_timing: id  0 | task 4512 |    graphs reused =       4399
+[37441] 4.01.918.319 I slot print_timing: id  0 | task 4512 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 4.01.918.322 I slot print_timing: id  0 | task 4512 | draft acceptance = 0.56111 (  101 accepted /   180 generated), mean len =  2.68
+[37441] 4.01.918.448 I slot      release: id  0 | task 4512 | stop processing: n_tokens = 5460, truncated = 0
+4.06.932.041 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 4.01.938.960 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.880 (> 0.100 thold), f_keep = 1.000
+[37441] 4.01.939.143 I slot launch_slot_: id  0 | task 4575 | processing task, is_child = 0
+[37441] 4.05.428.766 I slot print_timing: id  0 | task 4575 | prompt eval time =     662.87 ms /   743 tokens (    0.89 ms per token,  1120.88 tokens per second)
+[37441] 4.05.428.769 I slot print_timing: id  0 | task 4575 |        eval time =    2826.68 ms /   183 tokens (   15.53 ms per token,    64.39 tokens per second)
+[37441] 4.05.428.769 I slot print_timing: id  0 | task 4575 |       total time =    3489.55 ms /   926 tokens
+[37441] 4.05.428.769 I slot print_timing: id  0 | task 4575 |    graphs reused =       4454
+[37441] 4.05.428.770 I slot print_timing: id  0 | task 4575 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 4.05.428.772 I slot print_timing: id  0 | task 4575 | draft acceptance = 0.75000 (  126 accepted /   168 generated), mean len =  3.25
+[37441] 4.05.428.892 I slot      release: id  0 | task 4575 | stop processing: n_tokens = 6385, truncated = 0
+4.10.450.867 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 4.05.461.365 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.955 (> 0.100 thold), f_keep = 1.000
+[37441] 4.05.461.525 I slot launch_slot_: id  0 | task 4635 | processing task, is_child = 0
+[37441] 4.08.852.644 I slot print_timing: id  0 | task 4635 | n_gen =    163, tg =  53.32 t/s, tg_3s =  53.65 t/s
+[37441] 4.11.894.061 I slot print_timing: id  0 | task 4635 | n_gen =    293, tg =  48.03 t/s, tg_3s =  42.74 t/s
+[37441] 4.14.935.885 I slot print_timing: id  0 | task 4635 | n_gen =    449, tg =  49.11 t/s, tg_3s =  51.29 t/s
+[37441] 4.17.984.839 I slot print_timing: id  0 | task 4635 | n_gen =    593, tg =  48.64 t/s, tg_3s =  47.23 t/s
+[37441] 4.21.031.635 I slot print_timing: id  0 | task 4635 | n_gen =    716, tg =  46.99 t/s, tg_3s =  40.37 t/s
+[37441] 4.24.035.427 I slot print_timing: id  0 | task 4635 | n_gen =    840, tg =  46.05 t/s, tg_3s =  41.28 t/s
+[37441] 4.27.038.369 I slot print_timing: id  0 | task 4635 | n_gen =    973, tg =  45.80 t/s, tg_3s =  44.29 t/s
+[37441] 4.30.048.597 I slot print_timing: id  0 | task 4635 | n_gen =   1085, tg =  44.73 t/s, tg_3s =  37.21 t/s
+[37441] 4.33.057.101 I slot print_timing: id  0 | task 4635 | n_gen =   1215, tg =  44.56 t/s, tg_3s =  43.21 t/s
+[37441] 4.36.071.865 I slot print_timing: id  0 | task 4635 | n_gen =   1362, tg =  44.98 t/s, tg_3s =  48.76 t/s
+[37441] 4.39.084.581 I slot print_timing: id  0 | task 4635 | n_gen =   1486, tg =  44.63 t/s, tg_3s =  41.16 t/s
+[37441] 4.42.104.314 I slot print_timing: id  0 | task 4635 | n_gen =   1624, tg =  44.72 t/s, tg_3s =  45.70 t/s
+[37441] 4.45.122.361 I slot print_timing: id  0 | task 4635 | n_gen =   1761, tg =  44.77 t/s, tg_3s =  45.39 t/s
+[37441] 4.48.148.268 I slot print_timing: id  0 | task 4635 | n_gen =   1872, tg =  44.20 t/s, tg_3s =  36.68 t/s
+[37441] 4.51.175.594 I slot print_timing: id  0 | task 4635 | n_gen =   2033, tg =  44.80 t/s, tg_3s =  53.18 t/s
+[37441] 4.54.204.633 I slot print_timing: id  0 | task 4635 | n_gen =   2183, tg =  45.09 t/s, tg_3s =  49.52 t/s
+[37441] 4.56.466.366 I slot print_timing: id  0 | task 4635 | prompt eval time =     352.81 ms /   302 tokens (    1.17 ms per token,   855.99 tokens per second)
+[37441] 4.56.466.368 I slot print_timing: id  0 | task 4635 |        eval time =   50651.96 ms /  2307 tokens (   21.97 ms per token,    45.53 tokens per second)
+[37441] 4.56.466.369 I slot print_timing: id  0 | task 4635 |       total time =   51004.77 ms /  2609 tokens
+[37441] 4.56.466.369 I slot print_timing: id  0 | task 4635 |    graphs reused =       5437
+[37441] 4.56.466.369 I slot print_timing: id  0 | task 4635 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 4.56.466.372 I slot print_timing: id  0 | task 4635 | draft acceptance = 0.44075 ( 1313 accepted /  2979 generated), mean len =  2.32
+[37441] 4.56.466.500 I slot      release: id  0 | task 4635 | stop processing: n_tokens = 8993, truncated = 0
+5.01.784.710 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 4.56.785.084 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.889 (> 0.100 thold), f_keep = 0.316
+[37441] 4.57.197.247 I slot launch_slot_: id  0 | task 5631 | processing task, is_child = 0
+[37441] 5.00.829.812 I slot print_timing: id  0 | task 5631 | n_gen =    162, tg =  53.29 t/s, tg_3s =  53.62 t/s
+[37441] 5.03.851.861 I slot print_timing: id  0 | task 5631 | n_gen =    325, tg =  53.62 t/s, tg_3s =  53.94 t/s
+[37441] 5.03.950.761 I slot print_timing: id  0 | task 5631 | prompt eval time =     611.50 ms /   516 tokens (    1.19 ms per token,   843.83 tokens per second)
+[37441] 5.03.950.762 I slot print_timing: id  0 | task 5631 |        eval time =    6141.94 ms /   330 tokens (   18.67 ms per token,    53.57 tokens per second)
+[37441] 5.03.950.763 I slot print_timing: id  0 | task 5631 |       total time =    6753.44 ms /   846 tokens
+[37441] 5.03.950.763 I slot print_timing: id  0 | task 5631 |    graphs reused =       5559
+[37441] 5.03.950.764 I slot print_timing: id  0 | task 5631 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 5.03.950.766 I slot print_timing: id  0 | task 5631 | draft acceptance = 0.55108 (  205 accepted /   372 generated), mean len =  2.65
+[37441] 5.03.950.855 I slot      release: id  0 | task 5631 | stop processing: n_tokens = 3526, truncated = 0
+5.08.971.135 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 5.03.972.476 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.973 (> 0.100 thold), f_keep = 1.000
+[37441] 5.03.972.660 I slot launch_slot_: id  0 | task 5759 | processing task, is_child = 0
+[37441] 5.06.951.463 I slot print_timing: id  0 | task 5759 | prompt eval time =     197.72 ms /    96 tokens (    2.06 ms per token,   485.54 tokens per second)
+[37441] 5.06.951.465 I slot print_timing: id  0 | task 5759 |        eval time =    2781.02 ms /   209 tokens (   13.37 ms per token,    74.79 tokens per second)
+[37441] 5.06.951.465 I slot print_timing: id  0 | task 5759 |       total time =    2978.74 ms /   305 tokens
+[37441] 5.06.951.465 I slot print_timing: id  0 | task 5759 |    graphs reused =       5614
+[37441] 5.06.951.466 I slot print_timing: id  0 | task 5759 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 5.06.951.468 I slot print_timing: id  0 | task 5759 | draft acceptance = 0.90476 (  152 accepted /   168 generated), mean len =  3.71
+[37441] 5.06.951.561 I slot      release: id  0 | task 5759 | stop processing: n_tokens = 3830, truncated = 0
+5.11.962.404 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 5.06.966.490 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.952 (> 0.100 thold), f_keep = 1.000
+[37441] 5.06.966.677 I slot launch_slot_: id  0 | task 5818 | processing task, is_child = 0
+[37441] 5.09.426.691 I slot print_timing: id  0 | task 5818 | prompt eval time =     264.76 ms /   195 tokens (    1.36 ms per token,   736.51 tokens per second)
+[37441] 5.09.426.694 I slot print_timing: id  0 | task 5818 |        eval time =    2195.18 ms /   161 tokens (   13.72 ms per token,    72.89 tokens per second)
+[37441] 5.09.426.694 I slot print_timing: id  0 | task 5818 |       total time =    2459.95 ms /   356 tokens
+[37441] 5.09.426.695 I slot print_timing: id  0 | task 5818 |    graphs reused =       5656
+[37441] 5.09.426.695 I slot print_timing: id  0 | task 5818 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 5.09.426.698 I slot print_timing: id  0 | task 5818 | draft acceptance = 0.88636 (  117 accepted /   132 generated), mean len =  3.66
+[37441] 5.09.426.802 I slot      release: id  0 | task 5818 | stop processing: n_tokens = 4186, truncated = 0
+5.14.451.397 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 5.09.457.827 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.887 (> 0.100 thold), f_keep = 1.000
+[37441] 5.09.458.019 I slot launch_slot_: id  0 | task 5865 | processing task, is_child = 0
+[37441] 5.12.976.359 I slot print_timing: id  0 | task 5865 | n_gen =    149, tg =  49.27 t/s, tg_3s =  49.60 t/s
+[37441] 5.15.978.511 I slot print_timing: id  0 | task 5865 | n_gen =    291, tg =  48.29 t/s, tg_3s =  47.30 t/s
+[37441] 5.18.984.267 I slot print_timing: id  0 | task 5865 | n_gen =    462, tg =  51.16 t/s, tg_3s =  56.89 t/s
+[37441] 5.20.087.031 I slot print_timing: id  0 | task 5865 | prompt eval time =     514.53 ms /   534 tokens (    0.96 ms per token,  1037.84 tokens per second)
+[37441] 5.20.087.034 I slot print_timing: id  0 | task 5865 |        eval time =   10114.40 ms /   548 tokens (   18.49 ms per token,    54.08 tokens per second)
+[37441] 5.20.087.035 I slot print_timing: id  0 | task 5865 |       total time =   10628.93 ms /  1082 tokens
+[37441] 5.20.087.035 I slot print_timing: id  0 | task 5865 |    graphs reused =       5855
+[37441] 5.20.087.035 I slot print_timing: id  0 | task 5865 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 5.20.087.038 I slot print_timing: id  0 | task 5865 | draft acceptance = 0.56931 (  345 accepted /   606 generated), mean len =  2.71
+[37441] 5.20.087.171 I slot      release: id  0 | task 5865 | stop processing: n_tokens = 5267, truncated = 0
+5.25.096.660 I srv  proxy_reques: proxying request to model HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P on port 37441
+[37441] 5.20.104.849 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.983 (> 0.100 thold), f_keep = 1.000
+[37441] 5.20.105.031 I slot launch_slot_: id  0 | task 6071 | processing task, is_child = 0
+[37441] 5.23.319.884 I slot print_timing: id  0 | task 6071 | n_gen =    154, tg =  50.72 t/s, tg_3s =  51.05 t/s
+[37441] 5.26.335.076 I slot print_timing: id  0 | task 6071 | n_gen =    284, tg =  46.92 t/s, tg_3s =  43.12 t/s
+[37441] 5.29.350.991 I slot print_timing: id  0 | task 6071 | n_gen =    418, tg =  46.09 t/s, tg_3s =  44.43 t/s
+[37441] 5.32.373.204 I slot print_timing: id  0 | task 6071 | n_gen =    548, tg =  45.32 t/s, tg_3s =  43.01 t/s
+[37441] 5.35.398.057 I slot print_timing: id  0 | task 6071 | n_gen =    681, tg =  45.05 t/s, tg_3s =  43.97 t/s
+[37441] 5.38.425.367 I slot print_timing: id  0 | task 6071 | n_gen =    836, tg =  46.08 t/s, tg_3s =  51.20 t/s
+[37441] 5.41.451.616 I slot print_timing: id  0 | task 6071 | n_gen =   1011, tg =  47.76 t/s, tg_3s =  57.83 t/s
+[37441] 5.43.626.219 I slot print_timing: id  0 | task 6071 | prompt eval time =     198.23 ms /    89 tokens (    2.23 ms per token,   448.97 tokens per second)
+[37441] 5.43.626.220 I slot print_timing: id  0 | task 6071 |        eval time =   23322.89 ms /  1129 tokens (   20.68 ms per token,    48.36 tokens per second)
+[37441] 5.43.626.221 I slot print_timing: id  0 | task 6071 |       total time =   23521.12 ms /  1218 tokens
+[37441] 5.43.626.221 I slot print_timing: id  0 | task 6071 |    graphs reused =       6312
+[37441] 5.43.626.222 I slot print_timing: id  0 | task 6071 |   graph reallocs =          0    /     0        (same size) / (changed size)
+[37441] 5.43.626.224 I slot print_timing: id  0 | task 6071 | draft acceptance = 0.47876 (  665 accepted /  1389 generated), mean len =  2.44
+[37441] 5.43.626.332 I slot      release: id  0 | task 6071 | stop processing: n_tokens = 6484, truncated = 0
+[37441] 5.43.666.802 I srv    operator(): operator(): cleaning up before exit...
+5.48.671.864 I srv    operator(): operator(): cleaning up before exit...
+5.48.671.883 I srv    unload_all: stopping model instance name=HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P
+[37441] 5.43.667.076 I srv    operator(): exit command received, exiting...
+5.48.953.962 I srv           run: instance name=HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P exited with status 0
