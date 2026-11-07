@@ -93,7 +93,7 @@ function envNumber(name: string, fallback: number): number {
 	return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
-const MAX_ROUNDS = Math.max(1, envNumber("PI_THINKER_MAX_ROUNDS", 6));
+const MAX_ROUNDS = Math.max(1, envNumber("PI_THINKER_MAX_ROUNDS", 16));
 // Per-round time budget. 0 = no time limit.
 const TIME_LIMIT_MS = envNumber("PI_THINKER_TIME_LIMIT_MS", 180_000);
 const LIMIT_LABEL = Math.round(TIME_LIMIT_MS / 1000);
