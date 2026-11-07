@@ -95,14 +95,14 @@ function envNumber(name: string, fallback: number): number {
 
 const MAX_ROUNDS = Math.max(1, envNumber("PI_THINKER_MAX_ROUNDS", 16));
 // Per-round time budget. 0 = no time limit.
-const TIME_LIMIT_MS = envNumber("PI_THINKER_TIME_LIMIT_MS", 180_000);
+const TIME_LIMIT_MS = envNumber("PI_THINKER_TIME_LIMIT_MS", 240_000);
 const LIMIT_LABEL = Math.round(TIME_LIMIT_MS / 1000);
 // Fraction of the budget after which the child gets the strict warning
 // (0.75 = warning when 25% of the time is left).
 const WARN_AT = Math.min(0.95, envNumber("PI_THINKER_WARN_AT", 0.75));
 // After the budget is spent, the parent keeps waiting this long extra for
 // the forced report (the old code then killed the pane; that kill was removed).
-const GRACE_MS = envNumber("PI_THINKER_GRACE_MS", 120_000);
+const GRACE_MS = envNumber("PI_THINKER_GRACE_MS", 180_000);
 // Headless mode is legacy/unused: only used when PI_THINKER_HEADLESS=1.
 const HEADLESS_ENABLED = process.env.PI_THINKER_HEADLESS === "1";
 const CHILD_PROVIDER = "llama.cpp";
@@ -123,7 +123,7 @@ const DEADLINE_RULES =
 			)}% of it is left you will get a TIME WARNING message. When you get it, ` +
 			"stop exploring and decide immediately: if the request is answered, call " +
 			"`report` with your conclusions (done defaults to true); if not, call " +
-			"`report` with done=false, the condensed findings so far in `findings`, " +
+			"`report` with done=false, the findings so far in `findings`, " +
 			"and in `handoff` everything a fresh continuation round needs (what is " +
 			"verified, what remains, exact next steps, relevant paths). The next " +
 			"round starts with fresh context and sees only the request plus your " +
@@ -140,9 +140,13 @@ const WARN_TEXT =
 		TIME_LIMIT_MS * (1 - WARN_AT) / 1000,
 	)}s of your ${LIMIT_LABEL}s budget are left. Stop exploring now. ` +
 	"Decide: if the request is answered, call `report` with your conclusions. " +
-	"If not, call `report` with done=false, condensed findings in `findings`, " +
-	"and continuation notes in `handoff` (verified facts, what remains, next steps). " +
-	"Your next action must be the report call.";
+	"If not, call `report` with done=false, findings in `findings`, " +
+	"and continuation notes in `handoff` (verified facts, what remains, next steps, code). " +
+	"You may now use only two tools: write and report." +
+    "1. Call write zero or more times to save any unsaved work to files. " + 
+    "2. Then call report exactly once. The report ends the session. " +
+    "Do not call any other tool. Do not reply with plain text. Your final action must be the report call. ";
+
 const FINAL_TEXT =
 	"⏱ TIME IS UP. Call `report` now as your very next action — no other tool " +
 	"calls. Use done=false with a `handoff` if the work is incomplete.";
