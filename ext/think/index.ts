@@ -108,7 +108,6 @@ const HEADLESS_ENABLED = process.env.PI_THINKER_HEADLESS === "1";
 const CHILD_PROVIDER = "llama.cpp";
 const CHILD_MODEL =
 	"HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF:Q2_K_P";
-const CHILD_TOOLS = "read,bash,edit,write,grep,find,ls,report";
 const REPORT_RULES =
 	"Finish by calling `report` once, alone. Put your complete final conclusions " +
 	"and findings in `findings`: there is no length limit, so include everything " +
@@ -349,12 +348,9 @@ async function runThinkerInteractive(
 	const parts: string[] = ["pi", "--session", shellEscape(sessionFile)];
 	if (provider === "llama.cpp") parts.push("-e", "builtin:llama.cpp");
 	parts.push(
-		"-ne",
 		"-e",
 		shellEscape(SELF),
 		...childExtArgs(ctx.cwd).map(shellEscape),
-		"--tools",
-		CHILD_TOOLS,
 		"--provider",
 		shellEscape(provider),
 		"--model",
@@ -681,12 +677,9 @@ function runThinker(
 		const args = ["--mode", "json", "-p", "--no-session"];
 		if (provider === "llama.cpp") args.push("-e", "builtin:llama.cpp");
 		args.push(
-			"-ne",
-				"-e",
+			"-e",
 			SELF,
 			...childExtArgs(ctx.cwd),
-			"--tools",
-			CHILD_TOOLS,
 			"--provider",
 			provider,
 			"--model",
