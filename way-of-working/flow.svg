@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-140 -114 537 2298" width="537" height="2298" font-family="Inter, system-ui, sans-serif">
+<defs><marker id="arrow" viewBox="0 0 12 8" refX="11" refY="4" markerWidth="10" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L12 4L0 8L3 4z" fill="#ffffff50"/></marker></defs>
+<rect x="-140" y="-114" width="537" height="2298" fill="#06040d"/>
+<text x="128.5" y="-54" text-anchor="middle" fill="#ffffffcc" font-size="14" font-weight="600">Way of Working — effort flow</text>
+<path d="M242,24 C242,75 207,75 207,126" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M207,174 C207,225 224,225 224,276" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M224,324 C224,375 257,375 257,426" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M257,474 C257,525 207,525 207,576" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M207,624 C207,675 257,675 257,726" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M257,774 C257,825 207,825 207,876" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M207,924 C207,962 152,962 152,1000" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M152,1100 C152,1138 0,1138 0,1176" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="56" y="1129" width="40" height="18" rx="4" fill="#0c0a14" stroke="#ffffff15"/>
+<text x="76" y="1142" text-anchor="middle" fill="#ffffff70" font-size="9" font-weight="500">yes</text>
+<path d="M0,1224 C0,1275 102,1275 102,1326" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="20.25" y="1266" width="61.5" height="18" rx="4" fill="#0c0a14" stroke="#ffffff15"/>
+<text x="51" y="1279" text-anchor="middle" fill="#ffffff70" font-size="9" font-weight="500">unblocked</text>
+<path d="M152,1100 C152,1213 102,1213 102,1326" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="107" y="1204" width="40" height="18" rx="4" fill="#0c0a14" stroke="#ffffff15"/>
+<text x="127" y="1217" text-anchor="middle" fill="#ffffff70" font-size="9" font-weight="500">no</text>
+<path d="M102,1374 C102,1425 104,1425 104,1476" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M104,1524 C104,1562 257,1562 257,1600" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M257,1700 C257,2112 207,464 207,876" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="212" y="1279" width="40" height="18" rx="4" fill="#0c0a14" stroke="#ffffff15"/>
+<text x="232" y="1292" text-anchor="middle" fill="#ffffff70" font-size="9" font-weight="500">yes</text>
+<path d="M257,1700 C257,1738 257,1738 257,1776" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="237" y="1729" width="40" height="18" rx="4" fill="#0c0a14" stroke="#ffffff15"/>
+<text x="257" y="1742" text-anchor="middle" fill="#ffffff70" font-size="9" font-weight="500">no</text>
+<path d="M257,1824 C257,1875 236,1875 236,1926" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M236,1974 C236,2025 257,2025 257,2076" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="162" y="-24" width="160" height="48" rx="24" fill="rgba(34,197,94,0.15)" stroke="#22c55e" stroke-width="1.5"/>
+<text x="242" y="4" text-anchor="middle" fill="#22c55e" font-size="11" font-weight="600">User states goal + co…</text>
+<rect x="127" y="126" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="207" y="154" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Bootstrap: workspace,…</text>
+<rect x="144" y="276" width="160" height="48" rx="10" fill="rgba(139,92,246,0.15)" stroke="#8b5cf6" stroke-width="1.5"/>
+<text x="224" y="304" text-anchor="middle" fill="#8b5cf6" font-size="11" font-weight="500">Gather requirements v…</text>
+<rect x="177" y="426" width="160" height="48" rx="10" fill="rgba(234,179,8,0.15)" stroke="#eab308" stroke-width="1.5"/>
+<text x="257" y="454" text-anchor="middle" fill="#eab308" font-size="11" font-weight="500">Spec confirmation (us…</text>
+<rect x="127" y="576" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="207" y="604" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Write spec.md + plan.…</text>
+<rect x="177" y="726" width="160" height="48" rx="10" fill="rgba(234,179,8,0.15)" stroke="#eab308" stroke-width="1.5"/>
+<text x="257" y="754" text-anchor="middle" fill="#eab308" font-size="11" font-weight="500">Plan approval (user)</text>
+<rect x="127" y="876" width="160" height="48" rx="10" fill="rgba(6,182,212,0.15)" stroke="#06b6d4" stroke-width="1.5" stroke-dasharray="6 3"/>
+<text x="207" y="904" text-anchor="middle" fill="#06b6d4" font-size="11" font-weight="500">Per WI: research (&amp;lt…</text>
+<polygon points="152,1000 202,1050 152,1100 102,1050" fill="rgba(245,158,11,0.15)" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="152" y="1054" text-anchor="middle" fill="#f59e0b" font-size="11" font-weight="500">Blocked?</text>
+<rect x="-80" y="1176" width="160" height="48" rx="10" fill="rgba(249,115,22,0.15)" stroke="#f97316" stroke-width="1.5"/>
+<text x="0" y="1204" text-anchor="middle" fill="#f97316" font-size="11" font-weight="500">Report BLOCKED to use…</text>
+<rect x="22" y="1326" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="102" y="1354" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Decision D-ID -&gt; i…</text>
+<rect x="24" y="1476" width="160" height="48" rx="10" fill="rgba(34,197,94,0.15)" stroke="#22c55e" stroke-width="1.5"/>
+<text x="104" y="1504" text-anchor="middle" fill="#22c55e" font-size="11" font-weight="500">WI done: NOTES + HAND…</text>
+<polygon points="257,1600 307,1650 257,1700 207,1650" fill="rgba(245,158,11,0.15)" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="257" y="1654" text-anchor="middle" fill="#f59e0b" font-size="11" font-weight="500">More WIs left?</text>
+<rect x="177" y="1776" width="160" height="48" rx="10" fill="rgba(234,179,8,0.15)" stroke="#eab308" stroke-width="1.5"/>
+<text x="257" y="1804" text-anchor="middle" fill="#eab308" font-size="11" font-weight="500">Exit permission (user)</text>
+<rect x="156" y="1926" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="236" y="1954" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Promote to memory, me…</text>
+<rect x="177" y="2076" width="160" height="48" rx="24" fill="rgba(239,68,68,0.15)" stroke="#ef4444" stroke-width="1.5"/>
+<text x="257" y="2104" text-anchor="middle" fill="#ef4444" font-size="11" font-weight="600">Effort complete</text>
+<text x="367" y="2174" text-anchor="end" fill="#ffffff20" font-size="9">freeflowcharts.app</text>
+</svg>
