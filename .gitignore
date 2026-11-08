@@ -3,3 +3,13 @@
 
 # Memory store: untracked for now (tracking is a separate task)
 .pi/memory/
+
+# Tool runtime state (rate limits etc.)
+way-of-working/tools/.state/
+way-of-working/tools/.state-test.json
+
+# Runtime memory/session state
+.pi/memory-id
+way-of-working/.pi/
+memory-librarian/v1/.dev/
+memory-librarian/v1/scratch/
