@@ -434,7 +434,6 @@ async function runThinkerInteractive(
 	ctx.ui.setWidget("thinker", [
 		`🧠 Thinker pane ${pane} — ${provider}/${modelId}${roundLabel}`,
 		"   child starting...",
-		"   Type into the pane to steer it · C-b & closes the pane",
 	]);
 
 	// Focus the child pane: keystrokes go to the subagent, so the user can
@@ -484,7 +483,6 @@ async function runThinkerInteractive(
 		ctx.ui.setWidget("thinker", [
 			`🧠 Thinker pane ${pane} — ${provider}/${modelId}${roundLabel}${left}`,
 			tail ? `   ▶ ${tail}` : "   (no output yet)",
-			"   Type into the pane to steer it · C-b & closes the pane",
 		]);
 	}
 
@@ -497,7 +495,6 @@ async function runThinkerInteractive(
 		}
 		ctx.ui.setWidget("thinker", [
 			`🧠 Thinker done — child pane ${pane} left open`,
-			"   Click the pane (or C-b o) to focus it · C-b & to close",
 		]);
 		// The pane stays open and the user may keep typing into it. Keep
 		// watching the session file so later reports are delivered too.
