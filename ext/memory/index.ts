@@ -708,7 +708,7 @@ function initStore(cwd: string): string {
 
 /** Plain-text status for `/memory`: budget, done vs rollup threshold, fresh lint. */
 function memoryStatus(root: string, today: string): string {
-  if (!existsSync(root)) return "memory: no store at .pi/memory/ — run `/memory init` to create it.";
+  if (!existsSync(root)) return "memory: no store at .pi/memory/ — run `/memory-old init` to create it.";
   const entries = scanStore(root);
   const archive = scanArchive(root);
   const body = generateIndex(entries, archive);
@@ -729,7 +729,7 @@ function memoryStatus(root: string, today: string): string {
 
 /** Plain-text list of backlog tasks for `/backlog`. */
 function backlogList(root: string): string {
-  if (!existsSync(root)) return "backlog: no store at .pi/memory/ — run `/memory init` to create it.";
+  if (!existsSync(root)) return "backlog: no store at .pi/memory/ — run `/memory-old init` to create it.";
   const items = scanStore(root).filter((e) => e.kind === "task" && e.meta.status === "backlog");
   if (!items.length) return "Backlog is empty.";
   return [
@@ -892,9 +892,9 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  pi.registerCommand("memory", {
+  pi.registerCommand("memory-old", {
     description:
-      "Memory store status (budget %, done tasks vs rollup threshold, lint). `/memory init` sets up the store + skill in this project.",
+      "OLD local memory store status (budget %, done tasks vs rollup threshold, lint). `/memory-old init` sets up the local store + skill in this project. New daemon system: `/memory`.",
     handler: async (args, ctx) => {
       let text: string;
       try {
