@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""ffc — FreeFlowCharts domain CLI (unified tool; owns all API knowledge).
+
+Subcommands:
+  ffc create <diagram.json>                 Create a diagram, print shareId + url
+  ffc export <shareId> [--format svg|png|json|mermaid] [--out FILE]
+  ffc publish <diagram.json> [--format svg] [--out FILE]   create + export in one shot
+
+Owned here (do NOT duplicate elsewhere):
+  - endpoints, request shape, node/edge validation quirks
+  - rate-limit tracking (30 req/hour per IP) with rolling state
+  - retries with backoff on 429/5xx
+
+API: https://freeflowcharts.app/openapi.json (no auth).
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+BASE = "https://freeflowcharts.app"
+STATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".state")
+RATE_FILE = os.path.join(STATE_DIR, "ffc-rate.json")
+RATE_LIMIT = 30          # per hour per IP
+RATE_WARN_AT = 25
+MAX_RETRIES = 3
+RETRYABLE = {429, 500, 502, 503, 504}
+
+NODE_TYPES = {
+    "start", "end", "process", "decision", "io", "delay", "subprocess", "task",
+    "bug", "email", "meeting", "approval", "note", "textlabel", "approvalGate",
+    "deadline", "milestone", "handoff", "cost",
+}
+
+
+def die(msg, code=1):
+    print(f"ffc: error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+# ---------- rate-limit tracking (rolling 1h window) ----------
+
+def record_request():
+    now = time.time()
+    calls = []
+    if os.path.exists(RATE_FILE):
+        try:
+            with open(RATE_FILE) as f:
+                calls = [t for t in json.load(f).get("calls", []) if now - t < 3600]
+        except Exception:
+            calls = []
+    calls.append(now)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(RATE_FILE, "w") as f:
+        json.dump({"calls": calls}, f)
+    return len(calls)
+
+
+def preflight_rate():
+    """Warn before a call if we're close to the limit (cheap: no API hit)."""
+    now = time.time()
+    calls = []
+    if os.path.exists(RATE_FILE):
+        try:
+            with open(RATE_FILE) as f:
+                calls = [t for t in json.load(f).get("calls", []) if now - t < 3600]
+        except Exception:
+            calls = []
+    if len(calls) >= RATE_WARN_AT:
+        print(f"ffc: warning: {len(calls)}/{RATE_LIMIT} rate-limit budget used this hour", file=sys.stderr)
+
+
+# ---------- local validation (saves rate-limit budget) ----------
+
+def validate_diagram(d):
+    errs = []
+    if not d.get("title"):
+        errs.append("missing required field 'title'")
+    nodes = d.get("nodes")
+    if not isinstance(nodes, list) or not nodes:
+        errs.append("'nodes' must be a non-empty array")
+    else:
+        ids = set()
+        for i, n in enumerate(nodes):
+            # Known API quirk: every node must have an 'id' field or the request fails.
+            if "id" not in n:
+                errs.append(f"node[{i}] missing required field 'id'")
+            if "label" not in n:
+                errs.append(f"node[{i}] missing required field 'label'")
+            if n.get("id") in ids:
+                errs.append(f"node[{i}] duplicate id {n.get('id')!r}")
+            ids.add(n.get("id"))
+            if n.get("type") and n["type"] not in NODE_TYPES:
+                errs.append(f"node[{i}] unknown type {n['type']!r} (will default to 'process')")
+    edges = d.get("edges", [])
+    for i, e in enumerate(edges):
+        for k in ("from", "to"):
+            if e.get(k) not in ids:
+                errs.append(f"edge[{i}] {k}={e.get(k)!r} references non-existent node (API silently drops this edge)")
+    if errs:
+        die("; ".join(errs))
+
+
+# ---------- HTTP with retries ----------
+
+def http(method, path, body=None, retries=MAX_RETRIES):
+    url = BASE + path
+    data = json.dumps(body).encode() if body is not None else None
+    last_err = None
+    for attempt in range(1, retries + 1):
+        req = urllib.request.Request(url, data=data, method=method)
+        # Cloudflare blocks the default Python-urllib UA (HTTP 403 error 1010).
+        req.add_header("User-Agent", "ffc-cli/1.0 (pi-agent)")
+        req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return resp.status, resp.read().decode()
+        except urllib.error.HTTPError as e:
+            body_txt = e.read().decode(errors="replace")
+            if e.code in RETRYABLE and attempt < retries:
+                wait = 2 ** attempt
+                print(f"ffc: {e.code} on {path}, retrying in {wait}s ({attempt}/{retries - 1})", file=sys.stderr)
+                time.sleep(wait)
+                last_err = f"HTTP {e.code}: {body_txt[:300]}"
+                continue
+            die(f"HTTP {e.code} on {path}: {body_txt[:500]}")
+        except urllib.error.URLError as e:
+            if attempt < retries:
+                wait = 2 ** attempt
+                print(f"ffc: network error ({e.reason}), retrying in {wait}s ({attempt}/{retries - 1})", file=sys.stderr)
+                time.sleep(wait)
+                last_err = str(e.reason)
+                continue
+            die(f"network error on {path}: {e.reason}")
+    die(last_err or f"retries exhausted on {path}")
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return
+    cmd = args[0]
+
+    if cmd == "create":
+        path = args[1]
+        with open(path) as f:
+            d = json.load(f)
+        validate_diagram(d)
+        preflight_rate()
+        record_request()
+        status, body = http("POST", "/api/create-flowchart", d)
+        res = json.loads(body)
+        if not res.get("success"):
+            die(f"create failed: {body[:500]}")
+        print(res["shareId"])
+        print(res["url"])
+
+    elif cmd == "export":
+        share_id = args[1]
+        fmt = "svg"
+        out = None
+        rest = args[2:]
+        i = 0
+        while i < len(rest):
+            if rest[i] == "--format":
+                fmt = rest[i + 1]
+                i += 2
+            elif rest[i] == "--out":
+                out = rest[i + 1]
+                i += 2
+            else:
+                die(f"unknown arg {rest[i]!r}")
+        preflight_rate()
+        record_request()
+        status, body = http("GET", f"/api/export/{fmt}?id={share_id}")
+        if out:
+            os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+            with open(out, "w") as f:
+                f.write(body)
+            print(f"wrote {out}")
+        else:
+            sys.stdout.write(body)
+
+    elif cmd == "publish":
+        path = args[1]
+        fmt = "svg"
+        out = None
+        rest = args[2:]
+        i = 0
+        while i < len(rest):
+            if rest[i] == "--format":
+                fmt = rest[i + 1]
+                i += 2
+            elif rest[i] == "--out":
+                out = rest[i + 1]
+                i += 2
+            else:
+                die(f"unknown arg {rest[i]!r}")
+        with open(path) as f:
+            d = json.load(f)
+        validate_diagram(d)
+        preflight_rate()
+        record_request()
+        status, body = http("POST", "/api/create-flowchart", d)
+        res = json.loads(body)
+        if not res.get("success"):
+            die(f"create failed: {body[:500]}")
+        share_id = res["shareId"]
+        preflight_rate()
+        record_request()
+        status, body = http("GET", f"/api/export/{fmt}?id={share_id}")
+        if out:
+            os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+            with open(out, "w") as f:
+                f.write(body)
+            print(f"wrote {out}")
+            print(share_id)
+            print(res["url"])
+        else:
+            print(share_id)
+            print(res["url"])
+            sys.stdout.write(body)
+
+    else:
+        die(f"unknown command {cmd!r} (create | export | publish)")
+
+
+if __name__ == "__main__":
+    main()
