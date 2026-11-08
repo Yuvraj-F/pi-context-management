@@ -1,0 +1,146 @@
+{
+ "title": "State Machines \u2014 WI Lifecycle + Task Status",
+ "description": "WI lifecycle (top) and task status (bottom)",
+ "createdBy": "pi-agent",
+ "nodes": [
+  {
+   "type": "start",
+   "label": "Active",
+   "x": 0,
+   "y": 0,
+   "id": "0"
+  },
+  {
+   "type": "process",
+   "label": "Research\n(\u22645 calls)",
+   "x": 200,
+   "y": 0,
+   "id": "1"
+  },
+  {
+   "type": "decision",
+   "label": "Blocked?",
+   "x": 400,
+   "y": 0,
+   "id": "2"
+  },
+  {
+   "type": "note",
+   "label": "BLOCKED\n(parked)",
+   "x": 400,
+   "y": 250,
+   "id": "3"
+  },
+  {
+   "type": "process",
+   "label": "Decision",
+   "x": 600,
+   "y": 0,
+   "id": "4"
+  },
+  {
+   "type": "process",
+   "label": "Implement",
+   "x": 800,
+   "y": 0,
+   "id": "5"
+  },
+  {
+   "type": "process",
+   "label": "Review",
+   "x": 1000,
+   "y": 0,
+   "id": "6"
+  },
+  {
+   "type": "end",
+   "label": "Done",
+   "x": 1200,
+   "y": 0,
+   "id": "7"
+  },
+  {
+   "type": "note",
+   "label": "Reopen\n(trigger-based)",
+   "x": 1000,
+   "y": 250,
+   "id": "8"
+  },
+  {
+   "type": "start",
+   "label": "Backlog",
+   "x": 0,
+   "y": 500,
+   "id": "9"
+  },
+  {
+   "type": "process",
+   "label": "Active",
+   "x": 200,
+   "y": 500,
+   "id": "10"
+  },
+  {
+   "type": "end",
+   "label": "Done",
+   "x": 400,
+   "y": 500,
+   "id": "11"
+  }
+ ],
+ "edges": [
+  {
+   "from": "0",
+   "to": "1"
+  },
+  {
+   "from": "1",
+   "to": "2"
+  },
+  {
+   "from": "2",
+   "to": "3",
+   "label": "yes"
+  },
+  {
+   "from": "3",
+   "to": "0",
+   "label": "next WI"
+  },
+  {
+   "from": "2",
+   "to": "4",
+   "label": "no"
+  },
+  {
+   "from": "4",
+   "to": "5"
+  },
+  {
+   "from": "5",
+   "to": "6"
+  },
+  {
+   "from": "6",
+   "to": "7"
+  },
+  {
+   "from": "6",
+   "to": "8",
+   "label": "trigger"
+  },
+  {
+   "from": "8",
+   "to": "1",
+   "label": "fresh budget"
+  },
+  {
+   "from": "9",
+   "to": "10"
+  },
+  {
+   "from": "10",
+   "to": "11"
+  }
+ ]
+}

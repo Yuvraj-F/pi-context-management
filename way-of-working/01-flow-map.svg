@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-140 -114 3280 598" width="3280" height="598" font-family="Inter, system-ui, sans-serif">
+<defs><marker id="arrow" viewBox="0 0 12 8" refX="11" refY="4" markerWidth="10" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L12 4L0 8L3 4z" fill="#ffffff50"/></marker></defs>
+<rect x="-140" y="-114" width="3280" height="598" fill="#06040d"/>
+<text x="1500" y="-54" text-anchor="middle" fill="#ffffffcc" font-size="14" font-weight="600">Way of Working — Effort Flow Map</text>
+<path d="M80,0 C96,0 104,0 120,0" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M280,0 C296,0 304,0 320,0" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M480,0 C496,0 504,0 520,0" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M680,0 C696,0 704,0 720,0" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M880,0 C896,0 904,0 920,0" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M1000,24 C1000,100 1200,100 1200,176" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M1280,200 C1308,200 1322,200 1350,200" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M1450,200 C1478,200 1492,200 1520,200" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="1465" y="191" width="40" height="18" rx="4" fill="#0c0a14" stroke="#ffffff15"/>
+<text x="1485" y="204" text-anchor="middle" fill="#ffffff70" font-size="9" font-weight="500">no</text>
+<path d="M1400,250 C1400,313 1400,313 1400,376" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="1380" y="304" width="40" height="18" rx="4" fill="#0c0a14" stroke="#ffffff15"/>
+<text x="1400" y="317" text-anchor="middle" fill="#ffffff70" font-size="9" font-weight="500">yes</text>
+<path d="M1680,200 C1696,200 1704,200 1720,200" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M1880,200 C1896,200 1904,200 1920,200" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M2080,200 C2096,200 2104,200 2120,200" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M2280,200 C2308,200 2322,200 2350,200" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M2350,200 C1922,200 1708,200 1280,200" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="1773.25" y="191" width="83.5" height="18" rx="4" fill="#0c0a14" stroke="#ffffff15"/>
+<text x="1815" y="204" text-anchor="middle" fill="#ffffff70" font-size="9" font-weight="500">yes (next WI)</text>
+<path d="M2400,250 C2400,313 2600,313 2600,376" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="2480" y="304" width="40" height="18" rx="4" fill="#0c0a14" stroke="#ffffff15"/>
+<text x="2500" y="317" text-anchor="middle" fill="#ffffff70" font-size="9" font-weight="500">no</text>
+<path d="M2680,400 C2696,400 2704,400 2720,400" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M2880,400 C2896,400 2904,400 2920,400" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<path d="M1400,424 C1400,561 2400,13 2400,150" fill="none" stroke="#ffffff30" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow)"/>
+<rect x="1880" y="278" width="40" height="18" rx="4" fill="#0c0a14" stroke="#ffffff15"/>
+<text x="1900" y="291" text-anchor="middle" fill="#ffffff70" font-size="9" font-weight="500">park</text>
+<rect x="-80" y="-24" width="160" height="48" rx="24" fill="rgba(34,197,94,0.15)" stroke="#22c55e" stroke-width="1.5"/>
+<text x="0" y="4" text-anchor="middle" fill="#22c55e" font-size="11" font-weight="600">Goal + constraints</text>
+<rect x="120" y="-24" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="200" y="4" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Bootstrap
+(workspace,…</text>
+<rect x="320" y="-24" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="400" y="4" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Requirements
+(Q&amp;A…</text>
+<rect x="520" y="-24" width="160" height="48" rx="10" fill="rgba(234,179,8,0.15)" stroke="#eab308" stroke-width="1.5"/>
+<text x="600" y="4" text-anchor="middle" fill="#eab308" font-size="11" font-weight="500">Spec
+Confirmation</text>
+<rect x="720" y="-24" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="800" y="4" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Spec + Plan
+(WI-IDs, …</text>
+<rect x="920" y="-24" width="160" height="48" rx="10" fill="rgba(234,179,8,0.15)" stroke="#eab308" stroke-width="1.5"/>
+<text x="1000" y="4" text-anchor="middle" fill="#eab308" font-size="11" font-weight="500">Plan
+Approval</text>
+<rect x="1120" y="176" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="1200" y="204" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Research
+(≤5 tool cal…</text>
+<polygon points="1400,150 1450,200 1400,250 1350,200" fill="rgba(245,158,11,0.15)" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="1400" y="204" text-anchor="middle" fill="#f59e0b" font-size="11" font-weight="500">Blocked?</text>
+<rect x="1520" y="176" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="1600" y="204" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Decision
+(DECIDED sub…</text>
+<rect x="1720" y="176" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="1800" y="204" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Implement</text>
+<rect x="1920" y="176" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="2000" y="204" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Review
+(spec + R-IDs)</text>
+<rect x="2120" y="176" width="160" height="48" rx="10" fill="rgba(34,197,94,0.15)" stroke="#22c55e" stroke-width="1.5"/>
+<text x="2200" y="204" text-anchor="middle" fill="#22c55e" font-size="11" font-weight="500">Done
+(notes+handoff+c…</text>
+<polygon points="2400,150 2450,200 2400,250 2350,200" fill="rgba(245,158,11,0.15)" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="2400" y="204" text-anchor="middle" fill="#f59e0b" font-size="11" font-weight="500">More
+WIs?</text>
+<rect x="2520" y="376" width="160" height="48" rx="10" fill="rgba(234,179,8,0.15)" stroke="#eab308" stroke-width="1.5"/>
+<text x="2600" y="404" text-anchor="middle" fill="#eab308" font-size="11" font-weight="500">Exit
+Permission</text>
+<rect x="2720" y="376" width="160" height="48" rx="10" fill="rgba(59,130,246,0.15)" stroke="#3b82f6" stroke-width="1.5"/>
+<text x="2800" y="404" text-anchor="middle" fill="#3b82f6" font-size="11" font-weight="500">Promote + Merge</text>
+<rect x="1320" y="376" width="160" height="48" rx="10" fill="rgba(139,92,246,0.15)" stroke="#8b5cf6" stroke-width="1.5"/>
+<text x="1400" y="404" text-anchor="middle" fill="#8b5cf6" font-size="11" font-weight="500">BLOCKED report
+(park …</text>
+<rect x="2920" y="376" width="160" height="48" rx="24" fill="rgba(239,68,68,0.15)" stroke="#ef4444" stroke-width="1.5"/>
+<text x="3000" y="404" text-anchor="middle" fill="#ef4444" font-size="11" font-weight="600">Complete</text>
+<text x="3110" y="474" text-anchor="end" fill="#ffffff20" font-size="9">freeflowcharts.app</text>
+</svg>

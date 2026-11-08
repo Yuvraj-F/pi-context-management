@@ -1,0 +1,205 @@
+{
+ "title": "Way of Working \u2014 Effort Flow Map",
+ "description": "Complete workflow from goal to completion (wide layout)",
+ "createdBy": "pi-agent",
+ "nodes": [
+  {
+   "type": "start",
+   "label": "Goal + constraints",
+   "x": 0,
+   "y": 0,
+   "id": "0"
+  },
+  {
+   "type": "process",
+   "label": "Bootstrap\n(workspace, branch,\nAGENTS, memory)",
+   "x": 200,
+   "y": 0,
+   "id": "1"
+  },
+  {
+   "type": "process",
+   "label": "Requirements\n(Q&A \u2192 R-IDs)",
+   "x": 400,
+   "y": 0,
+   "id": "2"
+  },
+  {
+   "type": "approval",
+   "label": "Spec\nConfirmation",
+   "x": 600,
+   "y": 0,
+   "id": "3"
+  },
+  {
+   "type": "process",
+   "label": "Spec + Plan\n(WI-IDs, deps, order)",
+   "x": 800,
+   "y": 0,
+   "id": "4"
+  },
+  {
+   "type": "approval",
+   "label": "Plan\nApproval",
+   "x": 1000,
+   "y": 0,
+   "id": "5"
+  },
+  {
+   "type": "process",
+   "label": "Research\n(\u22645 tool calls)",
+   "x": 1200,
+   "y": 200,
+   "id": "6"
+  },
+  {
+   "type": "decision",
+   "label": "Blocked?",
+   "x": 1400,
+   "y": 200,
+   "id": "7"
+  },
+  {
+   "type": "process",
+   "label": "Decision\n(DECIDED sub-item)",
+   "x": 1600,
+   "y": 200,
+   "id": "8"
+  },
+  {
+   "type": "process",
+   "label": "Implement",
+   "x": 1800,
+   "y": 200,
+   "id": "9"
+  },
+  {
+   "type": "process",
+   "label": "Review\n(spec + R-IDs)",
+   "x": 2000,
+   "y": 200,
+   "id": "10"
+  },
+  {
+   "type": "milestone",
+   "label": "Done\n(notes+handoff+commit)",
+   "x": 2200,
+   "y": 200,
+   "id": "11"
+  },
+  {
+   "type": "decision",
+   "label": "More\nWIs?",
+   "x": 2400,
+   "y": 200,
+   "id": "12"
+  },
+  {
+   "type": "approval",
+   "label": "Exit\nPermission",
+   "x": 2600,
+   "y": 400,
+   "id": "13"
+  },
+  {
+   "type": "process",
+   "label": "Promote + Merge",
+   "x": 2800,
+   "y": 400,
+   "id": "14"
+  },
+  {
+   "type": "io",
+   "label": "BLOCKED report\n(park + continue)",
+   "x": 1400,
+   "y": 400,
+   "id": "15"
+  },
+  {
+   "type": "end",
+   "label": "Complete",
+   "x": 3000,
+   "y": 400,
+   "id": "16"
+  }
+ ],
+ "edges": [
+  {
+   "from": "0",
+   "to": "1"
+  },
+  {
+   "from": "1",
+   "to": "2"
+  },
+  {
+   "from": "2",
+   "to": "3"
+  },
+  {
+   "from": "3",
+   "to": "4"
+  },
+  {
+   "from": "4",
+   "to": "5"
+  },
+  {
+   "from": "5",
+   "to": "6"
+  },
+  {
+   "from": "6",
+   "to": "7"
+  },
+  {
+   "from": "7",
+   "to": "8",
+   "label": "no"
+  },
+  {
+   "from": "7",
+   "to": "15",
+   "label": "yes"
+  },
+  {
+   "from": "8",
+   "to": "9"
+  },
+  {
+   "from": "9",
+   "to": "10"
+  },
+  {
+   "from": "10",
+   "to": "11"
+  },
+  {
+   "from": "11",
+   "to": "12"
+  },
+  {
+   "from": "12",
+   "to": "6",
+   "label": "yes (next WI)"
+  },
+  {
+   "from": "12",
+   "to": "13",
+   "label": "no"
+  },
+  {
+   "from": "13",
+   "to": "14"
+  },
+  {
+   "from": "14",
+   "to": "16"
+  },
+  {
+   "from": "15",
+   "to": "12",
+   "label": "park"
+  }
+ ]
+}
