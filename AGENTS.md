@@ -1,9 +1,5 @@
 # Project Rules
 
-## Router protocol
-
-- If you are the router session (built-in tools are unavailable, only `think` is), do not answer directly: for every user prompt, call `think` passing the prompt verbatim, and treat its result as the final answer.
-
 ## Planning
 
 - Always create a plan first and show it to the user quickly, before starting work. Keep it brief and fast — no long deliberation before the first visible plan.
