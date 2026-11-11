@@ -9,22 +9,31 @@
  * Only the child's final `report` findings enter the router context, as a
  * `thinker-turn` custom entry (rendered with markdown).
  *
- * Multi-round: if the child hands off before finishing (deadline), the parent
- * re-prompts it with the previous round's handoff notes. The conversation
- * history (previous final findings) is re-injected each round: the last
- * `round` turns are kept untruncated; older turns are truncated and included
- * while the history stays under the budget (default 24k chars).
+ * Multi-round: if the child hands off before finishing, the parent re-prompts
+ * a fresh child with the previous round's findings-so-far + handoff notes.
+ * A round counts as a handoff when ANY of these is true:
+ *   - the child's `report` carries a non-empty `handoff`
+ *   - the child exited without calling `report`
+ *   - the child was hard-killed after the deadline + grace period
+ * The conversation history (previous final findings, raw user prompts) is
+ * re-injected each round: the last few turns are kept (generously capped),
+ * older turns are truncated and included while the history stays under budget.
  *
  * The child runs with a deadline (default 600s). When it's near, the child
  * extension steers it to hand off. Once the child has called `report`, the
- * deadline can no longer fire.
+ * deadline can no longer fire. The parent additionally hard-kills a child that
+ * is still running after deadline + grace.
+ *
+ * Commands: /think [on|off|stop], /thinker
  *
  * Env: PI_THINKER_MAX_ROUNDS (4), PI_THINKER_TIME_LIMIT_MS (600000),
- *      PI_THINKER_WARN_AT (0.75), PI_THINKER_HISTORY_CHARS (24000),
+ *      PI_THINKER_WARN_AT (0.75), PI_THINKER_KILL_GRACE_MS (60000),
+ *      PI_THINKER_HISTORY_CHARS (24000), PI_THINKER_HISTORY_TURNS (8),
+ *      PI_THINKER_HISTORY_RECENT (2), PI_THINKER_HISTORY_TURN_CHARS (4000),
  *      PI_THINKER_TRANSCRIPT_CHARS (100000).
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, existsSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,10 +44,19 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 const SELF = fileURLToPath(import.meta.url);
 const MAX_ROUNDS = envNumber("PI_THINKER_MAX_ROUNDS", 4);
 const TIME_LIMIT_MS = envNumber("PI_THINKER_TIME_LIMIT_MS", 600_000);
-const WARN_AT = envNumber("PI_THINKER_WARN_AT", 0.75);
+const WARN_AT = Math.min(envNumber("PI_THINKER_WARN_AT", 0.75), 0.95);
+const KILL_GRACE_MS = envNumber("PI_THINKER_KILL_GRACE_MS", 60_000);
 const HISTORY_BUDGET_CHARS = envNumber("PI_THINKER_HISTORY_CHARS", 24_000);
 const HISTORY_MAX_TURNS = envNumber("PI_THINKER_HISTORY_TURNS", 8);
+const HISTORY_RECENT_TURNS = envNumber("PI_THINKER_HISTORY_RECENT", 2);
+const HISTORY_TURN_CHARS = envNumber("PI_THINKER_HISTORY_TURN_CHARS", 4_000);
 const TRANSCRIPT_MAX_CHARS = envNumber("PI_THINKER_TRANSCRIPT_CHARS", 100_000);
+
+// Safety caps. The prompt is passed as a single argv entry; Linux limits one
+// argument to 128 KiB (MAX_ARG_STRLEN), so keep the whole prompt well below it.
+const RECENT_TURN_CHARS = 40_000;
+const CARRY_FINDINGS_CHARS = 30_000;
+const PROMPT_MAX_CHARS = 90_000;
 
 function envNumber(name: string, fallback: number): number {
 	const v = Number(process.env[name]);
@@ -51,33 +69,34 @@ type ActivityBlock =
 	| { type: "text"; text: string }
 	| { type: "tool"; name: string; isError: boolean };
 type Activity = { blocks: ActivityBlock[] };
-type Result = { ok: true; report: Report } | { ok: false; error: string };
-
-const LIMIT_LABEL = Math.round(TIME_LIMIT_MS / 1000) + "s";
+type Result =
+	| { kind: "done"; findings: string }
+	| { kind: "handoff"; findings: string; notes: string }
+	| { kind: "error"; error: string };
 
 const REPORT_RULES = `
 CRITICAL: You MUST call the \`report\` tool with your final findings before ending your turn.
 Your findings are only delivered to the user through that tool call — any text you write is discarded.
 Keep findings focused and complete; there is no length limit.
-If you need to stop before the task is finished, put your notes in the \`handoff\` field instead of \`findings\`.
+If the task is finished, leave \`handoff\` out entirely: a non-empty \`handoff\` starts another round.
+If you must stop before the task is finished, put your partial results in \`findings\` and what remains in \`handoff\`.
 `;
 
 const DEADLINE_RULES = `
 You have limited time and a deadline.
-When you receive a deadline warning, you cannot do anymore research or investigation. 
-Instead shift your entire focus to organising a report:  
+When you receive a deadline warning, you cannot do any more research or investigation.
+Instead shift your entire focus to organising a report:
 - findings: what you have so far, complete and self-contained
 - handoff: what remains, what you were doing, and any and all context needed to continue
 Do NOT keep working after the warning.
 `;
 
-const WARN_TEXT = `⏰ DEADLINE WARNING: you have used ${(1 - WARN_AT)*100}% of your total available time limit.
-` +
+const WARN_TEXT =
+	`⏰ DEADLINE WARNING: you have used ${Math.round(WARN_AT * 100)}% of your total available time.\n` +
 	`Immediately call report with findings (what you have so far, complete and self-contained) and handoff (what remains, what you were doing, and any and all context needed to continue). Do NOT keep working after this warning.`;
 const FINAL_TEXT = `🛑 DEADLINE: your time limit is up. Call report NOW with your findings and handoff notes.`;
 
-const CHILD_RULES = REPORT_RULES + DEADLINE_RULES +
-	` After calling report, stop — the session ends.\n`;
+const CHILD_RULES = REPORT_RULES + DEADLINE_RULES + ` After calling report, stop — the session ends.\n`;
 
 function envBool(name: string, fallback: boolean): boolean {
 	const v = process.env[name];
@@ -98,45 +117,42 @@ function normalizeReport(raw: unknown): Report | null {
 	const findings = typeof o.findings === "string" ? o.findings.trim() : "";
 	const handoff = typeof o.handoff === "string" ? o.handoff.trim() : "";
 	if (!findings && !handoff) return null;
-	return { findings: findings || "(no findings)", handoff: handoff || undefined };
+	return { findings, handoff: handoff || undefined };
 }
 
 function fmtTokens(n: number): string {
 	return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
 
-/**
- * Render one turn. `untruncated` keeps the full findings; otherwise findings
- * are capped (prompt is always kept).
- */
-function renderTurn(t: Turn, untruncated: boolean): string {
-	const s = !untruncated && t.summary.length > HISTORY_BUDGET_CHARS
-		? t.summary.slice(0, HISTORY_BUDGET_CHARS) + "\n…[truncated]"
-		: t.summary;
-	return `User: ${t.prompt}\nAssistant: ${s}`;
+function clip(s: string, max: number): string {
+	return s.length > max ? s.slice(0, max) + "\n…[truncated]" : s;
+}
+
+function renderTurn(t: Turn, maxChars: number): string {
+	return `User: ${t.prompt}\nAssistant: ${clip(t.summary, maxChars)}`;
 }
 
 /**
- * Format history: the last `untruncCount` turns are always kept untruncated
- * (the current request is re-appended separately, so for round n this is the
- * previous prompt's turn plus the n-1 handoff turns); older turns are
- * truncated and included newest-first while the total stays under the budget.
+ * Format history. The last `recentCount` turns are always included (each
+ * capped at RECENT_TURN_CHARS as a safety net); older turns are truncated to
+ * HISTORY_TURN_CHARS and included newest-first while the total stays under
+ * HISTORY_BUDGET_CHARS.
  */
-function formatHistory(turns: Turn[], untruncCount: number): string {
+function formatHistory(turns: Turn[], recentCount: number): string {
 	const n = turns.length;
 	if (n === 0) return "";
 	const start = Math.max(0, n - HISTORY_MAX_TURNS);
-	const recentStart = Math.max(start, n - untruncCount);
+	const recentStart = Math.max(start, n - recentCount);
 	const recent: string[] = [];
 	let total = 0;
 	for (let i = n - 1; i >= recentStart; i--) {
-		const s = renderTurn(turns[i], true);
+		const s = renderTurn(turns[i], RECENT_TURN_CHARS);
 		recent.push(s);
 		total += s.length + 2;
 	}
 	const older: string[] = [];
 	for (let i = recentStart - 1; i >= start; i--) {
-		const s = renderTurn(turns[i], false);
+		const s = renderTurn(turns[i], HISTORY_TURN_CHARS);
 		if (total + s.length + 2 > HISTORY_BUDGET_CHARS) break;
 		total += s.length + 2;
 		older.push(s);
@@ -148,6 +164,30 @@ function formatHistory(turns: Turn[], untruncCount: number): string {
 function lastLine(text: string): string {
 	const lines = text.trim().split("\n");
 	return lines[lines.length - 1] ?? "";
+}
+
+function transcriptTail(blocks: ActivityBlock[], current: string, max = 3000): string {
+	const parts: string[] = [];
+	for (const b of blocks) if (b.type === "text") parts.push(b.text);
+	if (current.trim()) parts.push(current.trim());
+	const text = parts.join("\n\n").trim();
+	if (!text) return "(no output)";
+	return text.length > max ? "…" + text.slice(-max) : text;
+}
+
+function carryText(findings: string, notes: string): string {
+	return (
+		(findings ? `Findings so far:\n${clip(findings, CARRY_FINDINGS_CHARS)}\n\n` : "") +
+		`Remaining work / handoff notes:\n${notes}`
+	);
+}
+
+function incompleteSummary(p: { findings: string; notes: string }, rounds: number): string {
+	return (
+		`${p.findings || "(no findings yet)"}\n\n` +
+		`> ⚠️ **Incomplete after ${rounds} round(s).** Remaining work / notes:\n> ` +
+		p.notes.replace(/\n/g, "\n> ")
+	);
 }
 
 function markdownThemeFor(theme: Theme): MarkdownTheme {
@@ -169,33 +209,65 @@ function markdownThemeFor(theme: Theme): MarkdownTheme {
 	};
 }
 
-// Child extension can be loaded twice (global symlink + `-e`); arm timers once.
-let childArmed = false;
+// ── Process bookkeeping (parent) ────────────────────────────────────────────
+
+// The extension can be loaded twice in the child (global symlink + `-e`).
+// globalThis is shared across module instances, so guard with a global symbol.
+const CHILD_GUARD = Symbol.for("pi-thinker.child-loaded");
+
+let activeChild: ChildProcess | undefined;
+let exitHookInstalled = false;
+
+function installExitHook() {
+	if (exitHookInstalled) return;
+	exitHookInstalled = true;
+	process.on("exit", () => {
+		try { activeChild?.kill("SIGKILL"); } catch { /* already gone */ }
+	});
+}
+
+function killChild(c: ChildProcess) {
+	try { c.kill("SIGTERM"); } catch { /* already gone */ }
+	const t = setTimeout(() => {
+		try { c.kill("SIGKILL"); } catch { /* already gone */ }
+	}, 5000);
+	t.unref?.();
+	c.once("close", () => clearTimeout(t));
+}
 
 export default function (pi: ExtensionAPI) {
 	// ── Child mode: the child process loads this extension too; register only
 	// the report tool and deadline steering, then bail out.
 	if (process.env.PI_THINKER_CHILD === "1") {
+		const g = globalThis as any;
+		if (g[CHILD_GUARD]) return; // second load in the same process: register nothing
+		g[CHILD_GUARD] = true;
+
 		let reported = false;
+		let armed = false;
 		const timers: NodeJS.Timeout[] = [];
 		const clearTimers = () => {
 			for (const t of timers) clearTimeout(t);
 			timers.length = 0;
 		};
+		const arm = (fn: () => void, ms: number) => {
+			const t = setTimeout(fn, ms);
+			t.unref?.(); // never keep the process alive just for a deadline timer
+			timers.push(t);
+		};
 		const steer = (content: string) => {
 			if (reported) return;
 			pi.sendMessage({ customType: "thinker-deadline", content, display: true }, { deliverAs: "steer", triggerTurn: true });
 		};
-		pi.on("agent_start", () => {
-			if (childArmed || reported || TIME_LIMIT_MS <= 0) return;
-			childArmed = true;
-			const start = Date.now();
-			timers.push(setTimeout(() => steer(WARN_TEXT), Math.max(0, TIME_LIMIT_MS * WARN_AT - (Date.now() - start))));
-			timers.push(setTimeout(() => steer(FINAL_TEXT), Math.max(0, TIME_LIMIT_MS - (Date.now() - start))));
-		});
 		// Arm the deadline once, for the whole child process (not per turn).
+		pi.on("agent_start", () => {
+			if (armed || reported) return;
+			armed = true;
+			arm(() => steer(WARN_TEXT), TIME_LIMIT_MS * WARN_AT);
+			arm(() => steer(FINAL_TEXT), TIME_LIMIT_MS);
+		});
 		pi.on("message_update", (event: any) => {
-			if (reported || timers.length === 0) return;
+			if (reported) return;
 			const content = event?.message?.content;
 			if (Array.isArray(content) && content.some((b: any) => b.type === "toolCall" && b.name === "report")) {
 				reported = true;
@@ -205,10 +277,13 @@ export default function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "report",
 			label: "Report",
-			description: "Report your final findings to the router. Call this exactly once at the end of your work.",
+			description:
+				"Report your findings to the router. Call this exactly once at the end of your work. Leave `handoff` out when the task is finished.",
 			parameters: Type.Object({
-				findings: Type.String({ description: "Your final findings and conclusions (complete, self-contained)" }),
-				handoff: Type.Optional(Type.String({ description: "Notes if you are stopping before finishing" })),
+				findings: Type.String({ description: "Your findings and conclusions (complete, self-contained)" }),
+				handoff: Type.Optional(
+					Type.String({ description: "Only if you are stopping before finishing: what remains and the context needed to continue" }),
+				),
 			}),
 			execute: async (_toolCallId: string, params: any) => {
 				reported = true;
@@ -221,7 +296,11 @@ export default function (pi: ExtensionAPI) {
 
 	// ── Parent mode: the router.
 
+	installExitHook();
+
 	let turns: Turn[] = [];
+	let busy = false;
+	let stopRequested = false;
 
 	pi.on("session_start", (_event, ctx) => {
 		turns = ctx.sessionManager
@@ -231,14 +310,14 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("think", {
-		description: "Toggle the thinker for this project, or show status",
+		description: "Toggle the thinker for this project (on|off), stop a running round (stop), or show status",
 		handler: async (args: string, ctx) => {
 			const arg = args.trim();
 			if (!arg) {
 				const enabled = thinkerEnabled(ctx.cwd);
 				ctx.ui.notify(
 					enabled
-						? `thinker: ON for ${ctx.cwd} — every prompt runs in a sub-agent that reports back (${turns.length} turn(s) in history). \`/think off\` to pause.`
+						? `thinker: ON for ${ctx.cwd} — every prompt runs in a sub-agent that reports back (${turns.length} turn(s) in history). \`/think off\` to pause, \`/think stop\` to abort a running round.`
 						: "thinker: OFF for this project. `/think on` to enable.",
 					"info",
 				);
@@ -249,8 +328,16 @@ export default function (pi: ExtensionAPI) {
 			} else if (arg === "off") {
 				rmSync(join(thinkerDir(ctx.cwd), "enabled"), { force: true });
 				ctx.ui.notify("thinker: disabled for this project.", "info");
+			} else if (arg === "stop") {
+				if (activeChild) {
+					stopRequested = true;
+					killChild(activeChild);
+					ctx.ui.notify("thinker: stopping the running round…", "info");
+				} else {
+					ctx.ui.notify("thinker: nothing is running.", "info");
+				}
 			} else {
-				ctx.ui.notify("Usage: /think [on|off]", "warning");
+				ctx.ui.notify("Usage: /think [on|off|stop]", "warning");
 			}
 		},
 	});
@@ -262,8 +349,12 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify("No thinker history yet.", "info");
 				return;
 			}
-			const history = formatHistory(turns, Math.max(1, 1));
-			ctx.ui.notify(`Thinker history (${turns.length} turn(s), ~${history.length} chars):\n\n${history}`, "info");
+			const history = formatHistory(turns, HISTORY_RECENT_TURNS);
+			const shown = history.length > 6000 ? "…" + history.slice(-6000) : history;
+			ctx.ui.notify(
+				`Thinker history (${turns.length} turn(s), ${history.length} chars re-injected${history.length > 6000 ? ", showing the last 6000" : ""}):\n\n${shown}`,
+				"info",
+			);
 		},
 	});
 
@@ -293,13 +384,36 @@ export default function (pi: ExtensionAPI) {
 		return box;
 	});
 
-	let busy = false;
+	function buildPrompt(request: string, round: number, carry?: string): string {
+		const continuation = carry
+			? `\n\nContinuation — round ${round} of max ${MAX_ROUNDS}. Your previous round ran out of time and handed off the notes below. ` +
+				`Continue from them; do not redo work they mark as done. Your final \`findings\` must be complete and self-contained ` +
+				`(fold in the findings so far).` +
+				(round === MAX_ROUNDS ? ` This is the FINAL round: deliver complete findings now and do not hand off.` : "") +
+				`\n${carry}`
+			: "";
+		let history = formatHistory(turns, HISTORY_RECENT_TURNS);
+		const room = PROMPT_MAX_CHARS - request.length - continuation.length - 200;
+		if (history.length > room) {
+			history = room > 500 ? "…[earlier history trimmed]\n" + history.slice(history.length - room) : "";
+		}
+		return (
+			(history ? `Conversation so far (previous final findings):\n${history}\n\n` : "") +
+			`Current request:\n${request}` +
+			continuation
+		);
+	}
+
+	function saveTurn(prompt: string, summary: string) {
+		turns.push({ prompt, summary });
+		pi.appendEntry("thinker-turn", { prompt, summary });
+	}
 
 	pi.on("input", async (event, ctx) => {
 		if (event.source !== "interactive" || event.text.startsWith("/")) return { action: "continue" };
 		if (!thinkerEnabled(ctx.cwd)) return { action: "continue" };
 		if (busy) {
-			ctx.ui.notify("Thinker is already running. Wait for it to finish before sending the next prompt.", "warning");
+			ctx.ui.notify("Thinker is already running. Wait for it to finish (or `/think stop`) before sending the next prompt.", "warning");
 			return { action: "handled" };
 		}
 		const provider = ctx.model?.provider ?? "";
@@ -310,31 +424,44 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		busy = true;
+		stopRequested = false;
 		const usage = { input: 0, output: 0, cacheRead: 0 };
+		const request = event.text; // raw user prompt — this is what goes into history
 
 		try {
 			let carry: string | undefined;
-			let gotReport = false;
+			let pending: { findings: string; notes: string } | undefined;
+			let done = false;
+			let roundsRun = 0;
+
 			for (let round = 1; round <= MAX_ROUNDS; round++) {
-				const history = formatHistory(turns, Math.max(1, round));
-				const prompt =
-					(history ? `Conversation so far (previous final findings):\n${history}\n\n` : "") +
-					`Current request:\n${event.text}` +
-					(carry ? `\n\nContinuation — round ${round} of max ${MAX_ROUNDS}. Your previous round ran out of time and handed off these notes. Continue from them; do not redo work they mark as done:\n${carry}` : "");
+				roundsRun = round;
+				const prompt = buildPrompt(request, round, carry);
 				const blocks: ActivityBlock[] = [];
 				const r = await runThinker(prompt, provider, modelId, ctx, round, usage, blocks);
 
-				applyResult(r, prompt, blocks, ctx);
-				if (r.ok) { gotReport = true; break; }
-				if (!r.ok && r.error.startsWith("HANDOFF:")) {
-					carry = r.error.replace(/^HANDOFF:\s*/, "");
-					ctx.ui.notify(`Round ${round} handed off — starting round ${round + 1}`, "info");
-					continue;
+				if (blocks.length > 0) pi.appendEntry("thinker-activity", { blocks });
+
+				if (r.kind === "done") {
+					saveTurn(request, r.findings);
+					done = true;
+					break;
 				}
-				break;
+				if (r.kind === "error") {
+					ctx.ui.notify(`Thinker error: ${r.error}`, "error");
+					break;
+				}
+				// Handoff: remember what we have and continue with a fresh child.
+				pending = { findings: r.findings, notes: r.notes };
+				carry = carryText(r.findings, r.notes);
+				if (round < MAX_ROUNDS) ctx.ui.notify(`Round ${round} handed off — starting round ${round + 1}`, "info");
 			}
-			if (!gotReport) {
-				ctx.ui.notify("Thinker finished without findings.", "error");
+
+			// Out of rounds (or an error after a handoff): keep whatever we have so
+			// the next prompt's history knows the work was only partly done.
+			if (!done && pending && !stopRequested) {
+				saveTurn(request, incompleteSummary(pending, roundsRun));
+				ctx.ui.notify(`Thinker stopped after ${roundsRun} round(s) with unfinished work; partial findings saved.`, "warning");
 			}
 		} finally {
 			busy = false;
@@ -342,19 +469,6 @@ export default function (pi: ExtensionAPI) {
 		}
 		return { action: "handled" };
 	});
-
-	function applyResult(r: Result, prompt: string, blocks: ActivityBlock[], ctx: any) {
-		if (blocks.length > 0) {
-			pi.appendEntry("thinker-activity", { blocks });
-		}
-		if (r.ok) {
-			turns.push({ prompt, summary: r.report.findings });
-			pi.appendEntry("thinker-turn", { prompt, summary: r.report.findings });
-		} else if (!r.error.startsWith("HANDOFF:")) {
-			ctx.ui.notify(`Thinker error: ${r.error}`, "error");
-		}
-		// Handoff rounds: transcript is persisted above; no turn entry.
-	}
 
 	async function runThinker(
 		prompt: string,
@@ -380,19 +494,21 @@ export default function (pi: ExtensionAPI) {
 			env: { ...process.env, PI_THINKER_CHILD: "1" },
 			stdio: ["ignore", "pipe", "pipe"],
 		});
+		activeChild = child;
 
 		let report: Report | null = null;
 		let stderr = "";
 		let currentText = "";
 		let currentTool: string | undefined;
 		let transcriptChars = 0;
+		let timedOut = false;
 		const toolLines: string[] = [];
 		const roundStart = Date.now();
 
 		const showWidget = () => {
-			const left = Math.max(0, Math.ceil((roundStart + TIME_LIMIT_MS - Date.now()) / 1000));
+			const left = Math.ceil((roundStart + TIME_LIMIT_MS - Date.now()) / 1000);
 			const lines = [
-				`🧠 Thinker — ${provider}/${modelId} (round ${round}/${MAX_ROUNDS}) · ⏱ ${left}s left`,
+				`🧠 Thinker — ${provider}/${modelId} (round ${round}/${MAX_ROUNDS}) · ⏱ ${left > 0 ? `${left}s left` : "deadline passed"}`,
 			];
 			lines.push(...toolLines.slice(-8).map((l) => "   " + l));
 			if (currentTool) lines.push("   ⋯ " + currentTool);
@@ -405,6 +521,25 @@ export default function (pi: ExtensionAPI) {
 		return new Promise<Result>((resolve) => {
 			let buf = "";
 			let reportArgs: any;
+			let settled = false;
+
+			// Keep the countdown ticking even when the child is quiet.
+			const ticker = setInterval(showWidget, 1000);
+			// Hard stop: the steering messages are only a request.
+			const hardTimer = setTimeout(() => {
+				timedOut = true;
+				killChild(child);
+			}, TIME_LIMIT_MS + KILL_GRACE_MS);
+
+			const finish = (r: Result) => {
+				if (settled) return;
+				settled = true;
+				clearInterval(ticker);
+				clearTimeout(hardTimer);
+				if (activeChild === child) activeChild = undefined;
+				resolve(r);
+			};
+
 			const handleLine = (raw: string) => {
 				const line = raw.replace(/\r$/, "").trim();
 				if (!line) return;
@@ -470,21 +605,40 @@ export default function (pi: ExtensionAPI) {
 			});
 
 			child.on("error", (err: Error) => {
-				resolve({ ok: false, error: `spawn error: ${err.message}` });
+				finish({ kind: "error", error: `spawn error: ${err.message}` });
 			});
 			child.on("close", (code: number | null) => {
+				// Flush a final line that had no trailing newline (may be the report).
+				if (buf.trim()) handleLine(buf);
+				buf = "";
+				// If the report's tool_execution_end was lost, fall back to its start args.
+				if (!report && reportArgs) report = normalizeReport(reportArgs);
+
 				if (report) {
-					resolve({ ok: true, report });
+					const rep: Report = report;
+					finish(
+						rep.handoff
+							? { kind: "handoff", findings: rep.findings, notes: rep.handoff }
+							: { kind: "done", findings: rep.findings || "(no findings)" },
+					);
 					return;
 				}
-				if (code === 0 || code === null) {
-					resolve({
-						ok: false,
-						error: `HANDOFF: child exited without a report (round ${round}/${MAX_ROUNDS}).`,
+				if (stopRequested) {
+					finish({ kind: "error", error: "stopped by user" });
+					return;
+				}
+				if (timedOut || code === 0 || code === null) {
+					const why = timedOut
+						? "the round was killed after exceeding its time limit"
+						: "the round ended without calling report";
+					finish({
+						kind: "handoff",
+						findings: "",
+						notes: `Previous round (${round}/${MAX_ROUNDS}): ${why}. Last output before it ended:\n${transcriptTail(blocks, currentText)}`,
 					});
 					return;
 				}
-				resolve({ ok: false, error: `child exited with code ${code}. stderr: ${stderr.slice(-500)}` });
+				finish({ kind: "error", error: `child exited with code ${code}. stderr: ${stderr.slice(-500)}` });
 			});
 		});
 	}
