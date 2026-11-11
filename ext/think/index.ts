@@ -1,179 +1,129 @@
 /**
- * Thinker (native) — the work happens in the MAIN session, streamed like normal
- * chat, but once a turn is finished only its final `report` findings stay in the
- * model's context.
+ * Thinker (context_edit) — work happens in the MAIN session and streams like
+ * normal chat. When a run finishes, everything except the final answer is
+ * removed from the MODEL's context with persisted `context_edit` entries.
  *
- * How it works (no child process):
- *   1. before_agent_start: while the thinker is enabled, append rules to the
- *      system prompt telling the agent to do the work normally and finish by
- *      calling `report` once, with complete self-contained findings.
- *   2. `report` tool (terminate: true): ends the turn without another LLM call.
- *      Its renderer draws the findings as plain markdown, so the final answer
- *      looks like an ordinary assistant message (and streams as the model writes
- *      the tool arguments, if pi re-renders partial tool calls).
- *   3. context event: before every LLM call, any completed turn that ended in a
- *      `report` is collapsed to [user message(s), assistant text = findings].
- *      The session file and the UI keep the full transcript untouched — only the
- *      model's view shrinks. Stateless: recomputed from the message list each
- *      call, so it survives resume, fork and tree navigation.
+ * Why context_edit (not the `context` hook): pi's footer %, compaction
+ * thresholds and the compaction summariser all read the session *projection*,
+ * which honours `context_edit` entries. A `context`-hook rewrite is per-request
+ * and in-memory only, so those would keep seeing the raw transcript.
  *
- * If the model ends a turn WITHOUT calling `report`, nothing is collapsed and
- * the turn stays in context as normal (graceful degradation).
+ * Flow:
+ *   - before_agent_start: while enabled, append rules telling the agent that its
+ *     final message is the only thing it will remember, so it must be complete
+ *     and self-contained.
+ *   - turn_end: for each LLM turn that is NOT a final answer (it called tools),
+ *     remember the entry IDs of the assistant message and its tool results.
+ *     When a turn IS a final answer (stopReason "stop", text, no tool calls),
+ *     return one `context_edit {replacement: null}` per remembered ID. The UI and
+ *     session file keep everything; only future model context shrinks.
  *
- * Commands: /think [on|off]   Env: PI_THINKER=1 also enables it.
+ * No report tool, no child process, no extra LLM request. If a run is aborted
+ * or errors, nothing is collapsed and the pending IDs wait for the next
+ * successful final answer.
  *
- * NOTE: replaces the child-process version. Don't load both (same tool and
- * command names). Old version kept as index.child.ts (not auto-loaded).
+ * Commands: /think [on|off]   Env: PI_THINKER=1 enables; PI_THINKER_VERBOSE=1
+ * shows a notice with the number of entries collapsed.
+ *
+ * Replaces index.ts / index.native.ts — don't load them together.
  */
 
 import { mkdirSync, existsSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { Type } from "@earendil-works/pi-ai";
-import { Text, Markdown, type MarkdownTheme } from "@earendil-works/pi-tui";
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const THINKER_RULES = `
 
 ## Thinker mode (ON)
-Do the work exactly as you normally would: use tools and narrate progress as you go.
-When the work is complete, call the \`report\` tool exactly once, on its own (no other tool calls in that step), with your complete, self-contained final answer in \`findings\`.
-Everything else from this turn (tool calls, file contents, intermediate text, reasoning) is dropped from your memory once you report, so \`findings\` must contain every fact, path, decision and caveat that later turns will need.
-Do not repeat the findings as prose before calling \`report\`: the report itself is shown to the user.
+Work exactly as you normally would: use tools and narrate progress as you go.
+Your FINAL message of each request (the one with no tool calls) is the only part of the work you will remember afterwards: once you finish, all earlier tool calls, tool results and intermediate messages are dropped from your context.
+So make the final message a complete, self-contained answer. Include every fact, file path, decision, command result and caveat that later turns will need, and do not refer to "above" or to earlier messages.
 `;
 
 function envBool(name: string, fallback: boolean): boolean {
-    const v = process.env[name];
-    if (v === undefined || v === "") return fallback;
-    return ["1", "true", "yes", "on"].includes(v.toLowerCase());
+	const v = process.env[name];
+	if (v === undefined || v === "") return fallback;
+	return ["1", "true", "yes", "on"].includes(v.toLowerCase());
 }
 
 function thinkerDir(cwd: string): string {
-    return join(cwd, ".pi", "think");
+	return join(cwd, ".pi", "think");
 }
 function thinkerEnabled(cwd: string): boolean {
-    return envBool("PI_THINKER", false) || existsSync(join(thinkerDir(cwd), "enabled"));
+	return envBool("PI_THINKER", false) || existsSync(join(thinkerDir(cwd), "enabled"));
 }
 
-function markdownThemeFor(theme: Theme): MarkdownTheme {
-    return {
-        heading: (t) => theme.bold(theme.fg("accent", t)),
-        link: (t) => theme.fg("accent", t),
-        linkUrl: (t) => theme.fg("dim", t),
-        code: (t) => theme.fg("accent", t),
-        codeBlock: (t) => t,
-        codeBlockBorder: (t) => theme.fg("dim", t),
-        quote: (t) => theme.fg("dim", t),
-        quoteBorder: (t) => theme.fg("dim", t),
-        hr: (t) => theme.fg("dim", t),
-        listBullet: (t) => theme.fg("accent", t),
-        bold: (t) => theme.bold(t),
-        italic: (t) => theme.italic(t),
-        strikethrough: (t) => theme.strikethrough(t),
-        underline: (t) => theme.underline(t),
-    };
-}
-
-/**
- * Collapse every completed `report` turn: keep non-assistant, non-toolResult
- * messages (user input, custom/bash/summary messages) and replace all the
- * assistant + tool traffic since the previous collapse with ONE assistant
- * message containing the findings. Returns undefined when nothing changed, so
- * the caller can leave the list (and the provider's cached prefix) alone.
- */
-function collapseReportedTurns(messages: any[]): any[] | undefined {
-    const out: any[] = [];
-    let pending: any[] = [];
-    let changed = false;
-
-    for (let i = 0; i < messages.length; i++) {
-        const m = messages[i];
-        pending.push(m);
-        if (m?.role !== "assistant" || !Array.isArray(m.content)) continue;
-
-        const call = m.content.find((b: any) => b?.type === "toolCall" && b?.name === "report");
-        const findings = typeof call?.arguments?.findings === "string" ? call.arguments.findings.trim() : "";
-        if (!call || !findings) continue; // not a (usable) report: keep the turn as-is
-
-        // Swallow the tool result(s) that answer this assistant message.
-        let j = i + 1;
-        while (j < messages.length && messages[j]?.role === "toolResult") pending.push(messages[j++]);
-
-        out.push(...pending.filter((p) => p?.role !== "assistant" && p?.role !== "toolResult"));
-        out.push({
-            ...m, // reuse the real assistant message so provider/usage fields stay valid
-            content: [{ type: "text", text: findings }],
-            ...(m.stopReason ? { stopReason: "stop" } : {}),
-        });
-        pending = [];
-        changed = true;
-        i = j - 1;
-    }
-
-    out.push(...pending);
-    return changed ? out : undefined;
+/** A completed assistant turn with text and no tool calls = the run's answer. */
+function isFinalAnswer(msg: any): boolean {
+	if (msg?.role !== "assistant" || msg.stopReason !== "stop" || !Array.isArray(msg.content)) return false;
+	const hasTool = msg.content.some((b: any) => b?.type === "toolCall");
+	const hasText = msg.content.some((b: any) => b?.type === "text" && typeof b.text === "string" && b.text.trim() !== "");
+	return !hasTool && hasText;
 }
 
 export default function (pi: ExtensionAPI) {
-    // 1. Rules for the agent while the thinker is on.
-    pi.on("before_agent_start", async (event: any, ctx) => {
-        if (!thinkerEnabled(ctx.cwd)) return;
-        return { systemPrompt: event.systemPrompt + THINKER_RULES };
-    });
+	// Entry IDs (assistant messages + tool results) of tool-using turns since the
+	// last final answer. Only valid for the current branch: reset on session start.
+	let pendingIds: string[] = [];
 
-    // 2. The report tool: ends the turn; rendered as a plain assistant message.
-    pi.registerTool({
-        name: "report",
-        label: "Report",
-        description:
-            "Thinker mode only (when the system prompt says so): deliver your complete final answer for this request. Call exactly once, alone, when the work is finished. Never call it otherwise.",
-        parameters: Type.Object({
-            findings: Type.String({ description: "Complete, self-contained final answer. This is all that is remembered of the turn." }),
-        }),
-        renderShell: "self",
-        renderCall: (args: any, theme: Theme) => {
-            const findings = typeof args?.findings === "string" ? args.findings : "";
-            return findings
-                ? new Markdown(findings, 1, 0, markdownThemeFor(theme))
-                : new Text(theme.fg("dim", "…"), 1, 0);
-        },
-        renderResult: () => new Text("", 0, 0),
-        execute: async (_toolCallId: string, params: any) => ({
-            content: [{ type: "text", text: "Report received." }],
-            details: params,
-            terminate: true,
-        }),
-    } as any);
+	pi.on("session_start", () => {
+		pendingIds = [];
+	});
 
-    // 3. Shrink the model's view of finished turns (UI and session file untouched).
-    pi.on("context", async (event: any) => {
-        const collapsed = collapseReportedTurns(event.messages);
-        return collapsed ? { messages: collapsed } : undefined;
-    });
+	pi.on("before_agent_start", async (event: any, ctx: any) => {
+		if (!thinkerEnabled(ctx.cwd)) return;
+		return { systemPrompt: event.systemPrompt + THINKER_RULES };
+	});
 
-    pi.registerCommand("think", {
-        description: "Toggle the thinker for this project, or show status",
-        handler: async (args: string, ctx) => {
-            const arg = args.trim();
-            if (!arg) {
-                ctx.ui.notify(
-                    thinkerEnabled(ctx.cwd)
-                        ? "thinker: ON — turns end with a `report`, and only the findings stay in the model's context. `/think off` to pause."
-                        : "thinker: OFF for this project. `/think on` to enable.",
-                    "info",
-                );
-            } else if (arg === "on") {
-                const dir = thinkerDir(ctx.cwd);
-                mkdirSync(dir, { recursive: true });
-                const gi = join(dir, ".gitignore");
-                if (!existsSync(gi)) writeFileSync(gi, "*\n");
-                writeFileSync(join(dir, "enabled"), "");
-                ctx.ui.notify("thinker: enabled for this project.", "info");
-            } else if (arg === "off") {
-                rmSync(join(thinkerDir(ctx.cwd), "enabled"), { force: true });
-                ctx.ui.notify("thinker: disabled for this project.", "info");
-            } else {
-                ctx.ui.notify("Usage: /think [on|off]", "warning");
-            }
-        },
-    });
+	pi.on("turn_end", async (event: any, ctx: any) => {
+		if (!thinkerEnabled(ctx.cwd)) {
+			pendingIds = [];
+			return;
+		}
+
+		if (!isFinalAnswer(event.message)) {
+			pendingIds.push(event.messageEntryId, ...(event.toolResultEntryIds ?? []));
+			return;
+		}
+
+		const targets = pendingIds.filter(Boolean);
+		pendingIds = [];
+		if (targets.length === 0) return; // trivial run: nothing to collapse
+
+		const edits = targets.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null }));
+		if (envBool("PI_THINKER_VERBOSE", false)) {
+			ctx.ui?.notify?.(`thinker: collapsed ${edits.length} entries from model context`, "info");
+		}
+		// Verified (pi 1.5.0 emitBoundary): a handler's returned `entries` REPLACE the
+		// accumulated list, so the spread of event.entries is required.
+		return { entries: [...(event.entries ?? []), ...edits] };
+	});
+
+	pi.registerCommand("think", {
+		description: "Toggle the thinker for this project, or show status",
+		handler: async (args: string, ctx) => {
+			const arg = args.trim();
+			if (!arg) {
+				ctx.ui.notify(
+					thinkerEnabled(ctx.cwd)
+						? "thinker: ON — after each run only the final answer stays in the model's context. `/think off` to pause."
+						: "thinker: OFF for this project. `/think on` to enable.",
+					"info",
+				);
+			} else if (arg === "on") {
+				const dir = thinkerDir(ctx.cwd);
+				mkdirSync(dir, { recursive: true });
+				const gi = join(dir, ".gitignore");
+				if (!existsSync(gi)) writeFileSync(gi, "*\n");
+				writeFileSync(join(dir, "enabled"), "");
+				ctx.ui.notify("thinker: enabled for this project.", "info");
+			} else if (arg === "off") {
+				rmSync(join(thinkerDir(ctx.cwd), "enabled"), { force: true });
+				pendingIds = [];
+				ctx.ui.notify("thinker: disabled for this project.", "info");
+			} else {
+				ctx.ui.notify("Usage: /think [on|off]", "warning");
+			}
+		},
+	});
 }
