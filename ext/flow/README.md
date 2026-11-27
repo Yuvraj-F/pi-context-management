@@ -79,7 +79,9 @@ model, graph checks, validated file I/O · `src/state.ts` · `src/task.ts` (crea
 
 `node --test ext/flow/test/*.test.ts` (fake pi). Real end-to-end check against the local model, over RPC (plays the user:
 answers questions, approves or rejects):
-`node ext/flow/test/e2e-rpc.mjs "<goal>" "answer1|answer2"` (`MEMORY=1`, `REJECT_FIRST=1`, `FEEDBACK=...`).
+`node ext/flow/test/e2e-rpc.mjs "<goal>" "answer1|answer2"` (`MEMORY=1`, `REJECT_FIRST=1`, `FEEDBACK=...`, `PRELUDE=...`,
+`PI_THINKER=1`). Needs the llama server; it runs in a throwaway project, `tmp/smoke-flow-rpc/` (gitignored, recreated on every run),
+and prints the timeline plus the resulting state and files.
 
 ## Roadmap (the engine is generic; stages are data-shaped)
 

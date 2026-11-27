@@ -41,5 +41,6 @@ tools and slash commands.
 
 `node --test ext/memory/test/*.test.ts ext/workspace/test/*.test.ts ext/think/test/*.test.ts ext/context-management/test/*.test.ts`
 (add `ext/flow/test/*.test.ts` on the `flow` branch). Test projects are created under `ext/memory/test/.tmp` (gitignored).
-A real end-to-end check of the workflow engine against the local model: `node ext/flow/test/e2e-rpc.mjs "<goal>"`.
+A real end-to-end check of the workflow engine against the local model: `node ext/flow/test/e2e-rpc.mjs "<goal>"` (needs
+the llama server; it creates a throwaway project in `tmp/smoke-flow-rpc/`, recreated on every run).
 After changing an extension, reload pi: a running session keeps the old code.
