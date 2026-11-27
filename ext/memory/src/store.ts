@@ -38,7 +38,12 @@ function entryFor(kind: StoreKind, rel: string, abs: string): StoreEntry {
   }
   const fm = parseFrontmatter(text);
   const hd = extractHeadings(fm.body);
-  return { path: rel, kind, h1: hd.h1, h2: hd.h2, meta: fm.meta, malformed: fm.malformed };
+  const e: StoreEntry = { path: rel, kind, h1: hd.h1, h2: hd.h2, meta: fm.meta, malformed: fm.malformed };
+  if (kind === "task-overview") {
+    const g = /^Goal:[ \t]*(.+?)[ \t]*$/m.exec(fm.body);
+    if (g) e.goal = g[1];
+  }
+  return e;
 }
 
 function dirs(abs: string): string[] {

@@ -67,6 +67,15 @@ test("sandbox bash: inside writes, reads, devnull and unknowns pass", () => {
   ]) assert.equal(sandboxBashCheck(cwd, c), null, c);
 });
 
+test("sandbox bash: heredoc bodies are data (no false positives), but the command line itself is still checked", () => {
+  const cwd = tmpProject();
+  assert.equal(sandboxBashCheck(cwd, "python3 - <<'EOF'\nprint(\"<slug>/overview.md) > /tmp/x\")\nopen(\"/etc/x\", \"w\")\nEOF"), null);
+  assert.equal(sandboxBashCheck(cwd, "cat > tmp/a.txt <<EOF\nsee <b>/c.md and > /tmp/y\nEOF"), null);
+  assert.match(sandboxBashCheck(cwd, "cat > /tmp/a.txt <<EOF\nhello\nEOF") ?? "", BLOCK);
+  assert.match(sandboxBashCheck(cwd, "cat <<EOF > /tmp/a.txt\nhello\nEOF") ?? "", BLOCK);
+  assert.match(sandboxBashCheck(cwd, "python3 - <<'EOF'\nx=1\nEOF\necho y > /tmp/z") ?? "", BLOCK); // after the terminator is checked again
+});
+
 test("README: summary, cap and conditional directory map", () => {
   assert.equal(summaryOf("# Tools\n\nbody"), "Tools");
   assert.equal(summaryOf("intro line\nmore"), "intro line");

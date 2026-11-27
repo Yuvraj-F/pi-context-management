@@ -11,6 +11,8 @@ export interface StoreEntry {
   h2: string[]; // heading titles, leading "YYYY-MM-DD " stripped
   meta: Record<string, string>; // frontmatter (leading `---` block subset)
   malformed: boolean; // frontmatter present but unparsable → fallback entry
+  /** task-overview only: the `Goal:` line of the body (single home of the goal; the index shows it for active tasks) */
+  goal?: string;
 }
 
 /** One archived task (tasks/archive/<slug>/), described by its overview.md frontmatter. */

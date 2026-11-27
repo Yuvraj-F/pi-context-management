@@ -117,7 +117,7 @@ function replaceSection(body: string[], title: string, text: string): string[] {
   return [...body.slice(0, s.start), ...block, ...body.slice(s.end)];
 }
 
-/** Create a task (goal + status required) or update its status, description, State and Next steps. Bumps `updated`. */
+/** Create a task (goal + status required) or update its goal, status, description, State and Next steps. Bumps `updated`. */
 export function setTask(
   root: string,
   p: { slug: string; status?: string; goal?: string; description?: string; state?: string; next_steps?: string },
@@ -145,7 +145,16 @@ export function setTask(
     if (fm.malformed) return fail(`${rel} has malformed frontmatter; ask the user to fix it`);
     meta = fm.meta;
     body = fm.body.replace(/\r\n/g, "\n").replace(/\s+$/, "").split("\n");
-    if (p.goal !== undefined) return fail("goal can only be set when creating a task");
+    if (p.goal !== undefined) {
+      if (!oneLine(p.goal) || !p.goal.trim()) return fail("goal must be one non-empty line");
+      const g = `Goal: ${p.goal.trim()}`;
+      const at = body.findIndex((l) => /^Goal:/.test(l));
+      if (at >= 0) body[at] = g;
+      else {
+        const h1 = body.findIndex((l) => /^# +\S/.test(l));
+        body.splice(h1 + 1, 0, "", g);
+      }
+    }
   }
   if (p.status) meta.status = p.status;
   if (p.description !== undefined) meta.description = p.description.trim();
