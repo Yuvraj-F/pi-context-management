@@ -1,0 +1,60 @@
+# memory extension
+
+File-based project memory for pi. The store is plain markdown in `<project>/.pi/memory/`. The extension injects a
+short rules file plus a generated index into the prompt, gives the agent a few **deterministic tools** to change the
+store, and **locks direct edits** (comfyagent-style). It makes **no model calls**, so it never causes a model/context
+switch.
+
+Usable standalone (`install.sh` links this folder into `~/.pi/agent/extensions/memory`); `ext/context-management`
+composes it with `ext/think`. Never load both at once (double registration).
+
+## How it behaves
+
+- **Active** when `.pi/memory/` exists, has the current layout and has no `.off` marker. `/memory init` creates the store.
+  Otherwise it is inert: no prompt section, no tools, no guard, no lint.
+- **Pause per project:** `/memory off` writes `.pi/memory/.off`; `/memory on` removes it. `/memory` shows status.
+- **Old-layout stores are paused** with a notice until `/memory migrate [dry]` converts them (backup first).
+- **Tools** (code adds dates and `[user]`/`[inferred]` tags): `memory_search`, `memory_add` (decision/pitfall/finding),
+  `memory_fact` (replace by key), `memory_task` (create/update task state), `memory_edit` (replace one section).
+- **Atomic writes:** a tool call builds the new file contents, writes them, lints the whole store and restores the
+  previous contents if the write *introduced* a lint failure (pre-existing issues never block). Every call is appended to
+  `audit.jsonl`.
+- **Lock-down:** `write`/`edit` on anything in the store and bash mutations of it are blocked. `MEMORY_UNLOCK=1` lifts it;
+  you can always edit files by hand.
+- **Advisory lint + rollup** run at `turn_end` (stale tasks, budget, missing descriptions; done tasks beyond 15 are
+  archived whole).
+
+## Store layout (`src/constants.ts`)
+
+```
+INDEX.md                          generated, never edited          audit.jsonl   tool-write log (not indexed)
+decisions.md facts.md pitfalls.md findings.md   project-level catch-alls (H1 + dated H2 sections)
+tasks/<slug>/overview.md          task state: frontmatter status|updated|description, ## State, ## Next steps
+tasks/<slug>/{decisions,facts,pitfalls,findings}.md   task-level, on demand        tasks/<slug>/<other>   artifacts
+tasks/archive/<slug>/             archived done tasks (whole dir)
+```
+
+## Modules
+
+| File | Responsibility |
+|---|---|
+| `index.ts` | Entry point: wires the modules into pi hooks, tools and commands. Lint-message throttling and telemetry only. |
+| `AGENT.md` | The rules injected each turn (short; edit to change the contract). |
+| `src/constants.ts` · `types.ts` | Pinned constants and layout names · shared types. |
+| `src/frontmatter.ts` · `sections.ts` | Parse the frontmatter subset and headings · H2-section helpers. |
+| `src/store.ts` | Scan the store, classify files, snapshots/diffs, safe path resolution, legacy-layout detection. |
+| `src/indexgen.ts` | Deterministic INDEX.md, budget, truncation, atomic write-if-changed. |
+| `src/lint.ts` · `rollup.ts` | Lint rules · archive of old done tasks. |
+| `src/txn.ts` | `commitFiles`: write → lint → keep or restore. The only code path that writes memory files for the tools. |
+| `src/ops.ts` | `addEntry`, `setFact`, `setTask`, `editSection`: build new contents, delegate to `txn`. |
+| `src/tools.ts` · `search.ts` · `audit.ts` | Tool definitions (JSON-schema params) · keyword search · audit log. |
+| `src/guard.ts` · `enabled.ts` | Lock-down checks · on/off state. |
+| `src/init.ts` · `migrate.ts` · `status.ts` | Store creation · old→new layout migration · text for `/memory` and `/backlog`. |
+| `src/contract.ts` | Loads `AGENT.md`; write-trigger reminder. |
+
+## Rules for the code
+
+- `src/*` import only `node:*` and each other (explicit `.ts` extensions), never pi packages, so they run under plain
+  `node --test`. Only `index.ts` has a type-only import of the pi API.
+- Code docs (this README, comments) live outside the store; the store holds only memory content.
+- Behavior changes need a test: `node --test ext/memory/test/*.test.ts` (temp projects in `test/.tmp`, gitignored).
