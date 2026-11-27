@@ -81,12 +81,19 @@ export default function (pi: ExtensionAPI) {
 		compactedIds = new Set();
 	});
 
+	// The rules go in a prompt SECTION, never in a returned `systemPrompt`: returning systemPrompt replaces the
+	// whole prompt for the run, which silently discards the sections that extensions loaded after this one
+	// (workspace README, flow stage context) add to the same event.
 	pi.on("before_agent_start", async (event: any, ctx: any) => {
-		if (!thinkerEnabled(ctx.cwd)) return;
+		const sections = event.systemPromptOptions?.sections;
+		if (!thinkerEnabled(ctx.cwd)) {
+			if (sections) delete sections.thinker;
+			return;
+		}
 		staleIds = [...staleIds, ...pendingIds];
 		pendingIds = [];
 		const note = staleIds.length ? STALE_NOTE : "";
-		return { systemPrompt: event.systemPrompt + THINKER_RULES + note };
+		if (sections) sections.thinker = (THINKER_RULES + note).trim();
 	});
 
 	// Compaction with the thinker on: no model call. The summary is built by code from the user prompts and
