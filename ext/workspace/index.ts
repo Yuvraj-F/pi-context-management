@@ -4,7 +4,7 @@
  *   before_agent_start  root README.md (capped) + READMEs it does not link, in the prompt    (src/readme.ts)
  *   tool_result/turn_end  advisory README lint after a run                                   (src/readmelint.ts)
  *   /workspace          status
- * Escape hatch: WORKSPACE_UNLOCK=1 lifts the sandbox. See README.md.
+ * Escape hatch: `/workspace unlock` (session) or WORKSPACE_UNLOCK=1 lifts the sandbox. See README.md.
  */
 import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -23,11 +23,14 @@ function isFinalAnswer(msg: any): boolean {
 }
 
 export default function (pi: ExtensionAPI) {
-  const unlocked = () => process.env.WORKSPACE_UNLOCK === "1";
+  // Sandbox lifted by the user: `/workspace unlock` (this session only) or WORKSPACE_UNLOCK=1.
+  let unlockedNow = false;
+  const unlocked = () => unlockedNow || process.env.WORKSPACE_UNLOCK === "1";
   const touched = new Set<string>(); // absolute paths written/edited during the current run
   const sent = new Map<string, number>();
 
   pi.on("session_start", () => {
+    unlockedNow = false; // a new session starts locked
     touched.clear();
     sent.clear();
   });
@@ -86,12 +89,22 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("workspace", {
-    description: "Workspace status: sandbox (writes outside the project blocked) and README injection.",
-    handler: async (_args, ctx) => {
+    description: "Workspace: `/workspace` status (sandbox + README injection) · `unlock`/`lock` lift or restore the sandbox for this session.",
+    handler: async (args, ctx) => {
+      const sub = (args ?? "").trim();
+      if (sub === "unlock" || sub === "lock") {
+        unlockedNow = sub === "unlock";
+        ctx.ui.notify(unlockedNow ? "workspace: sandbox LIFTED for this session — the agent may write outside the project. `/workspace lock` restores it." : "workspace: sandbox ON — writes outside the project are blocked.", "info");
+        return;
+      }
+      if (sub !== "") {
+        ctx.ui.notify("Usage: /workspace [lock | unlock]", "warning");
+        return;
+      }
       const section = buildReadmeSection(ctx.cwd);
       ctx.ui.notify(
         [
-          `Sandbox: ${unlocked() ? "OFF (WORKSPACE_UNLOCK=1)" : "ON — writes outside the project are blocked, reads are allowed"}`,
+          `Sandbox: ${unlocked() ? "LIFTED (`/workspace lock` restores it)" : "ON — writes outside the project are blocked, reads are allowed"}`,
           section ? `README.md injected (${Buffer.byteLength(section, "utf8")} bytes in the prompt, cap ${README_CAP_BYTES} for the file)` : "No root README.md — nothing injected.",
         ].join("\n"),
         "info",

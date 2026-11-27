@@ -11,7 +11,9 @@ General rules for any project, enforced in code instead of agent-file prose. Sta
 | **README injection** (`src/readme.ts`) | The root `README.md` is appended to the system prompt, cut at 6000 bytes. Directories (depth ≤ 2) that have a `README.md` the root README never mentions get one line each (usually none). | "always refer to the README" |
 | **README lint** (`src/readmelint.ts`) | After a run's final answer, advisory notes (each at most twice per session): a touched directory without a README, a directory whose files changed but whose README did not, a root README over the cap. Top-level dirs are the unit; `tmp`, `results`, `node_modules`, dot-dirs are ignored. | "README per directory", "keep README updated" |
 
-`/workspace` shows the status. `WORKSPACE_UNLOCK=1` lifts the sandbox. Nothing here calls a model.
+`/workspace` shows the status. `/workspace unlock` lifts the sandbox for the current session (a new session starts locked);
+`/workspace lock` restores it; `WORKSPACE_UNLOCK=1` lifts it for a whole process. Only the user can run slash commands.
+Nothing here calls a model.
 
 ## Limits
 

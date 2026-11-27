@@ -1,8 +1,8 @@
 /**
  * Lock-down guard. The agent changes the store only through the memory_* tools:
  * direct `write`/`edit` on any path inside the store, and bash commands that
- * mutate it, are blocked. Reads are unrestricted. `MEMORY_UNLOCK=1` (checked by
- * the caller) switches the guard off; the human can always edit files by hand.
+ * mutate it, are blocked. Reads are unrestricted. `/memory unlock` or `MEMORY_UNLOCK=1`
+ * (checked by the caller) switches the guard off; the human can always edit files by hand.
  * Functions return a block reason or null.
  */
 import { realpathSync } from "node:fs";
@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { STORE_REL } from "./constants.ts";
 
 const REASON =
-  "The memory store is changed only through the memory_* tools (memory_add, memory_fact, memory_task, memory_edit); direct edits are blocked. Reading files is fine.";
+  "The memory store is changed only through the memory_* tools (memory_add, memory_fact, memory_task, memory_edit); direct edits are blocked. Reading files is fine. Only the user can lift this (/memory unlock).";
 
 /** realpath that tolerates a missing leaf (resolves the nearest existing ancestor). */
 function real(p: string): string {

@@ -2,16 +2,35 @@
 
 One extension that combines three small pieces, each usable on its own:
 
-| Part | What it does | Toggle |
+| Part | What it does | Commands |
 |---|---|---|
-| [`../memory`](../memory/README.md) | Project memory in `.pi/memory/`: short rules + generated index in the prompt, deterministic `memory_*` tools, locked direct edits. No model calls. | `/memory`, `/memory off` |
-| [`../workspace`](../workspace/README.md) | Sandbox (writes outside the project blocked, reads allowed), root README injected into the prompt, advisory README lint. No model calls. | `/workspace` (status), `WORKSPACE_UNLOCK=1` |
-| [`../think`](../think/index.ts) | After each run everything except the final answer is dropped from the model's context (persisted `context_edit` entries). | `/think on` / `/think off` |
+| [`../memory`](../memory/README.md) | Project memory in `.pi/memory/`: short rules + generated index in the prompt, deterministic `memory_*` tools, locked direct edits. No model calls. | `/memory` (status), `init`, `on`/`off`, `lock`/`unlock`, `migrate [dry]`; `/backlog` |
+| [`../think`](../think/index.ts) | After each run everything except the final answer is dropped from the model's context (persisted `context_edit` entries). | `/think` (status), `on`, `off` |
+| [`../workspace`](../workspace/README.md) | Sandbox (writes outside the project blocked, reads allowed), root README injected into the prompt, advisory README lint. No model calls. | `/workspace` (status), `lock`/`unlock` |
 
-`index.ts` only calls the factories; there is no logic here, so the standalones stay the single source of truth and
-remain usable on their own (link `ext/memory`, `ext/think` or `ext/workspace` individually instead — never together with this one).
+## Router: `/context-management` (alias `/cm`)
 
-Install: `bash ext/context-management/install.sh` (refuses while the standalone links exist).
+| Command | Effect |
+|---|---|
+| `/cm` or `/cm status` | Combined status of all three parts |
+| `/cm init` | `memory init` + `think on` (workspace needs no init: the sandbox is always on; add a root `README.md` to have it injected) |
+| `/cm unlock` / `/cm lock` | Lift / restore the memory lock-down **and** the workspace sandbox for this session (a new session starts locked again) |
+| `/cm memory <args>` | Same as `/memory <args>` |
+| `/cm think <args>` | Same as `/think <args>`, e.g. `/cm think on` |
+| `/cm workspace <args>` | Same as `/workspace <args>` |
+| `/cm backlog` | Same as `/backlog` |
+
+The parts' own commands keep working. The env vars `MEMORY_UNLOCK=1` and `WORKSPACE_UNLOCK=1` still lift the guards
+for a whole process; only the user can run the slash commands, the agent cannot.
+
+## How it is built
+
+`index.ts` calls the three factories (capturing the commands they register so the router can forward to them) and adds
+the router. There is no feature logic here, so the standalones stay the single source of truth and remain usable on
+their own (link `ext/memory`, `ext/think` or `ext/workspace` individually instead — never together with this one).
+
+Install: `bash ext/context-management/install.sh` (refuses while the standalone links exist). It installs a small real
+folder that re-exports this `index.ts` by absolute path; a symlinked folder breaks the `../memory` imports.
 
 Interplay: tool calls and results from `memory_*` are collapsed by the thinker like any other, so memory reads never
 accumulate in the main context — only the final answer does.
