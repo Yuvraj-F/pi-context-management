@@ -5,5 +5,8 @@
 .pi/memory/
 .pi/memory.bak-*/
 
+# Scratch files for agents and scripts (global rule: scratch goes in ./tmp)
+tmp/
+
 # Imported librarian stores awaiting migration (copied from /opt/pi-memory)
 .pi/librarian-import/

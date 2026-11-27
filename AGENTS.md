@@ -1,30 +1,11 @@
-# Project Rules
+# Project rules
 
-## Planning
+Global rules (tell me the plan and wait for approval, commit as you go, scratch files in `./tmp`) apply here too. The
+context-management extension enforces the sandbox (no writes outside this project) and the memory lock-down; project memory
+is read and changed through the memory tools.
 
-- Always create a plan first and show it to the user quickly, before starting work. Keep it brief and fast — no long deliberation before the first visible plan.
-
-## Decision-making
-
-- Be direct, decisive, and concise. Answer the exact question asked without exploring unnecessary 'what-ifs,' hypothetical edge cases, or tangential scenarios unless specifically requested. Do not include internal monologue, self-doubt, or meta-commentary like 'let me look at this again.' Deliver the best solution immediately and stop.
-- As soon as you have to make a decision or assumption, ask the user instead of silently choosing. Do not proceed past an ambiguity without confirmation.
-
-## Sandbox: this directory only
-
-- This project directory (`/home/yuvraj/projects/pi_test`) is the **only** location where files may be created, modified, moved, or deleted.
-- Reading files and directories **outside** this directory is allowed and encouraged when relevant.
-- No scratch files in `/tmp` or anywhere else — any temporary output must live inside this project directory.
-- Avoid commands that modify global state outside this directory (package installs into system/user paths, env changes, git config, etc.) unless the user explicitly asks for it.
-
-## Git
-
-- `main` represents the state of this project directory — a clean baseline, not a work area.
-- All memory-system implementation happens on the `memory` branch.
-- Never merge to `main` unless the user explicitly asks. If you have a reason to merge to `main`, ask first — don't merge otherwise.
-
-## Reading strategy
-
-- For large files (roughly >1000 lines or >50KB), use `read_fresh` with a specific question instead of `read`. This reads the file in a fresh context and returns only the concise answer, avoiding context bloat.
-- Use `read` directly only when the full file content is needed in context (e.g., for editing, writing, or when the file is small).
-- When exploring multiple large files, use `read_fresh` for each with targeted questions and combine the answers.
-- Prefer `bash` with `head`, `tail`, `grep`, `wc` over `read` when you only need to check file structure, size, or search for patterns.
+- Be direct and concise: answer the exact question, no meta-commentary.
+- When a decision or assumption is needed, ask; don't choose silently.
+- `main` is the clean baseline: work on a branch and never merge to `main` without explicit permission.
+- For files over ~1000 lines or 50KB use `read_fresh` with a specific question; use `head`, `tail`, `grep`, `wc` to check structure.
+- After changing an extension, run its tests (see README.md) and reload pi.

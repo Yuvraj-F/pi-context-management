@@ -17,7 +17,7 @@ import { cmp, diffSnapshots, localDate, resolveInside, scanArchive, scanStore, s
  * entry, and the agent cannot fix them with the memory tools (the index truncates old
  * titles itself; rollup archives old tasks at turn_end).
  */
-const NON_BLOCKING = new Set(["budget-warn", "budget-error", "task-stale", "h2-overflow", "rollup-collision"]);
+const NON_BLOCKING = new Set(["budget-warn", "budget-error", "task-stale", "rollup-collision"]);
 
 export interface TxnResult {
   ok: boolean;
