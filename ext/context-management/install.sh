@@ -4,7 +4,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ext="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions"
-for old in memory think memory-librarian; do
+for old in memory think workspace memory-librarian; do
   if [ -e "$ext/$old" ] || [ -L "$ext/$old" ]; then
     echo "remove $ext/$old first (it would double-load with context-management): rm $ext/$old" >&2
     exit 1
