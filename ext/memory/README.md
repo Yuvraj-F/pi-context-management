@@ -13,13 +13,14 @@ composes it with `ext/think`. Never load both at once (double registration).
 - **Active** when `.pi/memory/` exists, has the current layout and has no `.off` marker. `/memory init` creates the store.
   Otherwise it is inert: no prompt section, no tools, no guard, no lint.
 - **Pause per project:** `/memory off` writes `.pi/memory/.off`; `/memory on` removes it. `/memory` shows status.
+- **Lift the lock-down:** `/memory unlock` (this session only; a new session starts locked), `/memory lock` restores it.
 - **Old-layout stores are paused** with a notice until `/memory migrate [dry]` converts them (backup first).
 - **Tools** (code adds dates and `[user]`/`[inferred]` tags): `memory_search`, `memory_add` (decision/pitfall/finding),
   `memory_fact` (replace by key), `memory_task` (create/update task state), `memory_edit` (replace one section).
 - **Atomic writes:** a tool call builds the new file contents, writes them, lints the whole store and restores the
   previous contents if the write *introduced* a lint failure (pre-existing issues never block). Every call is appended to
   `audit.jsonl`.
-- **Lock-down:** `write`/`edit` on anything in the store and bash mutations of it are blocked. `MEMORY_UNLOCK=1` lifts it;
+- **Lock-down:** `write`/`edit` on anything in the store and bash mutations of it are blocked. `/memory unlock` or `MEMORY_UNLOCK=1` lifts it;
   you can always edit files by hand.
 - **Advisory lint + rollup** run at `turn_end` (stale tasks, budget, missing descriptions; done tasks beyond 15 are
   archived whole).

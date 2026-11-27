@@ -31,7 +31,9 @@ function telemetry(pi: ExtensionAPI, event: "inject" | "lint" | "block" | "rollu
 }
 
 export default function (pi: ExtensionAPI) {
-  const unlocked = () => process.env.MEMORY_UNLOCK === "1";
+  // Lock-down lifted by the user: `/memory unlock` (this session only) or MEMORY_UNLOCK=1.
+  let unlockedNow = false;
+  const unlocked = () => unlockedNow || process.env.MEMORY_UNLOCK === "1";
 
   // Tools are registered once; setActiveTools decides whether the model sees them.
   for (const t of createTools()) pi.registerTool(t as any);
@@ -65,6 +67,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     toolsOn = null;
     lastSnap = null;
+    unlockedNow = false; // a new session starts locked
     const reason = refresh(ctx.cwd);
     if (reason === "legacy") ctx.ui.notify("memory: .pi/memory/ uses the old layout and is paused. Run `/memory migrate dry` to preview, `/memory migrate` to convert.", "warning");
   });
@@ -166,7 +169,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("memory", {
-    description: "Memory: `/memory` status · `init` create the store · `on`/`off` pause or resume it for this project · `migrate [dry]` convert an old-layout store.",
+    description: "Memory: `/memory` status · `init` create the store · `on`/`off` pause or resume it for this project · `unlock`/`lock` lift or restore the edit lock-down for this session · `migrate [dry]` convert an old-layout store.",
     handler: async (args, ctx) => {
       const [sub = "", arg = ""] = (args ?? "").trim().split(/\s+/);
       let text: string;
@@ -184,14 +187,17 @@ export default function (pi: ExtensionAPI) {
             refresh(ctx.cwd);
             text = sub === "off" ? "memory: OFF for this project (no index, no memory tools, no lock-down). `/memory on` resumes." : "memory: ON for this project.";
           }
+        } else if (sub === "unlock" || sub === "lock") {
+          unlockedNow = sub === "unlock";
+          text = unlockedNow ? "memory: lock-down LIFTED for this session — the agent may edit .pi/memory/ directly. `/memory lock` restores it." : "memory: lock-down ON — the store is changed only through the memory_* tools.";
         } else if (sub === "migrate") {
           const r = migrateStore(ctx.cwd, arg === "dry");
           refresh(ctx.cwd);
           text = r.report;
         } else if (sub === "") {
-          text = memoryStatus(storeRootOf(ctx.cwd), localDate(), inactiveReason(ctx.cwd));
+          text = memoryStatus(storeRootOf(ctx.cwd), localDate(), inactiveReason(ctx.cwd)) + (unlocked() ? "\nLock-down: LIFTED (`/memory lock` restores it)" : "");
         } else {
-          text = "Usage: /memory [init | on | off | migrate [dry]]";
+          text = "Usage: /memory [init | on | off | lock | unlock | migrate [dry]]";
         }
       } catch (err) {
         text = `memory: failed (${err instanceof Error ? err.message : String(err)})`;

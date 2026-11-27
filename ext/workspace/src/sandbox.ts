@@ -4,7 +4,7 @@
  * checked best-effort by parsing redirects and the targets of common mutating
  * commands. A regex guard stops accidents, not a determined agent: scripts that
  * write files themselves (python -c, node -e, a build script) are not inspected.
- * `WORKSPACE_UNLOCK=1` (checked by the caller) switches the guard off.
+ * `/workspace unlock` or `WORKSPACE_UNLOCK=1` (checked by the caller) switches the guard off.
  */
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -45,7 +45,7 @@ function expand(word: string, cwd: string): string | null {
 }
 
 const message = (p: string) =>
-  `Writes outside the project are blocked (${p}). Keep files — including scratch and temp files — inside the project (e.g. ./tmp), or ask the user to lift the sandbox.`;
+  `Writes outside the project are blocked (${p}). Keep files — including scratch and temp files — inside the project (e.g. ./tmp), or ask the user to lift the sandbox (/workspace unlock).`;
 
 /** Block `write`/`edit` whose path resolves outside the project. */
 export function sandboxPathCheck(cwd: string, tool: string, rawPath: string): string | null {
