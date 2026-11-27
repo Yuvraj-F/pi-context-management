@@ -57,10 +57,28 @@ const enable = () => {
   process.env.PI_THINKER = "1";
   return () => void delete process.env.PI_THINKER;
 };
+const start = () => ({ systemPrompt: "sys", systemPromptOptions: { sections: {} as Record<string, string> } });
 const ctxOf = (cwd: string) => ({ cwd, ui: { notify() {} } });
 const turn = (message: any, id: string, results: string[] = [], entries: any[] = []) => ({ message, messageEntryId: id, toolResultEntryIds: results, entries });
 const finalMsg = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] };
 const toolMsg = { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall" }] };
+
+test("thinker rules go in a prompt section and never replace the system prompt; off removes the section", async () => {
+  const off = enable();
+  try {
+    const h = fakePi();
+    think(h.pi);
+    const ctx = ctxOf(tmpProject());
+    const ev = start();
+    assert.equal(await h.fire("before_agent_start", ev, ctx), undefined);
+    assert.match(ev.systemPromptOptions.sections.thinker, /Thinker mode \(ON\)/);
+    off();
+    await h.fire("before_agent_start", ev, ctx);
+    assert.equal(ev.systemPromptOptions.sections.thinker, undefined);
+  } finally {
+    off();
+  }
+});
 
 test("normal run: tool turns collapse at the final answer", async () => {
   const off = enable();
@@ -68,7 +86,7 @@ test("normal run: tool turns collapse at the final answer", async () => {
     const h = fakePi();
     think(h.pi);
     const ctx = ctxOf(tmpProject());
-    await h.fire("before_agent_start", { systemPrompt: "sys" }, ctx);
+    await h.fire("before_agent_start", start(), ctx);
     assert.equal(await h.fire("turn_end", turn(toolMsg, "c1", ["r1"]), ctx), undefined);
     const r = await h.fire("turn_end", turn(finalMsg, "a1"), ctx);
     assert.deepEqual(r.entries.map((e: any) => e.targetId), ["c1", "r1"]);
@@ -83,16 +101,18 @@ test("interrupted run: leftovers are dropped at the next run's first turn_end, w
     const h = fakePi();
     think(h.pi);
     const ctx = ctxOf(tmpProject());
-    await h.fire("before_agent_start", { systemPrompt: "sys" }, ctx);
+    await h.fire("before_agent_start", start(), ctx);
     await h.fire("turn_end", turn(toolMsg, "c1", ["r1"]), ctx); // …then the user aborts: no final answer
-    const next = await h.fire("before_agent_start", { systemPrompt: "sys" }, ctx);
-    assert.match(next.systemPrompt, /previous run was interrupted/);
+    const next = start();
+    assert.equal(await h.fire("before_agent_start", next, ctx), undefined); // never returns systemPrompt
+    assert.match(next.systemPromptOptions.sections.thinker, /previous run was interrupted/);
     const r = await h.fire("turn_end", turn(toolMsg, "c2", ["r2"]), ctx); // new run, first turn (not final)
     assert.deepEqual(r.entries.map((e: any) => e.targetId), ["c1", "r1"]); // old run gone, new run's entries kept for now
     const fin = await h.fire("turn_end", turn(finalMsg, "a2"), ctx);
     assert.deepEqual(fin.entries.map((e: any) => e.targetId), ["c2", "r2"]);
-    const again = await h.fire("before_agent_start", { systemPrompt: "sys" }, ctx);
-    assert.ok(!again.systemPrompt.includes("interrupted")); // note only once
+    const again = start();
+    await h.fire("before_agent_start", again, ctx);
+    assert.ok(!again.systemPromptOptions.sections.thinker.includes("interrupted")); // note only once
   } finally {
     off();
   }
@@ -124,7 +144,7 @@ test("after a thinker compaction, pending ids that left the context are not coll
     const h = fakePi();
     think(h.pi);
     const ctx = ctxOf(tmpProject());
-    await h.fire("before_agent_start", { systemPrompt: "sys" }, ctx);
+    await h.fire("before_agent_start", start(), ctx);
     await h.fire("turn_end", turn(toolMsg, "c1", ["r1"]), ctx);
     await h.fire("turn_end", turn(toolMsg, "c2", ["r2"]), ctx);
     const b: Entry[] = [user("u2", "q"), call("c1", "read", { path: "a" }), result("r1", "x"), call("c2", "read", { path: "b" }), result("r2", "y")];

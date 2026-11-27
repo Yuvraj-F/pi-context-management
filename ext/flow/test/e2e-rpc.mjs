@@ -2,7 +2,8 @@
 //   node ext/flow/test/e2e-rpc.mjs "<goal>" [answer1 | answer2 ...]
 // Plays the user: answers input dialogs from the list (then "use your best judgment"), approves the stage on
 // the first confirm (REJECT_FIRST=1: rejects the first confirm with feedback; MEMORY=1: creates a memory store
-// first so the effort is registered as a memory task). Prints a compact timeline and the resulting files. Needs the local llama server.
+// first so the effort is registered as a memory task; PRELUDE="text": send that ordinary prompt first and wait for
+// it to settle, so the flow starts in a session that already has history). Prints a compact timeline and the resulting files. Needs the local llama server.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
@@ -26,6 +27,7 @@ let uiCount = 0;
 let answered = 0;
 let settledAt = 0;
 let approved = false;
+let flowStarted = !process.env.PRELUDE;
 
 pi.stdout.on("data", (d) => {
   buf += d.toString("utf8");
@@ -57,14 +59,18 @@ pi.stdout.on("data", (d) => {
     } else if (e.type === "response") log(`response ${e.command}: ${e.success ? "ok" : "FAIL " + e.error} ${JSON.stringify(e.data ?? {}).slice(0, 80)}`);
     else if (/tool_execution_start|tool_call/.test(e.type)) log(`tool: ${e.toolName ?? e.name ?? e.tool ?? "?"}`);
     else if (e.type === "agent_start" || e.type === "agent_end") log(e.type);
-    else if (e.type === "agent_settled") {
+    else if (e.type === "agent_settled" && !flowStarted) {
+      log("prelude settled; starting the flow");
+      flowStarted = true;
+      send({ type: "prompt", message: `/flow plan ${goal}` });
+    } else if (e.type === "agent_settled") {
       settledAt = Date.now();
       log(`agent_settled (aborted=${e.aborted})`);
     }
   }
 });
 
-send({ type: "prompt", message: `/flow plan ${goal}` });
+send({ type: "prompt", message: process.env.PRELUDE ?? `/flow plan ${goal}` });
 
 const timeout = setTimeout(() => finish("TIMEOUT"), 540_000);
 const poll = setInterval(() => {
