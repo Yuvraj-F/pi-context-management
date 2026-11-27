@@ -99,6 +99,14 @@ test("a write is not blocked by lint problems that already existed", () => {
   assert.equal(r.ok, true, r.message);
 });
 
+test("size-related lint (too many H2 titles) never blocks a new entry", () => {
+  const { root } = fresh();
+  for (let i = 0; i < 40; i++) {
+    const r = addEntry(root, { kind: "decision", title: `decision number ${i} with a longish title`, text: "x", provenance: "inferred" }, T);
+    assert.equal(r.ok, true, `#${i}: ${r.message}`);
+  }
+});
+
 test("memory_edit replaces one section body; ambiguous or missing headings are rejected", () => {
   const { root, text } = fresh();
   addEntry(root, { kind: "decision", title: "alpha", text: "old text", provenance: "user" }, T);

@@ -12,8 +12,12 @@ import { generateIndex, writeIndexIfChanged } from "./indexgen.ts";
 import { lintStore } from "./lint.ts";
 import { cmp, diffSnapshots, localDate, resolveInside, scanArchive, scanStore, snapshotStore } from "./store.ts";
 
-/** Advisory codes: never block a write (budget nearing its cap, stale tasks). */
-const NON_BLOCKING = new Set(["budget-warn", "task-stale"]);
+/**
+ * Advisory codes: never block a write. These describe store size or age, not a broken
+ * entry, and the agent cannot fix them with the memory tools (the index truncates old
+ * titles itself; rollup archives old tasks at turn_end).
+ */
+const NON_BLOCKING = new Set(["budget-warn", "budget-error", "task-stale", "h2-overflow", "rollup-collision"]);
 
 export interface TxnResult {
   ok: boolean;
