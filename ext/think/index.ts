@@ -18,9 +18,15 @@
  *     return one `context_edit {replacement: null}` per remembered ID. The UI and
  *     session file keep everything; only future model context shrinks.
  *
- * No report tool, no child process, no extra LLM request. If a run is aborted
- * or errors, nothing is collapsed and the pending IDs wait for the next
- * successful final answer.
+ * No report tool, no child process, no extra LLM request.
+ *
+ * Interrupted runs: if a run is aborted or errors there is no final answer, so its
+ * entries are dropped at the first turn_end of the NEXT run (and the model is told).
+ *
+ * Compaction (threshold only; manual /compact and overflow recovery stay default): no
+ * model call. src/summary.ts builds the summary from user prompts + final answers + a
+ * list of the unfinished run's tool calls; raw tool turns are dropped, the last assistant
+ * message and its results are kept. Falls back to pi's default when that tail is huge.
  *
  * Commands: /think [on|off]   Env: PI_THINKER=1 enables; PI_THINKER_VERBOSE=1
  * shows a notice with the number of entries collapsed.
@@ -31,6 +37,7 @@
 import { mkdirSync, existsSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { buildThinkerSummary, isFinalAnswer } from "./src/summary.ts";
 
 const THINKER_RULES = `
 
@@ -46,6 +53,11 @@ function envBool(name: string, fallback: boolean): boolean {
 	return ["1", "true", "yes", "on"].includes(v.toLowerCase());
 }
 
+const STALE_NOTE = `
+
+Note: your previous run was interrupted before it gave a final answer. Its tool calls and results are being dropped from your context; re-read whatever you still need.
+`;
+
 function thinkerDir(cwd: string): string {
 	return join(cwd, ".pi", "think");
 }
@@ -53,44 +65,74 @@ function thinkerEnabled(cwd: string): boolean {
 	return envBool("PI_THINKER", false) || existsSync(join(thinkerDir(cwd), "enabled"));
 }
 
-/** A completed assistant turn with text and no tool calls = the run's answer. */
-function isFinalAnswer(msg: any): boolean {
-	if (msg?.role !== "assistant" || msg.stopReason !== "stop" || !Array.isArray(msg.content)) return false;
-	const hasTool = msg.content.some((b: any) => b?.type === "toolCall");
-	const hasText = msg.content.some((b: any) => b?.type === "text" && typeof b.text === "string" && b.text.trim() !== "");
-	return !hasTool && hasText;
-}
-
 export default function (pi: ExtensionAPI) {
 	// Entry IDs (assistant messages + tool results) of tool-using turns since the
 	// last final answer. Only valid for the current branch: reset on session start.
 	let pendingIds: string[] = [];
+	// Entries left over from a run that never produced a final answer (aborted/errored). They are
+	// dropped at the first turn_end of the next run: that run's work has no answer to keep.
+	let staleIds: string[] = [];
+	// Ids a thinker compaction removed from context (pruned from pendingIds once the compaction is saved).
+	let compactedIds = new Set<string>();
 
 	pi.on("session_start", () => {
 		pendingIds = [];
+		staleIds = [];
+		compactedIds = new Set();
 	});
 
 	pi.on("before_agent_start", async (event: any, ctx: any) => {
 		if (!thinkerEnabled(ctx.cwd)) return;
-		return { systemPrompt: event.systemPrompt + THINKER_RULES };
+		staleIds = [...staleIds, ...pendingIds];
+		pendingIds = [];
+		const note = staleIds.length ? STALE_NOTE : "";
+		return { systemPrompt: event.systemPrompt + THINKER_RULES + note };
+	});
+
+	// Compaction with the thinker on: no model call. The summary is built by code from the user prompts and
+	// final answers (what the thinker keeps anyway) plus a list of the unfinished run's tool calls; the raw tool
+	// turns are dropped. Manual /compact and overflow recovery keep pi's default behavior.
+	pi.on("session_before_compact", async (event: any, ctx: any) => {
+		if (!thinkerEnabled(ctx.cwd) || event.reason !== "threshold") return;
+		const r = buildThinkerSummary(event.branchEntries ?? []);
+		if (!r) return;
+		compactedIds = new Set(r.droppedIds);
+		if (envBool("PI_THINKER_VERBOSE", false)) ctx.ui?.notify?.(`thinker: compacting without a model call (${r.droppedIds.length} entries dropped)`, "info");
+		return { compaction: { summary: r.summary, firstKeptEntryId: r.firstKeptEntryId, tokensBefore: event.preparation?.tokensBefore ?? 0, details: { thinker: true } } };
+	});
+
+	pi.on("session_compact", async (event: any) => {
+		if (event.fromExtension && compactedIds.size) {
+			pendingIds = pendingIds.filter((id) => !compactedIds.has(id));
+			staleIds = staleIds.filter((id) => !compactedIds.has(id));
+		}
+		compactedIds = new Set();
 	});
 
 	pi.on("turn_end", async (event: any, ctx: any) => {
 		if (!thinkerEnabled(ctx.cwd)) {
 			pendingIds = [];
+			staleIds = [];
 			return;
 		}
 
+		// Leftovers of an interrupted run go as soon as the next run's first turn ends (even if that turn is not final).
+		const stale = staleIds.filter(Boolean);
+		staleIds = [];
+		const staleEdits = stale.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null }));
+
 		if (!isFinalAnswer(event.message)) {
 			pendingIds.push(event.messageEntryId, ...(event.toolResultEntryIds ?? []));
-			return;
+			if (!staleEdits.length) return;
+			if (envBool("PI_THINKER_VERBOSE", false)) ctx.ui?.notify?.(`thinker: dropped ${staleEdits.length} entries of an interrupted run`, "info");
+			return { entries: [...(event.entries ?? []), ...staleEdits] };
 		}
 
 		const targets = pendingIds.filter(Boolean);
 		pendingIds = [];
-		if (targets.length === 0) return; // trivial run: nothing to collapse
+		if (targets.length === 0 && staleEdits.length === 0) return; // trivial run: nothing to collapse
 
-		const edits = targets.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null }));
+		const edits = [...staleEdits, ...targets.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null }))];
 		if (envBool("PI_THINKER_VERBOSE", false)) {
 			ctx.ui?.notify?.(`thinker: collapsed ${edits.length} entries from model context`, "info");
 		}
