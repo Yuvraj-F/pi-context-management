@@ -1,0 +1,160 @@
+/**
+ * flow extension — a code-driven workflow engine. Code owns the state and the routing; the agent does the work
+ * inside a stage and ends it with a tool call that code validates.
+ *
+ *   /flow plan <goal>    start an effort: work/<slug>/ + README, memory task, plan stage
+ *   input                a user message during a stage goes to that stage (conversation mode)
+ *   before_agent_start   stage context (instructions, README, spec, plan, answers) → system prompt; tools on/off
+ *   stage_done / plan_*  tools (src/tools.ts); plan.md changes only through them (src/lockdown.ts)
+ *   agent_before_settle  the engine step: ask the user, approval checkpoint, re-prompt, pause (src/engine.ts)
+ *
+ * Composed by ext/context-management (it imports ../memory for task registration). See README.md.
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { bumpRetry, nextAction, pause, recordAnswer, recordApproval, resume, start, toConversation } from "./src/engine.ts";
+import { flowBashReason, flowPathReason } from "./src/lockdown.ts";
+import { flowSection } from "./src/stages.ts";
+import { flowDirExists, readState, writeState, type ActiveFlow } from "./src/state.ts";
+import { createTask } from "./src/task.ts";
+import { TOOL_NAMES, createTools } from "./src/tools.ts";
+
+const inProgress = (a: ActiveFlow | null): a is ActiveFlow => !!a && a.phase !== "approved";
+
+export default function (pi: ExtensionAPI) {
+  const unlocked = () => process.env.FLOW_UNLOCK === "1";
+  for (const t of createTools()) pi.registerTool(t as any);
+
+  const names = TOOL_NAMES as readonly string[];
+  let toolsOn: boolean | null = null;
+  const syncTools = (on: boolean) => {
+    if (toolsOn === on) return;
+    toolsOn = on;
+    const cur = pi.getActiveTools().filter((t: string) => !names.includes(t));
+    pi.setActiveTools(on ? [...cur, ...names] : cur);
+  };
+  const save = (cwd: string, a: ActiveFlow | null) => writeState(cwd, { version: 1, active: a });
+
+  pi.on("session_start", (_e, ctx) => {
+    toolsOn = null;
+    const a = readState(ctx.cwd).active;
+    syncTools(inProgress(a));
+    if (inProgress(a)) ctx.ui.notify(`flow: ${a.dir} is in the ${a.stage} stage (${a.phase}). \`/flow continue\` to resume, \`/flow off\` to stop.`, "info");
+  });
+
+  // A message the user types during a stage is input to that stage, not a new flow.
+  pi.on("input", (event, ctx) => {
+    const a = readState(ctx.cwd).active;
+    if (!inProgress(a) || event.source === "extension" || event.text.trim().startsWith("/")) return { action: "continue" };
+    const next = toConversation(a);
+    if (next !== a) save(ctx.cwd, next);
+    return { action: "continue" };
+  });
+
+  pi.on("before_agent_start", (event, ctx) => {
+    const sections = event.systemPromptOptions.sections;
+    const a = readState(ctx.cwd).active;
+    if (!inProgress(a)) {
+      delete sections.flow;
+      syncTools(false);
+      return;
+    }
+    syncTools(true);
+    sections.flow = flowSection(ctx.cwd, a);
+  });
+
+  pi.on("tool_call", (event, ctx) => {
+    try {
+      if (unlocked() || !flowDirExists(ctx.cwd)) return;
+      let reason: string | null = null;
+      if (event.toolName === "bash") {
+        const cmd = (event.input as { command?: unknown })?.command;
+        reason = typeof cmd === "string" ? flowBashReason(cmd) : null;
+      } else {
+        const path = (event.input as { path?: unknown })?.path;
+        reason = typeof path === "string" ? flowPathReason(ctx.cwd, event.toolName, path) : null;
+      }
+      if (reason) return { block: true, reason };
+    } catch {
+      // guard must never break a tool call
+    }
+  });
+
+  // The engine step: runs when a run has finished. Code decides what happens next.
+  pi.on("agent_before_settle", async (event, ctx) => {
+    const cwd = ctx.cwd;
+    let a = readState(cwd).active;
+    if (!inProgress(a)) return;
+    try {
+      const act = nextAction(a);
+      const say = (content: string) => ({ type: "custom_message" as const, customType: "flow", content, display: true });
+      if (act.kind === "ask") {
+        const answer = await ctx.ui.input(`Flow question (${a.dir})`, act.question);
+        if (answer === undefined || answer.trim() === "") {
+          save(cwd, pause(a));
+          ctx.ui.notify("flow: no answer given — paused. `/flow continue` to resume.", "warning");
+          return;
+        }
+        a = recordAnswer(a, answer.trim());
+        save(cwd, a);
+        return { entries: [...event.entries, say(`The user answered your question.\nQ: ${a.answers.at(-1)!.q}\nA: ${answer.trim()}`)], continue: true };
+      }
+      if (act.kind === "approve") {
+        const ok = await ctx.ui.confirm(`Approve the ${a.stage} stage? (${a.dir})`, act.summary);
+        if (ok) {
+          save(cwd, recordApproval(a, true));
+          ctx.ui.notify(`flow: ${a.stage} stage approved. Spec and plan are in ${a.dir}/.`, "info");
+          syncTools(false);
+          return;
+        }
+        const fb = await ctx.ui.input("What should change?", "feedback for the agent");
+        a = recordApproval(a, false, fb);
+        save(cwd, a);
+        return { entries: [...event.entries, say(`The user did not approve the ${a.stage} stage result${fb?.trim() ? `: ${fb.trim()}` : "."} Revise it and call stage_done again.`)], continue: true };
+      }
+      if (act.kind === "continue") {
+        a = bumpRetry(a);
+        save(cwd, a);
+        return { entries: [...event.entries, say(act.message)], continue: true };
+      }
+      if (act.kind === "pause") {
+        save(cwd, pause(a));
+        ctx.ui.notify(`flow: paused — ${act.reason}. \`/flow continue\` to resume.`, "warning");
+      }
+    } catch (e) {
+      ctx.ui.notify(`flow: engine error (${(e as Error).message}); flow paused.`, "error");
+      if (a) save(cwd, pause(a));
+    }
+  });
+
+  pi.registerCommand("flow", {
+    description: "Flow: `/flow` status · `plan <goal>` start a planned effort · `continue` resume · `off` stop the flow (files stay).",
+    handler: async (args, ctx) => {
+      const [sub = "", ...rest] = (args ?? "").trim().split(/\s+/);
+      const goal = rest.join(" ").trim();
+      const a = readState(ctx.cwd).active;
+      if (sub === "plan") {
+        if (inProgress(a)) return void ctx.ui.notify(`flow: ${a.dir} is already in progress (${a.phase}). \`/flow continue\` or \`/flow off\` first.`, "warning");
+        if (goal.length < 5) return void ctx.ui.notify("Usage: /flow plan <goal — what the effort should achieve>", "warning");
+        const t = createTask(ctx.cwd, goal);
+        save(ctx.cwd, start(t.slug, t.dir));
+        syncTools(true);
+        ctx.ui.notify(`flow: started ${t.dir}/ (${t.memory}). Plan stage running.`, "info");
+        pi.sendUserMessage("Begin the plan stage now. The goal and the stage instructions are in your system prompt.");
+      } else if (sub === "continue") {
+        if (!inProgress(a)) return void ctx.ui.notify("flow: nothing to continue.", "info");
+        save(ctx.cwd, resume(a));
+        syncTools(true);
+        pi.sendUserMessage("Continue the plan stage.");
+      } else if (sub === "off") {
+        save(ctx.cwd, null);
+        syncTools(false);
+        ctx.ui.notify("flow: stopped. Files in work/ are untouched; memory task status is unchanged.", "info");
+      } else if (sub === "" || sub === "status") {
+        ctx.ui.notify(
+          a ? `flow: ${a.dir} — ${a.stage} stage, ${a.phase}, ${a.mode} mode${a.pendingQuestion ? `, waiting to ask: ${a.pendingQuestion}` : ""}` : "flow: no effort in progress. `/flow plan <goal>` starts one.",
+          "info",
+        );
+      } else ctx.ui.notify("Usage: /flow [status | plan <goal> | continue | off]", "warning");
+    },
+  });
+}

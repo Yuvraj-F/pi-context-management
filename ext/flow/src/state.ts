@@ -1,0 +1,52 @@
+/**
+ * Flow state: where the active flow is. Small JSON file `.pi/flow/state.json`. Content (README, spec,
+ * plan) lives in the task directory, never here; this file only holds position, the pending question
+ * and the answers/feedback the stage still needs. Written atomically.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+export const STATE_REL = ".pi/flow/state.json";
+
+export type Phase = "working" | "awaiting_approval" | "approved" | "paused";
+export type Mode = "auto" | "conversation";
+
+export interface ActiveFlow {
+  slug: string;
+  dir: string; // task directory, relative to the project (work/<slug>)
+  stage: "plan";
+  phase: Phase;
+  /** auto = the engine keeps the stage going; conversation = the user is talking to the agent inside the stage */
+  mode: Mode;
+  pendingQuestion: string | null;
+  summary: string | null; // the agent's summary when it called stage_done(done=true)
+  answers: Array<{ q: string; a: string }>;
+  feedback: string[]; // reasons the user gave when rejecting the stage result
+  retries: number; // consecutive runs that ended without stage_done
+}
+export interface FlowState {
+  version: 1;
+  active: ActiveFlow | null;
+}
+
+export function readState(cwd: string): FlowState {
+  try {
+    const s = JSON.parse(readFileSync(join(cwd, STATE_REL), "utf8"));
+    if (s && s.version === 1) return { version: 1, active: s.active ?? null };
+  } catch {
+    // missing or unreadable → empty state
+  }
+  return { version: 1, active: null };
+}
+
+export function writeState(cwd: string, state: FlowState): void {
+  const f = join(cwd, STATE_REL);
+  mkdirSync(dirname(f), { recursive: true });
+  const tmp = `${f}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n");
+  renameSync(tmp, f);
+}
+
+export function flowDirExists(cwd: string): boolean {
+  return existsSync(join(cwd, ".pi", "flow"));
+}
