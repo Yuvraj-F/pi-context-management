@@ -1,59 +1,40 @@
-/** `/memory init`: scaffold the store and copy the skill into the current project. Idempotent. */
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { SKILL_PATH, STORE_REL } from "./constants.ts";
+/**
+ * Store creation. `ensureStore` is idempotent and creates only what is missing
+ * (directories, catch-all templates, INDEX.md); it never overwrites content.
+ */
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { OFF_NAME, RESERVED_FILES, STORE_REL, TASKS_DIR } from "./constants.ts";
 import { generateIndex, writeIndexIfChanged } from "./indexgen.ts";
 import { scanArchive, scanStore, storeRootOf } from "./store.ts";
 
-export const TEMPLATES: Record<string, string> = {
-  "facts.md": "# facts\n\nCurrent truths. Overwrite on change; the \"why\" lives in decisions.md.\n",
-  "decisions.md": "# decisions\n\nAppend-only. One `## YYYY-MM-DD (topic)` section per decision: what + why.\n",
-  "pitfalls.md": "# pitfalls\n\nAppend-only. Symptom \u2192 cause \u2192 fix, 1\u20133 lines each.\n",
+export const TEMPLATES: Record<(typeof RESERVED_FILES)[number], string> = {
+  "facts.md": "# facts\n\nCurrent truths, one bullet per key. Replaced in place when the truth changes; the why lives in decisions.md.\n",
+  "decisions.md": "# decisions\n\nAppend-only. One `## YYYY-MM-DD (title)` section per decision: what + why.\n",
+  "pitfalls.md": "# pitfalls\n\nAppend-only. One `## YYYY-MM-DD (title)` section per pitfall: symptom → cause → fix.\n",
+  "findings.md": "# findings\n\nResearch results and findings. One `## YYYY-MM-DD (title)` section each.\n",
 };
 
-export function extDir(): string {
-  try {
-    return dirname(realpathSync(fileURLToPath(import.meta.url)));
-  } catch {
-    return typeof __dirname !== "undefined" ? __dirname : "";
-  }
-}
-
-/** Idempotent: creates only what is missing; never overwrites. */
-export function initStore(cwd: string): string {
-  const root = storeRootOf(cwd);
+/** Create the store skeleton if missing. Returns the paths created (store-relative). */
+export function ensureStore(root: string): string[] {
   const made: string[] = [];
-  const had = existsSync(root);
-  for (const d of ["", "findings", "tasks"]) {
-    const p = join(root, d);
-    if (!existsSync(p)) mkdirSync(p, { recursive: true });
-  }
+  mkdirSync(join(root, TASKS_DIR), { recursive: true });
   for (const [name, text] of Object.entries(TEMPLATES)) {
     const p = join(root, name);
     if (!existsSync(p)) {
       writeFileSync(p, text);
-      made.push(`${STORE_REL}/${name}`);
+      made.push(name);
     }
   }
-  const skillDst = join(cwd, SKILL_PATH);
-  let skillNote = "";
-  if (!existsSync(skillDst)) {
-    const src = join(extDir(), "SKILL.md");
-    if (existsSync(src)) {
-      mkdirSync(dirname(skillDst), { recursive: true });
-      writeFileSync(skillDst, readFileSync(src));
-      made.push(SKILL_PATH);
-    } else {
-      skillNote = `\nWARNING: SKILL.md not found next to the extension (${extDir()}); copy it to ${SKILL_PATH} manually.`;
-    }
-  }
-  const entries = scanStore(root);
-  writeIndexIfChanged(root, generateIndex(entries, scanArchive(root)));
-  if (!made.length && had) return `memory: already initialized at ${STORE_REL}/ (nothing to create).` + skillNote;
-  return (
-    `memory: initialized ${STORE_REL}/ in ${cwd}\nCreated: ${made.join(", ") || "(directories only)"}\n` +
-    `The index and contract are injected from the next prompt. Run /reload so pi lists the new skill.` +
-    skillNote
-  );
+  writeIndexIfChanged(root, generateIndex(scanStore(root), scanArchive(root)));
+  return made;
+}
+
+/** `/memory init`: create the store (and clear a disabled marker). */
+export function initStore(cwd: string): string {
+  const root = storeRootOf(cwd);
+  const had = existsSync(root);
+  const made = ensureStore(root);
+  if (!made.length && had) return `memory: already initialized at ${STORE_REL}/ (nothing to create).`;
+  return `memory: initialized ${STORE_REL}/ — created ${made.join(", ") || "directories"}. Memory tools and the index are active from the next prompt. \`/memory off\` pauses it (marker ${STORE_REL}/${OFF_NAME}).`;
 }

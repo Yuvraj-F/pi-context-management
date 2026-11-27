@@ -29,7 +29,10 @@ export function fakePi() {
   const tools = new Map<string, any>();
   const sent: any[] = [];
   const entries: any[] = [];
+  let active: string[] = ["read", "bash", "edit", "write"];
   const pi = {
+    getActiveTools: () => [...active],
+    setActiveTools: (names: string[]) => void (active = [...names]),
     on: (name: string, h: Handler) => void (handlers.get(name) ?? handlers.set(name, []).get(name)!).push(h),
     registerCommand: (name: string, def: any) => void commands.set(name, def),
     registerTool: (def: any) => void tools.set(def.name, def),
@@ -41,7 +44,7 @@ export function fakePi() {
     for (const h of handlers.get(name) ?? []) last = (await h(event, ctx)) ?? last;
     return last;
   };
-  return { pi: pi as any, handlers, commands, tools, sent, entries, fire };
+  return { pi: pi as any, handlers, commands, tools, sent, entries, fire, active: () => active };
 }
 
 export const GOOD_TASK = (status: string, updated: string, extra = "") =>

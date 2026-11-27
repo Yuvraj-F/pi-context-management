@@ -1,38 +1,39 @@
 /** Plain-text views for the `/memory` status and `/backlog` commands. */
 import { existsSync } from "node:fs";
-import { BUDGET_BYTES, BUDGET_LINES, ROLLUP_KEEP, ROLLUP_THRESHOLD } from "./constants.ts";
-import { generateIndex, indexBudget, entryName } from "./indexgen.ts";
+import { BUDGET_BYTES, BUDGET_LINES, ROLLUP_KEEP, ROLLUP_THRESHOLD, STORE_REL } from "./constants.ts";
+import { entryName, generateIndex, indexBudget } from "./indexgen.ts";
 import { lintStore } from "./lint.ts";
-import { scanArchive, scanStore } from "./store.ts";
+import { isLegacyLayout, scanArchive, scanStore } from "./store.ts";
 
-/** Plain-text status for `/memory`: budget, done vs rollup threshold, fresh lint. */
-export function memoryStatus(root: string, today: string): string {
-  if (!existsSync(root)) return "memory: no store at .pi/memory/ — run `/memory-old init` to create it.";
+/** Why memory is not active, or null when it is. */
+export type Inactive = "no-store" | "off" | "legacy";
+
+export function memoryStatus(root: string, today: string, inactive: Inactive | null): string {
+  if (inactive === "no-store") return `memory: no store at ${STORE_REL}/ — run \`/memory init\` to create it.`;
+  if (inactive === "legacy") return `memory: ${STORE_REL}/ uses the old layout and is paused — run \`/memory migrate\` (add \`dry\` to preview).`;
   const entries = scanStore(root);
   const archive = scanArchive(root);
   const body = generateIndex(entries, archive);
   const b = indexBudget(body);
-  const done = entries.filter((e) => !e.malformed && e.meta.status === "done").length;
-  const backlog = entries.filter((e) => !e.malformed && e.meta.status === "backlog").length;
-  const archived = archive.filter((e) => e.meta.status === "done").length;
+  const tasks = entries.filter((e) => e.kind === "task-overview" && !e.malformed);
+  const count = (s: string) => tasks.filter((e) => e.meta.status === s).length;
   const failures = lintStore(entries, body, today, new Set<string>(), archive, []);
-  const out = [
-    `Memory store (${entries.length} entries, ${archived} archived)`,
+  return [
+    `Memory ${inactive === "off" ? "OFF (paused — `/memory on` to resume)" : "ON"}: ${entries.length} files, ${archive.length} archived tasks`,
     `Budget: ${Math.round(b.ratio * 100)}% (${b.lines}/${BUDGET_LINES} lines, ${b.bytes}/${BUDGET_BYTES} bytes)`,
-    `Backlog: ${backlog} · Done tasks: ${done} (rollup when >${ROLLUP_THRESHOLD}, keeps ${ROLLUP_KEEP})`,
+    `Tasks: ${count("active")} active · ${count("backlog")} backlog · ${count("done")} done (rollup when >${ROLLUP_THRESHOLD}, keeps ${ROLLUP_KEEP})`,
     failures.length ? `Lint: ${failures.length} issue(s)` : "Lint: clean",
     ...failures.map((f) => `- ${f.message}`),
-  ];
-  return out.join("\n");
+  ].join("\n");
 }
 
-/** Plain-text list of backlog tasks for `/backlog`. */
 export function backlogList(root: string): string {
-  if (!existsSync(root)) return "backlog: no store at .pi/memory/ — run `/memory-old init` to create it.";
-  const items = scanStore(root).filter((e) => e.kind === "task" && e.meta.status === "backlog");
+  if (!existsSync(root)) return `backlog: no store at ${STORE_REL}/ — run \`/memory init\` to create it.`;
+  if (isLegacyLayout(root)) return `backlog: ${STORE_REL}/ uses the old layout — run \`/memory migrate\` first.`;
+  const items = scanStore(root).filter((e) => e.kind === "task-overview" && e.meta.status === "backlog");
   if (!items.length) return "Backlog is empty.";
   return [
     `Backlog (${items.length}) — ask the agent to start one by name:`,
-    ...items.map((e) => `- ${entryName(e)} (${e.path.replace(/^tasks\//, "").replace(/\.md$/, "")}, updated ${e.meta.updated ?? "?"}) — ${e.meta.description ?? "(no description)"}`),
+    ...items.map((e) => `- ${entryName(e)} (${e.path.split("/")[1]}, updated ${e.meta.updated ?? "?"}) — ${e.meta.description ?? "(no description)"}`),
   ].join("\n");
 }

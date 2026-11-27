@@ -1,32 +1,28 @@
 /**
- * memory extension — entry point. Wires the modules in ./src into pi hooks:
- *   before_agent_start  inject contract + generated index (src/contract.ts, src/indexgen.ts)
- *   tool_call/result    write guard + prior-read tracking     (src/guard.ts)
- *   turn_end            lint + rollup                          (src/lint.ts, src/rollup.ts)
- *   commands            /memory-old [init], /backlog           (src/init.ts, src/status.ts)
- * See README.md for the architecture. The store lives in the project's memory dir (see src/constants.ts).
+ * memory extension — entry point. Wires the modules in ./src into pi:
+ *   session_start / before_agent_start  on/off state, auto-init, rules + index injection (src/enabled.ts, src/contract.ts, src/indexgen.ts)
+ *   tools                               memory_search/add/fact/task/edit      (src/tools.ts → src/ops.ts → src/txn.ts)
+ *   tool_call                           lock-down of the store                 (src/guard.ts)
+ *   turn_end                            lint + rollup, advisory                (src/lint.ts, src/rollup.ts)
+ *   commands                            /memory [init|on|off|migrate [dry]], /backlog
+ * See README.md. The store lives in `<project>/.pi/memory/` (src/constants.ts).
  */
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { BUDGET_BYTES, BUDGET_LINES, LINT_CAP_PER_PROMPT, LINT_CAP_PER_SIGNATURE, SKILL_RE } from "./src/constants.ts";
-import { CONTRACT, WRITE_TRIGGER_RE, WRITE_TRIGGER_TEXT } from "./src/contract.ts";
-import { bashStoreWriteCheck, guardCheck, settleKnown } from "./src/guard.ts";
+import { BUDGET_BYTES, BUDGET_LINES, LINT_CAP_PER_PROMPT, LINT_CAP_PER_SIGNATURE } from "./src/constants.ts";
+import { WRITE_TRIGGER_RE, WRITE_TRIGGER_TEXT, loadRules } from "./src/contract.ts";
+import { inactiveReason, setOff } from "./src/enabled.ts";
+import { bashStoreWriteCheck, lockdownCheck } from "./src/guard.ts";
 import { generateIndex, indexBudget, truncateForInjection, writeIndexIfChanged } from "./src/indexgen.ts";
-import { initStore } from "./src/init.ts";
+import { ensureStore, initStore } from "./src/init.ts";
 import { lintStore } from "./src/lint.ts";
+import { migrateStore } from "./src/migrate.ts";
 import { rollup } from "./src/rollup.ts";
 import { backlogList, memoryStatus } from "./src/status.ts";
 import { diffSnapshots, localDate, scanArchive, scanStore, snapshotStore, storeRootOf } from "./src/store.ts";
+import { TOOL_NAMES, createTools } from "./src/tools.ts";
 import type { Snapshot } from "./src/types.ts";
 
-// ---- Telemetry (graduation signal) ----
-
-function telemetry(
-  pi: ExtensionAPI,
-  event: "inject" | "lint" | "block" | "rollup",
-  data: Record<string, unknown>,
-): void {
+function telemetry(pi: ExtensionAPI, event: "inject" | "lint" | "block" | "rollup", data: Record<string, unknown>): void {
   try {
     pi.appendEntry("memory-telemetry", { event, ...data });
   } catch {
@@ -34,39 +30,58 @@ function telemetry(
   }
 }
 
-// ---- Extension factory ----
-
 export default function (pi: ExtensionAPI) {
-  // Pin 4: prior-read state — per session, realpath → content hash of the
-  // last version we know the model read. Own writes settle it; cleared on
-  // session start (startup/new/resume/fork/reload) and before compaction.
-  const known = new Map<string, string>();
-  let skillRead = false; // memory skill read this session (gates first store write)
+  const unlocked = () => process.env.MEMORY_UNLOCK === "1";
 
-  pi.on("session_start", (_event, _ctx) => {
-    known.clear();
-    skillRead = false;
-  });
-
-  pi.on("session_before_compact", (_event, _ctx) => {
-    known.clear(); // after compaction the model no longer holds what it read
-    skillRead = false;
-  });
+  // Tools are registered once; setActiveTools decides whether the model sees them.
+  for (const t of createTools()) pi.registerTool(t as any);
+  const names = TOOL_NAMES as readonly string[];
+  let toolsOn: boolean | null = null;
+  const syncTools = (on: boolean) => {
+    if (toolsOn === on) return;
+    toolsOn = on;
+    const cur = pi.getActiveTools().filter((t: string) => !names.includes(t));
+    pi.setActiveTools(on ? [...cur, ...names] : cur);
+  };
+  /** Active state for this project; auto-creates missing skeleton files when a store exists. */
+  const refresh = (cwd: string) => {
+    const reason = inactiveReason(cwd);
+    if (reason === null) {
+      try {
+        ensureStore(storeRootOf(cwd));
+      } catch {
+        // read-only fs etc. — keep going
+      }
+    }
+    syncTools(reason === null);
+    return reason;
+  };
 
   let lastGoodBody: string | null = null;
+  let lastSnap: Snapshot | null = null;
+  const sentPerSig = new Map<string, number>();
+  let sentThisPrompt = 0;
+
+  pi.on("session_start", (_event, ctx) => {
+    toolsOn = null;
+    lastSnap = null;
+    const reason = refresh(ctx.cwd);
+    if (reason === "legacy") ctx.ui.notify("memory: .pi/memory/ uses the old layout and is paused. Run `/memory migrate dry` to preview, `/memory migrate` to convert.", "warning");
+  });
 
   pi.on("before_agent_start", (event, ctx) => {
     sentThisPrompt = 0;
-    const root = storeRootOf(ctx.cwd);
     const sections = event.systemPromptOptions.sections;
-    if (!existsSync(root)) {
-      delete sections.memory; // no store → inject nothing
+    const reason = refresh(ctx.cwd);
+    if (reason !== null) {
+      delete sections.memory;
+      delete sections.memory_write_hint;
       return;
     }
+    const root = storeRootOf(ctx.cwd);
     let body: string;
     try {
-      const entries = scanStore(root);
-      body = generateIndex(entries, scanArchive(root));
+      body = generateIndex(scanStore(root), scanArchive(root));
       lastGoodBody = body;
       try {
         writeIndexIfChanged(root, body); // committed view; best-effort
@@ -74,42 +89,30 @@ export default function (pi: ExtensionAPI) {
         // read-only fs etc. — injection still proceeds
       }
     } catch {
-      body = lastGoodBody ?? "(index unavailable — scan failed; read .pi/memory/INDEX.md if present)\n";
+      body = lastGoodBody ?? "(index unavailable — scan failed)\n";
     }
     const shown = truncateForInjection(body).trimEnd() || "(no entries yet)";
     const bud = indexBudget(body);
-    sections.memory = `${CONTRACT}\n\n${shown}\n\nIndex budget: ${bud.lines}/${BUDGET_LINES} lines, ${(bud.bytes / 1024).toFixed(1)}/${BUDGET_BYTES / 1024} KB`;
+    sections.memory = `${loadRules()}\n\n${shown}\n\nIndex budget: ${bud.lines}/${BUDGET_LINES} lines, ${(bud.bytes / 1024).toFixed(1)}/${BUDGET_BYTES / 1024} KB`;
     telemetry(pi, "inject", { bytes: Buffer.byteLength(sections.memory, "utf8") });
-    // Write-trigger line: its own section (keeps the memory section stable).
-    if (event.messageType === "user" && WRITE_TRIGGER_RE.test(event.prompt ?? "")) {
-      sections.memory_write_hint = WRITE_TRIGGER_TEXT;
-    } else {
-      delete sections.memory_write_hint;
-    }
+    if (event.messageType === "user" && WRITE_TRIGGER_RE.test(event.prompt ?? "")) sections.memory_write_hint = WRITE_TRIGGER_TEXT;
+    else delete sections.memory_write_hint;
   });
 
+  // Lock-down: the agent changes the store only through the memory_* tools.
   pi.on("tool_call", (event, ctx) => {
     try {
+      if (unlocked() || inactiveReason(ctx.cwd) !== null) return;
+      let reason: string | null = null;
       if (event.toolName === "bash") {
         const cmd = (event.input as { command?: unknown })?.command;
-        const r = typeof cmd === "string" ? bashStoreWriteCheck(cmd, ctx.cwd) : null;
-        if (r) {
-          telemetry(pi, "block", { tool: "bash" });
-          return { block: true, reason: r };
-        }
-        return;
+        reason = typeof cmd === "string" ? bashStoreWriteCheck(cmd) : null;
+      } else {
+        const path = (event.input as { path?: unknown })?.path;
+        reason = typeof path === "string" ? lockdownCheck(storeRootOf(ctx.cwd), ctx.cwd, event.toolName, path) : null;
       }
-      const input = event.input as { path?: unknown };
-      if (typeof input?.path !== "string") return;
-      const root = storeRootOf(ctx.cwd);
-      if (event.toolName === "read") {
-        if (SKILL_RE.test(resolve(ctx.cwd, input.path.replace(/^@/, "")))) skillRead = true;
-        settleKnown(root, input.path, ctx.cwd, known); // any read (incl. offset/limit)
-        return;
-      }
-      const reason = guardCheck(root, event.toolName, input.path, ctx.cwd, known, skillRead);
       if (reason) {
-        telemetry(pi, "block", { tool: event.toolName, path: input.path });
+        telemetry(pi, "block", { tool: event.toolName });
         return { block: true, reason };
       }
     } catch {
@@ -117,30 +120,11 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // Own successful writes/edits settle the known hash (no friction on
-  // consecutive own edits; external changes still mismatch).
-  pi.on("tool_result", (event, ctx) => {
-    try {
-      if (event.isError) return;
-      if (event.toolName !== "write" && event.toolName !== "edit") return;
-      const input = event.input as { path?: unknown };
-      if (typeof input?.path === "string") {
-        settleKnown(storeRootOf(ctx.cwd), input.path, ctx.cwd, known);
-      }
-    } catch {
-      // never break a turn
-    }
-  });
-
-  // Lint state (pin 3): null baseline → first turn_end lints pre-existing issues.
-  let lastSnap: Snapshot | null = null;
-  const sentPerSig = new Map<string, number>();
-  let sentThisPrompt = 0;
-
+  // Advisory lint + rollup after each turn (tool writes are already validated).
   pi.on("turn_end", (_event, ctx) => {
     try {
+      if (inactiveReason(ctx.cwd) !== null) return;
       const root = storeRootOf(ctx.cwd);
-      if (!existsSync(root)) return;
       const cur = snapshotStore(root, lastSnap ?? undefined);
       const changed = lastSnap ? diffSnapshots(lastSnap, cur) : new Set<string>();
       if (lastSnap && changed.size === 0 && cur.size === lastSnap.size) return; // nothing changed
@@ -173,34 +157,44 @@ export default function (pi: ExtensionAPI) {
         .filter((f) => (sentPerSig.get(`${f.code}|${f.path}`) ?? 0) < LINT_CAP_PER_SIGNATURE)
         .slice(0, Math.max(0, LINT_CAP_PER_PROMPT - sentThisPrompt));
       if (!fresh.length) return;
-      for (const f of fresh) {
-        const k = `${f.code}|${f.path}`;
-        sentPerSig.set(k, (sentPerSig.get(k) ?? 0) + 1);
-      }
+      for (const f of fresh) sentPerSig.set(`${f.code}|${f.path}`, (sentPerSig.get(`${f.code}|${f.path}`) ?? 0) + 1);
       sentThisPrompt += fresh.length;
-      pi.sendMessage({
-        customType: "memory-lint",
-        content: `Memory store lint — fix these:\n${fresh.map((f) => `- ${f.message}`).join("\n")}`,
-        display: true,
-      });
+      pi.sendMessage({ customType: "memory-lint", content: `Memory store lint — fix these:\n${fresh.map((f) => `- ${f.message}`).join("\n")}`, display: true });
     } catch {
       // lint must never break a turn
     }
   });
 
-  pi.registerCommand("memory-old", {
-    description:
-      "OLD local memory store status (budget %, done tasks vs rollup threshold, lint). `/memory-old init` sets up the local store + skill in this project. New daemon system: `/memory`.",
+  pi.registerCommand("memory", {
+    description: "Memory: `/memory` status · `init` create the store · `on`/`off` pause or resume it for this project · `migrate [dry]` convert an old-layout store.",
     handler: async (args, ctx) => {
+      const [sub = "", arg = ""] = (args ?? "").trim().split(/\s+/);
       let text: string;
       try {
-        if ((args ?? "").trim() === "init") {
-          ctx.ui.notify(initStore(ctx.cwd), "info");
-          return;
+        if (sub === "init" && inactiveReason(ctx.cwd) === "legacy") {
+          text = "memory: the store uses the old layout — run `/memory migrate` instead.";
+        } else if (sub === "init") {
+          text = initStore(ctx.cwd);
+          setOff(ctx.cwd, false);
+          refresh(ctx.cwd);
+        } else if (sub === "on" || sub === "off") {
+          if (inactiveReason(ctx.cwd) === "no-store") text = "memory: no store here — run `/memory init` first.";
+          else {
+            setOff(ctx.cwd, sub === "off");
+            refresh(ctx.cwd);
+            text = sub === "off" ? "memory: OFF for this project (no index, no memory tools, no lock-down). `/memory on` resumes." : "memory: ON for this project.";
+          }
+        } else if (sub === "migrate") {
+          const r = migrateStore(ctx.cwd, arg === "dry");
+          refresh(ctx.cwd);
+          text = r.report;
+        } else if (sub === "") {
+          text = memoryStatus(storeRootOf(ctx.cwd), localDate(), inactiveReason(ctx.cwd));
+        } else {
+          text = "Usage: /memory [init | on | off | migrate [dry]]";
         }
-        text = memoryStatus(storeRootOf(ctx.cwd), localDate());
       } catch (err) {
-        text = `memory: status failed (${err instanceof Error ? err.message : String(err)})`;
+        text = `memory: failed (${err instanceof Error ? err.message : String(err)})`;
       }
       ctx.ui.notify(text, "info");
     },
