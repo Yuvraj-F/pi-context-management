@@ -19,7 +19,11 @@ import { formatResend, memoryAsk, memoryInit, memoryStatus, memoryUpdate, readPr
 
 export default function (pi: {
   registerTool: (def: ToolDefinition<never>) => void;
-  on: (
+  on: ((
+    event: "session_start",
+    cb: (event: { reason?: string }, ctx: { cwd: string }) => void,
+  ) => void) &
+  ((
     event: "before_agent_start",
     cb: (
       event: {
@@ -29,7 +33,7 @@ export default function (pi: {
       },
       ctx: { cwd: string },
     ) => void,
-  ) => void;
+  ) => void);
   registerCommand: (
     name: string,
     options: {
@@ -79,6 +83,14 @@ export default function (pi: {
     required: ["content", "why", "provenance"],
   } as unknown as ToolDefinition<never>["parameters"];
 
+  // Tools are registered only for projects with a memory id (session_start,
+  // or right after a successful `/memory init`), so uninitialized projects
+  // never see tools that their prompt does not explain.
+  let toolsRegistered = false;
+  const registerMemoryTools = () => {
+  if (toolsRegistered) return;
+  toolsRegistered = true;
+
   pi.registerTool({
     name: "memory_ask",
     label: "Memory Ask",
@@ -112,6 +124,11 @@ export default function (pi: {
       return result as AgentToolResult;
     },
   });
+  };
+
+  pi.on("session_start", (_event, ctx) => {
+    if (readProjectId(ctx.cwd)) registerMemoryTools();
+  });
 
   // `/memory` command (WI-22/WI-24, spec §8 [D]): no args = status,
   // `init`, `resend`. Do NOT register a second command "memory" (F-043).
@@ -120,7 +137,9 @@ export default function (pi: {
     handler: async (args, ctx) => {
       const sub = (args ?? "").trim();
       if (sub === "init") {
-        ctx.ui.notify((await memoryInit(socketPath, ctx.cwd, config.model)).text, "info");
+        const init = await memoryInit(socketPath, ctx.cwd, config.model);
+        if (init.ok) registerMemoryTools();
+        ctx.ui.notify(init.text, "info");
         return;
       }
       if (sub === "resend") {
