@@ -31,9 +31,8 @@ node ext/flow/test/e2e-rpc.mjs "<goal>"                  # real pi + local llama
 
 ## Other directories
 
-`evals/localmodel/` local-model evals and findings · `research/` notes and papers · `out/` old test artifacts ·
-`scripts/` machine maintenance (`uninstall-librarian.sh`) · [`scratch/`](scratch/README.md) legacy throwaway files ·
-`tmp/` gitignored scratch (new scratch files go here) · `.pi/` project-local pi state (memory store, flow and think state).
+`evals/localmodel/` local-model evals and findings · `scripts/` machine maintenance (`uninstall-librarian.sh`) ·
+`tmp/` gitignored scratch (throwaway files go here) · `.pi/` project-local pi state (memory store, think and flow state).
 
 ## Memory and git
 

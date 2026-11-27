@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 
 const goal = process.argv[2] ?? "Write a tiny hello.py command line tool that greets a name, with a --shout option";
 const answers = (process.argv[3] ?? "").split("|").map((s) => s.trim()).filter(Boolean);
-const cwd = resolve("scratch/smoke-flow-rpc");
+const cwd = resolve("tmp/smoke-flow-rpc"); // gitignored scratch dir, recreated on every run
 rmSync(cwd, { recursive: true, force: true });
 mkdirSync(cwd, { recursive: true });
 if (process.env.MEMORY === "1") mkdirSync(join(cwd, ".pi/memory"), { recursive: true });

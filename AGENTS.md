@@ -7,5 +7,5 @@ is read and changed through the memory tools.
 - Be direct and concise: answer the exact question, no meta-commentary.
 - When a decision or assumption is needed, ask; don't choose silently.
 - `main` is the clean baseline: work on a branch and never merge to `main` without explicit permission.
-- For files over ~1000 lines or 50KB use `read_fresh` with a specific question; use `head`, `tail`, `grep`, `wc` to check structure.
+- For big files use `head`, `tail`, `grep` and `wc` to check structure before reading them whole.
 - After changing an extension, run its tests (see README.md) and reload pi.
