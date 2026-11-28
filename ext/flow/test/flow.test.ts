@@ -7,7 +7,7 @@ import { ensureStore } from "../../memory/src/init.ts";
 import { storeRootOf } from "../../memory/src/store.ts";
 import { fakePi, put, tmpProject } from "../../memory/test/helpers.ts";
 import flow from "../index.ts";
-import { MAX_RETRIES, bumpRetry, nextAction, pause, recordAnswer, recordApproval, resume, stageDone, start, toConversation } from "../src/engine.ts";
+import { MAX_RETRIES, bumpRetry, nextAction, pause, askReply, recordAnswer, recordApproval, recordReply, resume, stageDone, start, toConversation } from "../src/engine.ts";
 import { flowBashReason, flowPathReason } from "../src/lockdown.ts";
 import { readState } from "../src/state.ts";
 import { slugify, titleOf } from "../src/task.ts";
@@ -54,8 +54,12 @@ test("engine: answers and approval verdicts update the state", () => {
   a = recordAnswer(a, "sqlite");
   assert.deepEqual(a.answers, [{ q: "which db?", a: "sqlite" }]);
   assert.equal(a.pendingQuestion, null);
-  const rej = recordApproval({ ...a, phase: "awaiting_approval", summary: "s" }, false, "needs tests");
+  const asked = askReply({ ...a, phase: "awaiting_approval", summary: "s" }, "what should change?");
+  assert.equal(asked.phase, "awaiting_reply");
+  assert.equal(nextAction(asked).kind, "none"); // waits for the user's typed reply
+  const rej = recordReply(asked, "needs tests");
   assert.equal(rej.phase, "working");
+  assert.equal(rej.pendingQuestion, null);
   assert.deepEqual(rej.feedback, ["needs tests"]);
   assert.equal(recordApproval(a, true).phase, "approved");
   assert.equal(resume(pause(a)).mode, "auto");
@@ -158,29 +162,43 @@ test("tools: plan_add rejects bad deps, accepts good ones; stage_done enforces s
   assert.equal(readState(cwd).active?.phase, "awaiting_approval");
 });
 
-test("settle: a question is asked via the UI, answered, and the run continues with the answer in context", async () => {
+test("settle: a question is posted (no dialog); the user's next normal message is the answer and the run restarts with it", async () => {
   const { cwd, h } = await started();
   await tool(h, "stage_done", { done: false, needs_user_input: true, question: "Which parser library?" }, cwd);
   assert.equal(readState(cwd).active?.pendingQuestion, "Which parser library?");
-  const asked: string[] = [];
-  const r = await h.fire("agent_before_settle", { entries: [] }, ctxOf(cwd, { input: async (title: string, q: string) => (asked.push(q), "commander") }));
-  assert.deepEqual(asked, ["Which parser library?"]);
-  assert.equal(r.continue, true);
-  assert.match(r.entries.at(-1).content, /A: commander/);
+  let dialogs = 0;
+  const dlg = async () => (dialogs++, undefined);
+  const r = await h.fire("agent_before_settle", { entries: [] }, ctxOf(cwd, { input: dlg, confirm: dlg }));
+  assert.equal(dialogs, 0); // the editor is never blocked
+  assert.equal(r.continue, undefined); // the run ends and waits for the user
+  assert.match(r.entries.at(-1).content, /Question from the agent[\s\S]*Which parser library\?[\s\S]*normal message/);
+  assert.equal(readState(cwd).active?.pendingQuestion, "Which parser library?"); // still open
+
+  // a slash command is not an answer
+  await h.fire("input", { text: "/memory", source: "interactive" }, ctxOf(cwd));
+  assert.equal(readState(cwd).active?.pendingQuestion, "Which parser library?");
+  // an extension-sent message is not an answer either
+  await h.fire("input", { text: "Continue the plan stage.", source: "extension" }, ctxOf(cwd));
+  assert.equal(readState(cwd).active?.pendingQuestion, "Which parser library?");
+
+  const ans = await h.fire("input", { text: "commander\nor yargs if it is smaller", source: "interactive" }, ctxOf(cwd));
+  assert.equal(ans.action, "transform");
+  assert.match(ans.text, /Answer to your question "Which parser library\?": commander\nor yargs/); // multi-line text survives
   assert.equal(readState(cwd).active?.pendingQuestion, null);
+  assert.equal(readState(cwd).active?.mode, "auto"); // the engine keeps the stage going
   const s = await sectionsOf(h, cwd);
   assert.match(s.flow ?? "", /Q: Which parser library\?\n {2}A: commander/);
 });
 
-test("settle: no answer pauses the flow; /flow continue resumes it", async () => {
+test("/flow continue while a question is open re-shows it instead of restarting the stage", async () => {
   const { cwd, h, ctx } = await started();
   await tool(h, "stage_done", { done: false, needs_user_input: true, question: "q?" }, cwd);
-  const r = await h.fire("agent_before_settle", { entries: [] }, ctxOf(cwd, { input: async () => undefined }));
-  assert.equal(r, undefined);
-  assert.equal(readState(cwd).active?.phase, "paused");
+  await h.fire("agent_before_settle", { entries: [] }, ctxOf(cwd));
+  const before = h.sentUser.length;
   await h.commands.get("flow").handler("continue", ctx);
-  assert.equal(readState(cwd).active?.phase, "working");
-  assert.equal(h.sentUser.at(-1), "Continue the plan stage.");
+  assert.equal(h.sentUser.length, before); // no new run was started
+  assert.match(h.sent.at(-1).content, /waiting for your reply:\n\nq\?/);
+  assert.equal(readState(cwd).active?.pendingQuestion, "q?");
 });
 
 test("settle: approval ends the stage; rejection sends feedback and continues", async () => {
@@ -190,10 +208,13 @@ test("settle: approval ends the stage; rejection sends feedback and continues", 
   await tool(h, "stage_done", { done: true, needs_user_input: false, summary: "ready" }, cwd);
 
   let shown = "";
-  const no = await h.fire("agent_before_settle", { entries: [] }, ctxOf(cwd, { confirm: async (_t: string, body: string) => ((shown = body), false), input: async () => "split the item" }));
+  const no = await h.fire("agent_before_settle", { entries: [] }, ctxOf(cwd, { confirm: async (_t: string, body: string) => ((shown = body), false), input: async () => assert.fail("feedback must not use a blocking input") }));
   assert.match(shown, /WI-1 only item\n\s+verify: node --test t\.test\.ts/); // the user approves the checks
-  assert.equal(no.continue, true);
-  assert.match(no.entries.at(-1).content, /did not approve.*split the item/);
+  assert.equal(no.continue, undefined);
+  assert.match(no.entries.at(-1).content, /not approved\. What should change\?/);
+  assert.equal(readState(cwd).active?.phase, "awaiting_reply");
+  const fbk = await h.fire("input", { text: "split the item", source: "interactive" }, ctxOf(cwd));
+  assert.match(fbk.text, /Feedback on your plan: split the item/);
   assert.equal(readState(cwd).active?.phase, "working");
   assert.match((await sectionsOf(h, cwd)).flow ?? "", /Feedback from the user[^\n]*\n- split the item/);
 

@@ -10,7 +10,7 @@
  * caller saves the state. User interaction goes through `LoopUi`, so everything here is testable without pi.
  */
 import { join } from "node:path";
-import { MAX_ROUNDS } from "./engine.ts";
+import { MAX_ROUNDS, askReply } from "./engine.ts";
 import { commitAll, dirtyFiles, pendingDiff } from "./git.ts";
 import { ready } from "./graph.ts";
 import { isReview, updateItem, verifyProblems, type Item, type Plan } from "./plan.ts";
@@ -28,8 +28,8 @@ export interface Step {
   flow: ActiveFlow;
   /** continue the agent's run with this message (an item is ready, or its check failed) */
   message: string | null;
-  /** stop instead: paused (needs /flow continue) or complete (every item done) */
-  end: "paused" | "complete" | null;
+  /** stop instead: paused (needs /flow continue), complete (every item done) or waiting (for the user's typed reply; `note` is the prompt) */
+  end: "paused" | "complete" | "waiting" | null;
   /** shown to the user when the loop stops or moves on */
   note?: string;
 }
@@ -50,6 +50,7 @@ export function pickNext(plan: Plan): Pick {
 }
 
 const pause = (a: ActiveFlow, note: string): Step => ({ flow: { ...a, phase: "paused", retries: 0 }, message: null, end: "paused", note });
+const waitFor = (a: ActiveFlow, prompt: string): Step => ({ flow: askReply(a, prompt), message: null, end: "waiting", note: prompt });
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 function setStatus(cwd: string, a: ActiveFlow, id: string, status: string): string | null {
@@ -118,10 +119,7 @@ export async function verifyItem(cwd: string, a: ActiveFlow, ui: LoopUi): Promis
   let how: string;
   if (isReview(item.verify)) {
     const ok = await ui.confirm(`Review ${item.id}: ${item.title}`, pendingDiff(cwd));
-    if (!ok) {
-      const fb = (await ui.input("What should change?", "feedback for the agent"))?.trim();
-      return { flow: { ...back, feedback: fb ? [...a.feedback, fb] : a.feedback }, message: `The user did not approve ${item.id}${fb ? `: ${fb}` : "."} Revise the work, then call stage_done again.`, end: null };
-    }
+    if (!ok) return waitFor(a, `${item.id} was not approved. What should change? Type your feedback as a normal message: the agent gets it and revises. (Slash commands still work meanwhile; \`/flow off\` stops the flow.)`);
     how = "reviewed";
   } else if (!item.verify) {
     return pause(a, `${item.id} has no verify; set one in plan.md by hand, then \`/flow continue\`.`);
@@ -131,9 +129,8 @@ export async function verifyItem(cwd: string, a: ActiveFlow, ui: LoopUi): Promis
       const round = a.round + 1;
       const report = `The check for ${item.id} FAILED (round ${round}/${MAX_ROUNDS}): \`${item.verify}\` exited ${run.timedOut ? "after a timeout" : `with code ${run.code}`}.\n${run.output}`;
       if (round < MAX_ROUNDS) return { flow: { ...back, round, failure: report }, message: `${report}\nFix the work, then call stage_done again. Do not say the check passes unless you have seen it pass.`, end: null };
-      const hint = (await ui.input(`${item.id} failed its check ${round} times. Guidance for the agent (blank = pause)`, clip(run.output.split("\n").at(-1) ?? "", 120)))?.trim();
-      if (!hint) return pause({ ...a, round, failure: report }, `${item.id} failed its check ${round} times; paused. \`/flow continue\` to try again.`);
-      return { flow: { ...back, round: 0, failure: report, feedback: [...a.feedback, hint] }, message: `${report}\nThe user says: ${hint}\nTry again, then call stage_done.`, end: null };
+      const last = clip(run.output.split("\n").filter(Boolean).at(-1) ?? "", 160);
+      return waitFor({ ...a, round, failure: report }, `${item.id} failed its check ${round} times. Last output: ${last}\nType guidance for the agent as a normal message (it gets a fresh set of rounds). Slash commands still work meanwhile; \`/flow off\` stops the flow.`);
     }
     how = "verify ok";
   }

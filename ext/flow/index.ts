@@ -5,7 +5,8 @@
  *   /flow plan <goal>    start an effort: work/<slug>/ + README, memory task, effort branch, plan stage; after approval the implement loop
  *   /flow list | open    list efforts · switch to / adopt one (the running effort is parked with its position; src/efforts.ts)
  *   /flow done           complete a finished effort: memory task done, state cleared, merge offered
- *   input                a user message during a stage goes to that stage (conversation mode)
+ *   input                a user message during a stage goes to that stage (conversation mode); while a question or feedback prompt is open it IS the reply
+ *                        (questions never block the editor; slash commands still work)
  *   before_agent_start   stage context (instructions, README, spec, plan, answers) → system prompt; tools on/off
  *   stage_done / plan_*  tools (src/tools.ts); plan.md changes only through them (src/lockdown.ts)
  *   agent_before_settle  the engine step: ask the user, approval checkpoint, verify + commit a work item, re-prompt, pause (src/engine.ts, src/loop.ts)
@@ -13,7 +14,7 @@
  * Composed by ext/context-management (it imports ../memory for task registration). See README.md.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { beginImplement, bumpRetry, nextAction, pause, recordAnswer, recordApproval, resume, start, toConversation } from "./src/engine.ts";
+import { askReply, beginImplement, bumpRetry, nextAction, pause, recordAnswer, recordReply, resume, start, toConversation } from "./src/engine.ts";
 import { branchExists, branchFor, commitAll, createBranch, currentBranch, dirtyFiles, isRepoRoot } from "./src/git.ts";
 import { flowCompletions } from "./src/complete.ts";
 import { completeEffort } from "./src/done.ts";
@@ -47,13 +48,26 @@ export default function (pi: ExtensionAPI) {
     toolsOn = null;
     const a = readState(ctx.cwd).active;
     syncTools(inProgress(a));
-    if (inProgress(a)) ctx.ui.notify(`flow: ${a.dir} is in the ${a.stage} stage (${a.phase}). \`/flow continue\` to resume, \`/flow off\` to stop.`, "info");
+    if (inProgress(a)) ctx.ui.notify(a.pendingQuestion ? `flow: ${a.dir} is waiting for your reply: ${a.pendingQuestion}` : `flow: ${a.dir} is in the ${a.stage} stage (${a.phase}). \`/flow continue\` to resume, \`/flow off\` to stop.`, "info");
   });
+
+  const replyHint = "Type your answer as a normal message (slash commands and other work are fine meanwhile; `/flow continue` shows this again, `/flow off` stops the flow).";
+  const post = (text: string) => pi.sendMessage({ customType: "flow", content: text, display: true });
 
   // A message the user types during a stage is input to that stage, not a new flow.
   pi.on("input", (event, ctx) => {
     const a = readState(ctx.cwd).active;
     if (!inProgress(a) || event.source === "extension" || event.text.trim().startsWith("/")) return { action: "continue" };
+    const text = event.text.trim();
+    if (a.phase === "awaiting_reply" && a.pendingQuestion) {
+      save(ctx.cwd, recordReply(a, text));
+      return { action: "transform", text: `Feedback on your ${a.stage === "implement" ? `work item ${a.item ?? ""}`.trim() : "plan"}: ${text}` };
+    }
+    if (a.phase === "working" && a.pendingQuestion) {
+      const q = a.pendingQuestion;
+      save(ctx.cwd, recordAnswer(a, text));
+      return { action: "transform", text: `Answer to your question "${q}": ${text}` };
+    }
     const next = toConversation(a);
     if (next !== a) save(ctx.cwd, next);
     return { action: "continue" };
@@ -93,6 +107,7 @@ export default function (pi: ExtensionAPI) {
     const r = await step(a, ctx.ui as LoopUi);
     save(cwd, r.flow);
     if (r.end === null) return { entries: [...entries, { type: "custom_message" as const, customType: "flow", content: r.message!, display: true }], continue: true };
+    if (r.end === "waiting") return { entries: [...entries, { type: "custom_message" as const, customType: "flow", content: `${r.note}`, display: true }] };
     syncTools(false);
     if (r.end === "complete") ctx.ui.notify(`flow: ${r.note} Branch ${r.flow.git?.branch ?? "(no git)"} holds one commit per item.`, "info");
     else ctx.ui.notify(`flow: paused — ${r.note}`, "warning");
@@ -107,15 +122,8 @@ export default function (pi: ExtensionAPI) {
       const act = nextAction(a);
       const say = (content: string) => ({ type: "custom_message" as const, customType: "flow", content, display: true });
       if (act.kind === "ask") {
-        const answer = await ctx.ui.input(`Flow question (${a.dir})`, act.question);
-        if (answer === undefined || answer.trim() === "") {
-          save(cwd, pause(a));
-          ctx.ui.notify("flow: no answer given — paused. `/flow continue` to resume.", "warning");
-          return;
-        }
-        a = recordAnswer(a, answer.trim());
-        save(cwd, a);
-        return { entries: [...event.entries, say(`The user answered your question.\nQ: ${a.answers.at(-1)!.q}\nA: ${answer.trim()}`)], continue: true };
+        // Not a dialog: the question is posted and the run ends; the user's next normal message is the answer (the input hook).
+        return { entries: [...event.entries, say(`Question from the agent (${a.dir}):\n\n${act.question}\n\n${replyHint}`)] };
       }
       if (act.kind === "approve") {
         const ok = await ctx.ui.confirm(`Approve the ${a.stage} stage? (${a.dir})`, approvalText(cwd, a, act.summary));
@@ -127,10 +135,9 @@ export default function (pi: ExtensionAPI) {
           }
           return await advance(cwd, beginImplement(a), ctx, event.entries, (f, u) => startNextItem(cwd, f, u));
         }
-        const fb = await ctx.ui.input("What should change?", "feedback for the agent");
-        a = recordApproval(a, false, fb);
-        save(cwd, a);
-        return { entries: [...event.entries, say(`The user did not approve the ${a.stage} stage result${fb?.trim() ? `: ${fb.trim()}` : "."} Revise it and call stage_done again.`)], continue: true };
+        const prompt = `The ${a.stage} result was not approved. What should change? Type your feedback as a normal message: the agent gets it and revises. (Slash commands still work meanwhile; \`/flow off\` stops the flow.)`;
+        save(cwd, askReply(a, prompt));
+        return { entries: [...event.entries, say(prompt)] };
       }
       if (act.kind === "verify") return await advance(cwd, a, ctx, event.entries, (f, u) => verifyItem(cwd, f, u));
       if (act.kind === "continue") {
@@ -150,6 +157,10 @@ export default function (pi: ExtensionAPI) {
 
   /** Resume an effort in its stage: the plan stage gets a nudge, the implement stage picks up its item. */
   const resumeActive = async (ctx: any, a: ActiveFlow) => {
+    if (a.pendingQuestion) {
+      syncTools(true);
+      return void post(`${a.dir} is waiting for your reply:\n\n${a.pendingQuestion}\n\n${a.phase === "awaiting_reply" ? "Type your feedback as a normal message." : replyHint}`);
+    }
     save(ctx.cwd, resume(a));
     syncTools(true);
     if (a.stage === "implement") {
@@ -222,7 +233,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify("flow: stopped. Files in work/ are untouched; memory task status is unchanged.", "info");
       } else if (sub === "" || sub === "status") {
         ctx.ui.notify(
-          a ? `flow: ${a.dir} — ${a.stage} stage${a.item ? ` (${a.item}, round ${a.round})` : ""}, ${a.phase}, ${a.mode} mode${a.git ? `, branch ${a.git.branch}` : ""}${a.pendingQuestion ? `, waiting to ask: ${a.pendingQuestion}` : ""}` : "flow: no effort in progress. `/flow plan <goal>` starts one.",
+          a ? `flow: ${a.dir} — ${a.stage} stage${a.item ? ` (${a.item}, round ${a.round})` : ""}, ${a.phase}, ${a.mode} mode${a.git ? `, branch ${a.git.branch}` : ""}${a.pendingQuestion ? `, waiting for your reply: ${a.pendingQuestion}` : ""}` : "flow: no effort in progress. `/flow plan <goal>` starts one.",
           "info",
         );
       } else ctx.ui.notify("Usage: /flow [status | plan <goal> | list | open <slug> | continue | done | off]", "warning");

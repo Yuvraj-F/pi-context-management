@@ -69,7 +69,7 @@ export type Action =
 
 /** What to do when a run has settled. */
 export function nextAction(a: ActiveFlow): Action {
-  if (a.phase === "approved" || a.phase === "paused" || a.phase === "complete") return { kind: "none" };
+  if (a.phase === "approved" || a.phase === "paused" || a.phase === "complete" || a.phase === "awaiting_reply") return { kind: "none" };
   if (a.pendingQuestion) return { kind: "ask", question: a.pendingQuestion };
   if (a.phase === "verifying") return { kind: "verify" };
   if (a.phase === "awaiting_approval") return { kind: "approve", summary: a.summary ?? "(no summary)" };
@@ -86,8 +86,17 @@ export const pause = (a: ActiveFlow): ActiveFlow => ({ ...a, phase: "paused" });
 export const resume = (a: ActiveFlow): ActiveFlow => ({ ...a, phase: "working", mode: "auto", retries: 0 });
 export const toConversation = (a: ActiveFlow): ActiveFlow => (a.phase === "approved" || a.phase === "complete" ? a : { ...a, mode: "conversation", phase: a.phase === "paused" ? "working" : a.phase, retries: 0 });
 
+/** The user's typed reply to the agent's question (questions never block the editor: the next normal message is the answer). */
 export function recordAnswer(a: ActiveFlow, answer: string): ActiveFlow {
-  return { ...a, answers: [...a.answers, { q: a.pendingQuestion ?? "", a: answer }], pendingQuestion: null, retries: 0 };
+  return { ...a, answers: [...a.answers, { q: a.pendingQuestion ?? "", a: answer }], pendingQuestion: null, mode: "auto", retries: 0 };
+}
+
+/** Wait for the user's typed feedback (a rejected result, or an item that failed its check MAX_ROUNDS times). `prompt` is shown to them. */
+export const askReply = (a: ActiveFlow, prompt: string): ActiveFlow => ({ ...a, phase: "awaiting_reply", pendingQuestion: prompt, retries: 0 });
+
+/** The user's typed feedback arrived: back to work with it recorded; an item that used up its rounds gets a fresh set. */
+export function recordReply(a: ActiveFlow, text: string): ActiveFlow {
+  return { ...a, phase: "working", mode: "auto", pendingQuestion: null, summary: null, feedback: [...a.feedback, text], round: a.round >= MAX_ROUNDS ? 0 : a.round, retries: 0 };
 }
 
 /** The user's verdict at the approval checkpoint. */

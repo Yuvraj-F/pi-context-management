@@ -8,6 +8,7 @@ import { fakePi, put, tmpProject } from "../../memory/test/helpers.ts";
 import flow from "../index.ts";
 import { beginImplement, start, stageDone } from "../src/engine.ts";
 import { branchFor, currentBranch, dirtyFiles, isRepoRoot } from "../src/git.ts";
+import { recordReply } from "../src/engine.ts";
 import { pickNext, startNextItem, verifyItem, type LoopUi } from "../src/loop.ts";
 import { newPlan, parsePlan, renderPlan, type Item } from "../src/plan.ts";
 import { readState } from "../src/state.ts";
@@ -121,7 +122,7 @@ test("loop: item starts active; failing check sends the output back; passing che
   assert.equal(sh(cwd, "log", "--format=%s", "main").split("\n")[0], "init"); // main untouched
 });
 
-test("loop: three failed rounds ask the user; guidance resets the rounds, a blank answer pauses", async () => {
+test("loop: three failed rounds wait for the user's typed guidance, which resets the rounds", async () => {
   const cwd = repo();
   let s = await startNextItem(cwd, effort(cwd, [item("WI-1")]), ui().u);
   let a = s.flow;
@@ -130,20 +131,22 @@ test("loop: three failed rounds ask the user; guidance resets the rounds, a blan
     a = s.flow;
     assert.equal(a.round, i);
   }
-  const prompts: string[] = [];
-  s = await verifyItem(cwd, { ...a, phase: "verifying" }, ui({ input: async (t) => (prompts.push(t), "try writing out.txt first") }).u);
-  assert.match(prompts[0], /WI-1 failed its check 3 times/);
-  assert.equal(s.flow.round, 0);
-  assert.deepEqual(s.flow.feedback, ["try writing out.txt first"]);
-  assert.match(s.message!, /The user says: try writing out\.txt first/);
-  s = await verifyItem(cwd, { ...a, phase: "verifying" }, ui().u); // blank guidance
-  assert.equal(s.end, "paused");
-  assert.equal(s.flow.phase, "paused");
+  s = await verifyItem(cwd, { ...a, phase: "verifying" }, ui({ input: async () => assert.fail("guidance must not use a blocking input") }).u);
+  assert.equal(s.end, "waiting");
+  assert.match(s.note!, /WI-1 failed its check 3 times[\s\S]*normal message/);
+  assert.equal(s.flow.phase, "awaiting_reply");
   assert.equal(s.flow.round, 3);
-  assert.equal(planOf(cwd).items[0].status, "active"); // still the current item: /flow continue resumes it
-  const resumed = await startNextItem(cwd, { ...s.flow, phase: "working" }, ui().u);
+  assert.equal(planOf(cwd).items[0].status, "active");
+  // the user's reply: fresh rounds, feedback recorded, back to work
+  const back = recordReply(s.flow, "try writing out.txt first");
+  assert.equal(back.phase, "working");
+  assert.equal(back.round, 0);
+  assert.deepEqual(back.feedback, ["try writing out.txt first"]);
+  assert.match(back.failure ?? "", /FAILED/);
+  // the same item resumes (state saved mid-wait, then /flow continue after the reply)
+  const resumed = await startNextItem(cwd, back, ui().u);
   assert.match(resumed.message!, /Continue work item WI-1/);
-  assert.equal(resumed.flow.round, 3);
+  assert.equal(resumed.flow.round, 0);
 });
 
 test("loop: baseline — a check that already passes asks the user; accepting keeps it, rejecting swaps in a new one", async () => {
@@ -191,9 +194,12 @@ test("loop: an uncommitted tree stops a new item; review items go to the user's 
   assert.equal(s.end, null);
   put(cwd, { "notes.md": "the work" });
   let shown = "";
-  s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, ui({ confirm: async (_t, body) => ((shown = body), false), input: async () => "add a title" }).u);
+  s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, ui({ confirm: async (_t, body) => ((shown = body), false), input: async () => assert.fail("review feedback must not use a blocking input") }).u);
   assert.match(shown, /notes\.md/);
   assert.match(shown, /the work/);
+  assert.equal(s.end, "waiting");
+  assert.match(s.note!, /WI-1 was not approved\. What should change\?/);
+  s = { ...s, flow: recordReply(s.flow, "add a title") };
   assert.deepEqual(s.flow.feedback, ["add a title"]);
   assert.equal(s.flow.round, 0); // user rejections do not count toward the automatic limit
   assert.equal(planOf(cwd).items[0].status, "active");

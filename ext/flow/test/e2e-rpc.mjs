@@ -1,7 +1,7 @@
 // Manual end-to-end check (NOT part of `node --test`): drives a real pi session over RPC with the local model.
 //   node ext/flow/test/e2e-rpc.mjs "<goal>" [answer1 | answer2 ...]
-// Plays the user: answers input dialogs from the list (then "use your best judgment"), approves the stage on
-// the first confirm (REJECT_FIRST=1: rejects the first confirm with feedback; MEMORY=1: creates a memory store
+// Plays the user: replies to the flow's questions and feedback prompts (normal messages, from the list, then "use your
+// best judgment"), approves the stage on the first confirm (REJECT_FIRST=1: rejects the first confirm with feedback; MEMORY=1: creates a memory store
 // first so the effort is registered as a memory task; PRELUDE="text": send that ordinary prompt first and wait for
 // it to settle, so the flow starts in a session that already has history). Prints a compact timeline and the resulting files. Needs the local llama server.
 import { spawn } from "node:child_process";
@@ -19,6 +19,14 @@ let confirms = 0;
 
 const ext = join(homedir(), ".pi/agent/extensions/context-management/index.ts");
 const pi = spawn("pi", ["--mode", "rpc", "--no-session", "-ne", "-nc", "-e", ext], { cwd, stdio: ["pipe", "pipe", "inherit"] });
+const pendingPrompt = () => {
+  try {
+    const a = JSON.parse(readFileSync(join(cwd, ".pi/flow/state.json"), "utf8")).active;
+    return a?.pendingQuestion ? a : null;
+  } catch {
+    return null;
+  }
+};
 const send = (o) => pi.stdin.write(JSON.stringify(o) + "\n");
 const t0 = Date.now();
 const log = (s) => console.log(`[${String(Math.round((Date.now() - t0) / 1000)).padStart(3)}s] ${s}`);
@@ -45,7 +53,7 @@ pi.stdout.on("data", (d) => {
     if (e.type === "extension_ui_request") {
       uiCount++;
       if (e.method === "input") {
-        const a = e.title?.startsWith("What should change") ? (process.env.FEEDBACK ?? "Add a third work item for writing a README for the tool") : (answers[answered++] ?? "use your best judgment");
+        const a = answers[answered++] ?? "use your best judgment"; // remaining blocking inputs: a verify command, a replacement check
         log(`UI input: "${e.title}" ${e.placeholder ?? ""} -> "${a}"`);
         send({ type: "extension_ui_response", id: e.id, value: a });
       } else if (e.method === "confirm") {
@@ -64,8 +72,15 @@ pi.stdout.on("data", (d) => {
       flowStarted = true;
       send({ type: "prompt", message: `/flow plan ${goal}` });
     } else if (e.type === "agent_settled") {
-      settledAt = Date.now();
       log(`agent_settled (aborted=${e.aborted})`);
+      // Questions and feedback prompts no longer block: the flow waits for a normal message. Play the user and reply.
+      const f = pendingPrompt();
+      if (f && !e.aborted) {
+        const feedback = f.phase === "awaiting_reply";
+        const reply = feedback ? (process.env.FEEDBACK ?? "Add a third work item for writing a README for the tool") : (answers[answered++] ?? "use your best judgment");
+        log(`reply to ${feedback ? "feedback prompt" : "question"} "${String(f.pendingQuestion).slice(0, 60)}" -> "${reply}"`);
+        send({ type: "prompt", message: reply });
+      } else settledAt = Date.now();
     }
   }
 });

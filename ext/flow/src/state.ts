@@ -9,8 +9,9 @@ import { dirname, join } from "node:path";
 export const STATE_REL = ".pi/flow/state.json";
 
 /** working: the agent is in a stage · awaiting_approval: plan stage done, user decides · verifying: implement stage done, code runs the check ·
+ *  awaiting_reply: waiting for the user's typed reply (feedback after a rejection or failed rounds; the prompt is in pendingQuestion) ·
  *  paused: waiting for /flow continue · complete: every work item is done · approved: legacy terminal value (plan-only flows) */
-export type Phase = "working" | "awaiting_approval" | "verifying" | "approved" | "paused" | "complete";
+export type Phase = "working" | "awaiting_approval" | "verifying" | "awaiting_reply" | "approved" | "paused" | "complete";
 export type Mode = "auto" | "conversation";
 
 export interface ActiveFlow {
