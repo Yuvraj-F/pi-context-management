@@ -168,7 +168,15 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  // pi replaces the whole typed argument text with the chosen value, so values are full argument text.
+  const memoryWords: Array<[string, string]> = [["init", "create the store"], ["on", "resume memory for this project"], ["off", "pause memory for this project"], ["lock", "restore the edit lock-down"], ["unlock", "lift the edit lock-down (this session)"], ["migrate", "convert an old-layout store"]];
   pi.registerCommand("memory", {
+    getArgumentCompletions: (prefix: string) => {
+      if (/^migrate\s+\S*$/.test(prefix)) return "dry".startsWith(prefix.replace(/^migrate\s+/, "")) ? [{ value: "migrate dry", label: "dry", description: "report only, change nothing" }] : null;
+      if (/\s/.test(prefix)) return null;
+      const hits = memoryWords.filter(([w]) => w.startsWith(prefix)).map(([w, d]) => ({ value: w === "migrate" ? "migrate " : w, label: w, description: d }));
+      return hits.length ? hits : null;
+    },
     description: "Memory: `/memory` status · `init` create the store · `on`/`off` pause or resume it for this project · `unlock`/`lock` lift or restore the edit lock-down for this session · `migrate [dry]` convert an old-layout store.",
     handler: async (args, ctx) => {
       const [sub = "", arg = ""] = (args ?? "").trim().split(/\s+/);

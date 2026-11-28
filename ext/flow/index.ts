@@ -15,6 +15,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { beginImplement, bumpRetry, nextAction, pause, recordAnswer, recordApproval, resume, start, toConversation } from "./src/engine.ts";
 import { branchExists, branchFor, commitAll, createBranch, currentBranch, dirtyFiles, isRepoRoot } from "./src/git.ts";
+import { flowCompletions } from "./src/complete.ts";
 import { completeEffort } from "./src/done.ts";
 import { listText, openEffort } from "./src/efforts.ts";
 import { startNextItem, verifyItem, type LoopUi, type Step } from "./src/loop.ts";
@@ -40,7 +41,9 @@ export default function (pi: ExtensionAPI) {
   };
   const save = (cwd: string, a: ActiveFlow | null) => setActive(cwd, a);
 
+  let cwdNow = process.cwd(); // getArgumentCompletions gets no ctx; session_start records the project dir
   pi.on("session_start", (_e, ctx) => {
+    cwdNow = ctx.cwd;
     toolsOn = null;
     const a = readState(ctx.cwd).active;
     syncTools(inProgress(a));
@@ -160,6 +163,7 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.registerCommand("flow", {
+    getArgumentCompletions: (prefix: string) => flowCompletions(prefix, cwdNow),
     description: "Flow: `/flow` status · `plan <goal>` start a planned effort (then implements it item by item) · `list` efforts · `open <slug>` switch to or adopt an effort (the current one is parked) · `continue` resume · `done` complete a finished effort · `off` stop the flow (files stay).",
     handler: async (args, ctx) => {
       const [sub = "", ...rest] = (args ?? "").trim().split(/\s+/);

@@ -36,7 +36,7 @@ const USAGE = [
 
 export default function (pi: ExtensionAPI) {
   // Capture each part's commands as they register so the router can forward to them.
-  const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> | void }>();
+  const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> | void; getArgumentCompletions?: (prefix: string) => any }>();
   const proxied: any = new Proxy(pi as any, {
     get(target, prop) {
       if (prop === "registerCommand") {
@@ -62,7 +62,22 @@ export default function (pi: ExtensionAPI) {
     return out;
   };
 
+  const PARTS = ["memory", "think", "workspace", "flow", "backlog"];
+  const cmWords: Array<[string, string]> = [["status", "combined status"], ["init", "memory init + think on"], ["lock", "restore memory lock-down and sandbox"], ["unlock", "lift them for this session"], ["memory", "/memory ..."], ["think", "/think ..."], ["workspace", "/workspace ..."], ["flow", "/flow ..."], ["backlog", "/backlog"]];
+  /** First word: the router's own list. After a part name: that part's completions, re-prefixed (pi replaces the whole argument text). */
+  const completions = async (prefix: string) => {
+    const m = /^(\S+)\s(.*)$/s.exec(prefix);
+    if (m) {
+      if (!PARTS.includes(m[1]!)) return null;
+      const inner = await commands.get(m[1]!)?.getArgumentCompletions?.(m[2]!);
+      return inner?.length ? inner.map((i: any) => ({ ...i, value: `${m[1]} ${i.value}` })) : null;
+    }
+    const hits = cmWords.filter(([w]) => w.startsWith(prefix)).map(([w, d]) => ({ value: PARTS.includes(w) && w !== "backlog" ? `${w} ` : w, label: w, description: d }));
+    return hits.length ? hits : null;
+  };
+
   const router = {
+    getArgumentCompletions: completions,
     description: "Context management: `/cm` status · `init` · `lock`/`unlock` · `memory|think|workspace|flow <args>` (e.g. `/cm think on`, `/cm flow plan <goal>`).",
     handler: async (args: string, ctx: any) => {
       const [sub = "", ...rest] = (args ?? "").trim().split(/\s+/);

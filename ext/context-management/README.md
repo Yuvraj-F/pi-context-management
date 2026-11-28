@@ -22,6 +22,11 @@ One extension that combines four pieces, each usable on its own:
 | `/cm flow <args>` | Same as `/flow <args>`, e.g. `/cm flow plan <goal>` |
 | `/cm backlog` | Same as `/backlog` |
 
+**Tab completion.** `/flow`, `/memory`, `/think`, `/workspace` and `/cm` suggest their subcommands as you type, and
+`/flow open ` suggests the effort slugs (with items done/total and status). `/cm` suggests its own words first, then the
+part's: `/cm flow open ` completes slugs too. Choosing a suggestion replaces all the argument text, so completers
+return full argument text (`open <slug>`).
+
 The parts' own commands keep working. The env vars `MEMORY_UNLOCK=1` and `WORKSPACE_UNLOCK=1` still lift the guards
 for a whole process; only the user can run the slash commands, the agent cannot.
 

@@ -104,7 +104,7 @@ transitions · `src/loop.ts` the implement loop (item picking, baseline, verify,
 `src/verify.ts` runs a check command · `src/git.ts` effort branch, commits, clean-tree check · `src/done.ts` `/flow done` · `src/efforts.ts` `/flow list` / `open` (park, resume, adopt) ·
 `src/stages.ts` stage prompts + context + completion checks · `src/plan.ts` / `graph.ts` / `planfile.ts` plan
 model, graph checks, validated file I/O · `src/state.ts` · `src/task.ts` (creates `work/<slug>/`, registers the memory task) ·
-`src/tools.ts` · `src/lockdown.ts`.
+`src/tools.ts` · `src/lockdown.ts` · `src/complete.ts` argument completion for `/flow` (subcommands, `open` slugs).
 
 ## Tests
 
