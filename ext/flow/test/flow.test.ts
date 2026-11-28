@@ -137,10 +137,16 @@ test("tools: plan_add rejects bad deps, accepts good ones; stage_done enforces s
   const early = await tool(h, "plan_add", { title: "first", spec: "spec.md#requirements" }, cwd);
   assert.equal(early.isError, true); // spec must exist first
   put(dir, { "spec.md": SPEC });
-  const a = await tool(h, "plan_add", { title: "first", spec: "spec.md#requirements" }, cwd);
+  const a = await tool(h, "plan_add", { title: "first", spec: "spec.md#requirements", verify: "node --test test/first.test.ts" }, cwd);
   assert.equal(a.isError, undefined, a.content[0].text);
   const b = await tool(h, "plan_add", { title: "second", deps: ["WI-1"] }, cwd);
   assert.match(b.content[0].text, /WI-2 \[todo\] second \(after WI-1\)/);
+  const lazy = await tool(h, "plan_add", { title: "lazy", verify: "echo ok" }, cwd);
+  assert.equal(lazy.isError, true); // a check that cannot fail is rejected
+  assert.match(lazy.content[0].text, /does not check anything/);
+  const noVerify = await tool(h, "stage_done", { done: true, needs_user_input: false, summary: "x" }, cwd);
+  assert.match(noVerify.content[0].text, /WI-2 has no verify/); // enforced before the stage can end
+  await tool(h, "plan_update", { id: "WI-2", verify: "review" }, cwd);
   assert.match(readFileSync(join(dir, "plan.md"), "utf8"), /^# Plan: Add a verbose flag to the CLI parser\n/); // title from the README
   const worse = await tool(h, "plan_add", { title: "third", deps: ["WI-9"] }, cwd);
   assert.equal(worse.isError, true);
@@ -180,10 +186,12 @@ test("settle: no answer pauses the flow; /flow continue resumes it", async () =>
 test("settle: approval ends the stage; rejection sends feedback and continues", async () => {
   const { cwd, h, dir } = await started();
   put(dir, { "spec.md": SPEC });
-  await tool(h, "plan_add", { title: "only item", spec: "spec.md#requirements" }, cwd);
+  await tool(h, "plan_add", { title: "only item", spec: "spec.md#requirements", verify: "node --test t.test.ts" }, cwd);
   await tool(h, "stage_done", { done: true, needs_user_input: false, summary: "ready" }, cwd);
 
-  const no = await h.fire("agent_before_settle", { entries: [] }, ctxOf(cwd, { confirm: async () => false, input: async () => "split the item" }));
+  let shown = "";
+  const no = await h.fire("agent_before_settle", { entries: [] }, ctxOf(cwd, { confirm: async (_t: string, body: string) => ((shown = body), false), input: async () => "split the item" }));
+  assert.match(shown, /WI-1 only item\n\s+verify: node --test t\.test\.ts/); // the user approves the checks
   assert.equal(no.continue, true);
   assert.match(no.entries.at(-1).content, /did not approve.*split the item/);
   assert.equal(readState(cwd).active?.phase, "working");

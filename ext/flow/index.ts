@@ -13,7 +13,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { bumpRetry, nextAction, pause, recordAnswer, recordApproval, resume, start, toConversation } from "./src/engine.ts";
 import { flowBashReason, flowPathReason } from "./src/lockdown.ts";
-import { flowSection } from "./src/stages.ts";
+import { approvalText, flowSection } from "./src/stages.ts";
 import { flowDirExists, readState, writeState, type ActiveFlow } from "./src/state.ts";
 import { createTask } from "./src/task.ts";
 import { TOOL_NAMES, createTools } from "./src/tools.ts";
@@ -99,7 +99,7 @@ export default function (pi: ExtensionAPI) {
         return { entries: [...event.entries, say(`The user answered your question.\nQ: ${a.answers.at(-1)!.q}\nA: ${answer.trim()}`)], continue: true };
       }
       if (act.kind === "approve") {
-        const ok = await ctx.ui.confirm(`Approve the ${a.stage} stage? (${a.dir})`, act.summary);
+        const ok = await ctx.ui.confirm(`Approve the ${a.stage} stage? (${a.dir})`, approvalText(cwd, a, act.summary));
         if (ok) {
           save(cwd, recordApproval(a, true));
           ctx.ui.notify(`flow: ${a.stage} stage approved. Spec and plan are in ${a.dir}/.`, "info");

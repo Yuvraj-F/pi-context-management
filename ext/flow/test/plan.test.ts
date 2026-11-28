@@ -102,3 +102,32 @@ test("planfile: valid ops are written atomically and audited; invalid ones chang
   assert.deepEqual(log.map((l) => l.ok), [true, false, false]);
   assert.equal(loadPlan(dir, "x").plan.items.length, 1);
 });
+
+// ---- verify field ----
+import { addItem as _addItem, updateItem as _updateItem, verifyProblems } from "../src/plan.ts";
+
+test("verify: lint rejects empty, no-op and failure-masking commands; accepts real checks and review", () => {
+  for (const bad of ["", "ls", "true", ":", "echo ok", "exit 0", "ls && echo done", "npm test || true", "npm test; exit 0", "npm test || echo failed", "pwd && cat x"]) {
+    assert.ok(verifyProblems(bad).length > 0, `should reject: "${bad}"`);
+  }
+  for (const good of ["node --test test/a.test.ts", "grep -q foo src/x.ts && npm test", "ls src/x.ts && node --test", "review", "Review", null]) {
+    assert.deepEqual(verifyProblems(good as string | null), [], `should accept: ${good}`);
+  }
+  assert.ok(verifyProblems("a\nb").length > 0);
+  assert.ok(verifyProblems("x".repeat(301)).length > 0);
+});
+
+test("verify: round-trips through plan.md, add/update, and is validated on every change", () => {
+  let r = _addItem(newPlan("T"), { title: "one", verify: "node --test a.test.ts" });
+  assert.ok("plan" in r);
+  const p = (r as { plan: any }).plan;
+  assert.equal(p.items[0].verify, "node --test a.test.ts");
+  const again = parsePlan(renderPlan(p));
+  assert.deepEqual(again.errors, []);
+  assert.equal(again.plan.items[0].verify, "node --test a.test.ts");
+  assert.equal(_updateItem(p, "WI-1", { verify: "-" }) && ((_updateItem(p, "WI-1", { verify: "-" }) as any).plan.items[0].verify), null);
+  const bad = _updateItem(p, "WI-1", { verify: "echo hi" }) as any;
+  assert.ok(validatePlan(bad.plan, null).some((x) => /WI-1: verify/.test(x)));
+  // old plan files without a verify line still parse
+  assert.equal(parsePlan("# Plan: t\n\n## WI-1 x\nstatus: todo\ndeps: -\nspec: -\n\nbody\n").plan.items[0].verify, null);
+});

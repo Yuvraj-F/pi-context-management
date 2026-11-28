@@ -9,6 +9,7 @@
  *   status: todo            todo | active | done | blocked
  *   deps: WI-0, WI-2        or "-"
  *   spec: spec.md#heading   or "-"
+ *   verify: <shell command> or "review" or "-"
  *
  *   <body: what to do, acceptance criteria>
  *
@@ -25,6 +26,8 @@ export interface Item {
   status: Status;
   deps: string[];
   spec: string | null;
+  /** how the item is verified: a shell command (code runs it; exit code decides), "review" (the user judges the diff), or null (not set yet) */
+  verify: string | null;
   body: string;
 }
 export interface Plan {
@@ -34,7 +37,7 @@ export interface Plan {
 }
 
 const ID_RE = /^WI-\d+$/;
-const HEADER_RE = /^(status|deps|spec):\s*(.*)$/;
+const HEADER_RE = /^(status|deps|spec|verify):\s*(.*)$/;
 
 /** Legal status moves. `done` is final: a finished item is never reopened, add a new one. */
 const MOVES: Record<Status, Status[]> = { todo: ["active", "blocked"], active: ["done", "blocked", "todo"], blocked: ["active", "todo"], done: [] };
@@ -64,7 +67,7 @@ export function parsePlan(text: string): { plan: Plan; errors: string[] } {
       while (i < lines.length && !/^## /.test(lines[i])) i++;
       continue;
     }
-    const item: Item = { id: m[1], title: m[2], status: "todo", deps: [], spec: null, body: "" };
+    const item: Item = { id: m[1], title: m[2], status: "todo", deps: [], spec: null, verify: null, body: "" };
     i++;
     const seen = new Set<string>();
     while (i < lines.length) {
@@ -76,6 +79,7 @@ export function parsePlan(text: string): { plan: Plan; errors: string[] } {
         if ((STATUSES as readonly string[]).includes(v)) item.status = v as Status;
         else errors.push(`${item.id}: invalid status "${v}" (use ${STATUSES.join("|")})`);
       } else if (h[1] === "deps") item.deps = v === "-" || v === "" ? [] : v.split(/[,\s]+/).filter(Boolean);
+      else if (h[1] === "verify") item.verify = v === "-" || v === "" ? null : v;
       else item.spec = v === "-" || v === "" ? null : v;
       i++;
     }
@@ -91,10 +95,38 @@ export function renderPlan(plan: Plan): string {
   const out = [`# Plan: ${plan.title}`, ""];
   if (plan.intro) out.push(plan.intro, "");
   for (const it of plan.items) {
-    out.push(`## ${it.id} ${it.title}`, `status: ${it.status}`, `deps: ${it.deps.length ? it.deps.join(", ") : "-"}`, `spec: ${it.spec ?? "-"}`, "");
+    out.push(`## ${it.id} ${it.title}`, `status: ${it.status}`, `deps: ${it.deps.length ? it.deps.join(", ") : "-"}`, `spec: ${it.spec ?? "-"}`, `verify: ${it.verify ?? "-"}`, "");
     if (it.body) out.push(it.body, "");
   }
   return out.join("\n").replace(/\n+$/, "\n");
+}
+
+export const REVIEW = "review";
+export const isReview = (v: string | null) => v !== null && v.trim().toLowerCase() === REVIEW;
+
+const NOOP_WORDS = new Set(["ls", "true", ":", "echo", "pwd", "cat", "printf", "cd", "date", "sleep", "whoami", "clear", "exit"]);
+
+/**
+ * Problems with a verify value. A check must be able to fail: empty and no-op commands (ls, true, echo, exit 0, ...)
+ * and failure-masking tails (`|| true`) are rejected. Cannot prove a command is meaningful; the user sees every
+ * check at plan approval, and a baseline run (before the item starts) shows whether it can fail.
+ */
+export function verifyProblems(v: string | null): string[] {
+  if (v === null) return [];
+  const cmd = v.trim();
+  if (!cmd) return ["verify is empty"];
+  if (/[\r\n]/.test(v)) return ["verify must be one line (chain commands with &&)"];
+  if (cmd.length > 300) return ["verify is longer than 300 chars: put the check in a script and call it"];
+  if (isReview(cmd)) return [];
+  if (/(\|\||;)\s*(true|:|exit\s+0|echo\b[^&|]*)\s*$/.test(cmd) || /\|\|\s*(true|:|exit\s+0)\b/.test(cmd)) return ["verify masks failure (`|| true`, `; exit 0`, ...): the command must be able to fail"];
+  const segs = cmd.split(/&&/).map((x) => x.trim()).filter(Boolean);
+  const noop = (seg: string) => {
+    const w = seg.split(/\s+/);
+    if (w[0] === "exit") return w[1] === undefined || w[1] === "0";
+    return NOOP_WORDS.has(w[0]);
+  };
+  if (segs.every(noop)) return [`verify "${cmd.slice(0, 40)}" does not check anything (ls/echo/true/exit 0 always pass): use a test or a command that can fail, or "review" if only the user can judge it`];
+  return [];
 }
 
 /** GitHub-style heading anchor: lowercase, punctuation dropped, spaces to hyphens. */
@@ -110,6 +142,7 @@ export function validatePlan(plan: Plan, specText: string | null): string[] {
     if (!ID_RE.test(it.id)) problems.push(`bad id ${it.id}`);
     if (!it.title.trim()) problems.push(`${it.id} has no title`);
   }
+  for (const it of plan.items) problems.push(...verifyProblems(it.verify).map((p) => `${it.id}: ${p}`));
   problems.push(...checkGraph(plan.items));
   const active = plan.items.filter((i) => i.status === "active");
   if (active.length > 1) problems.push(`more than one active item (${active.map((a) => a.id).join(", ")}): finish or block one first`);
@@ -136,15 +169,15 @@ export type Result = { plan: Plan } | { error: string };
 const clone = (p: Plan): Plan => ({ ...p, items: p.items.map((i) => ({ ...i, deps: [...i.deps] })) });
 const oneLine = (s: string) => !/[\r\n]/.test(s) && s.trim() !== "";
 
-export function addItem(plan: Plan, a: { title: string; deps?: string[]; spec?: string; body?: string }): Result {
+export function addItem(plan: Plan, a: { title: string; deps?: string[]; spec?: string; verify?: string; body?: string }): Result {
   if (!oneLine(a.title ?? "") || a.title.length > 100) return { error: "title must be one line, 1–100 chars" };
   const next = Math.max(0, ...plan.items.map((i) => Number(i.id.slice(3)))) + 1;
   const p = clone(plan);
-  p.items.push({ id: `WI-${next}`, title: a.title.trim(), status: "todo", deps: [...(a.deps ?? [])], spec: a.spec?.trim() || null, body: (a.body ?? "").trim() });
+  p.items.push({ id: `WI-${next}`, title: a.title.trim(), status: "todo", deps: [...(a.deps ?? [])], spec: a.spec?.trim() || null, verify: a.verify === undefined || a.verify.trim() === "" || a.verify.trim() === "-" ? null : a.verify.trim(), body: (a.body ?? "").trim() });
   return { plan: p };
 }
 
-export function updateItem(plan: Plan, id: string, f: { title?: string; deps?: string[]; spec?: string | null; body?: string; status?: string }): Result {
+export function updateItem(plan: Plan, id: string, f: { title?: string; deps?: string[]; spec?: string | null; verify?: string | null; body?: string; status?: string }): Result {
   const p = clone(plan);
   const it = p.items.find((i) => i.id === id);
   if (!it) return { error: `no item ${id} (items: ${plan.items.map((i) => i.id).join(", ") || "none"})` };
@@ -154,6 +187,7 @@ export function updateItem(plan: Plan, id: string, f: { title?: string; deps?: s
   }
   if (f.deps !== undefined) it.deps = [...f.deps];
   if (f.spec !== undefined) it.spec = f.spec === null || f.spec.trim() === "" || f.spec === "-" ? null : f.spec.trim();
+  if (f.verify !== undefined) it.verify = f.verify === null || f.verify.trim() === "" || f.verify.trim() === "-" ? null : f.verify.trim();
   if (f.body !== undefined) it.body = f.body.trim();
   if (f.status !== undefined && f.status !== it.status) {
     if (!(STATUSES as readonly string[]).includes(f.status)) return { error: `status must be one of ${STATUSES.join(", ")}` };
@@ -179,5 +213,5 @@ export function removeItem(plan: Plan, id: string): Result {
 /** Compact view for the prompt: one line per item. */
 export function summarizePlan(plan: Plan): string {
   if (!plan.items.length) return "(no work items yet)";
-  return plan.items.map((i) => `- ${i.id} [${i.status}] ${i.title}${i.deps.length ? ` (after ${i.deps.join(", ")})` : ""}${i.spec ? ` → ${i.spec}` : ""}`).join("\n");
+  return plan.items.map((i) => `- ${i.id} [${i.status}] ${i.title}${i.deps.length ? ` (after ${i.deps.join(", ")})` : ""}${i.spec ? ` → ${i.spec}` : ""} · verify: ${i.verify === null ? "NOT SET" : i.verify.length > 70 ? `${i.verify.slice(0, 67)}…` : i.verify}`).join("\n");
 }

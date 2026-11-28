@@ -68,14 +68,14 @@ export function createTools() {
       "plan_add",
       "Plan Add",
       "Add a work item to the plan (appended; list order is build order). Sized to finish in one run. Rejected (nothing changed) when it would break the plan.",
-      { type: "object", properties: { title: str("Short title (≤100 chars)."), deps, spec: str('Spec reference, e.g. "spec.md#requirements".'), body: str("What to do and the acceptance criteria.") }, required: ["title"] },
+      { type: "object", properties: { title: str("Short title (≤100 chars)."), deps, spec: str('Spec reference, e.g. "spec.md#requirements".'), verify: str('How code verifies the item: a shell command that fails until the work is done (chain with &&), or "review" when only the user can judge it.'), body: str("What to do and the acceptance criteria.") }, required: ["title"] },
       (p) => (plan) => addItem(plan, p),
     ),
     planTool(
       "plan_update",
       "Plan Update",
-      "Change a work item: title, deps, spec, body, or status (todo|active|done|blocked). Status moves are checked: at most one item active, done is final.",
-      { type: "object", properties: { id: str("Item id, e.g. WI-2."), title: str("New title."), deps, spec: str('New spec reference, or "-" to clear.'), body: str("New body."), status: { type: "string", enum: ["todo", "active", "done", "blocked"] } }, required: ["id"] },
+      "Change a work item: title, deps, spec, verify, body, or status (todo|active|done|blocked). Status moves are checked: at most one item active, done is final.",
+      { type: "object", properties: { id: str("Item id, e.g. WI-2."), title: str("New title."), deps, spec: str('New spec reference, or "-" to clear.'), verify: str('New verify command (or "review"), or "-" to clear.'), body: str("New body."), status: { type: "string", enum: ["todo", "active", "done", "blocked"] } }, required: ["id"] },
       (p) => (plan) => updateItem(plan, p.id, p),
     ),
     planTool(
