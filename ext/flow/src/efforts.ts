@@ -13,7 +13,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { beginImplement, start } from "./engine.ts";
-import { branchExists, branchFor, checkout, commitAll, createBranch, currentBranch, dirtyFiles, isRepoRoot } from "./git.ts";
+import { branchExists, branchFor, checkout, commitAll, createBranch, currentBranch, dirtyFiles, ensureRepo, repoState } from "./git.ts";
 import type { LoopUi } from "./loop.ts";
 import { verifyProblems, type Plan } from "./plan.ts";
 import { applyPlanOp, loadPlan, taskTitle } from "./planfile.ts";
@@ -83,6 +83,16 @@ async function collectVerifies(plan: Plan, ui: LoopUi): Promise<Record<string, s
 
 const mainBranch = (cwd: string) => ["main", "master"].find((b) => branchExists(cwd, b)) ?? null;
 
+/** Make sure the project has a repo (running `git init` when it has none) and work out the effort's branch. Nothing about the effort is changed. */
+function resolveGit(cwd: string, slug: string): { git: ActiveFlow["git"]; note: string } | { error: string } {
+  const repo = ensureRepo(cwd);
+  if (!repo.on) return { git: null, note: repo.note };
+  let base = currentBranch(cwd);
+  if (!base) return { error: "flow: not switching: the repo is on a detached HEAD (check out a branch first)." };
+  if (base.startsWith("effort/")) base = mainBranch(cwd) ?? base;
+  return { git: { base, branch: branchFor(slug) }, note: repo.note };
+}
+
 export async function openEffort(cwd: string, slug: string, ui: LoopUi): Promise<Opened> {
   const st = readState(cwd);
   if (st.active?.slug === slug) return { ok: true, flow: st.active, message: `flow: ${slug} is already the active effort.` };
@@ -91,8 +101,7 @@ export async function openEffort(cwd: string, slug: string, ui: LoopUi): Promise
   if (!parked && !existsSync(join(cwd, dir))) return { ok: false, message: `flow: no effort "${slug}" (no ${dir}/). \`/flow list\` shows the efforts.` };
 
   // Preflight (nothing changed yet): a clean tree, because switching efforts switches git branches.
-  const useGit = isRepoRoot(cwd);
-  if (useGit) {
+  if (repoState(cwd) === "root") {
     const dirty = dirtyFiles(cwd);
     if (dirty.length) return { ok: false, message: `flow: not switching: uncommitted changes (${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? ", …" : ""}). Commit or stash them first; the effort's position is kept either way.` };
   }
@@ -100,35 +109,42 @@ export async function openEffort(cwd: string, slug: string, ui: LoopUi): Promise
   let target: ActiveFlow;
   let how: string;
   let verifies: Record<string, string> = {};
+  let gitNote = "";
   if (parked) {
     target = parked;
     how = `resuming ${slug} (${where(parked)})`;
+    if (!parked.git) {
+      // parked without git (e.g. before the git integration existed): give it a repo and branch now
+      const g = resolveGit(cwd, slug);
+      if ("error" in g) return { ok: false, message: g.error };
+      gitNote = g.note;
+      target = { ...parked, git: g.git };
+    }
   } else {
     const { plan, errors, exists } = loadPlan(join(cwd, dir), taskTitle(join(cwd, dir), slug));
     if (errors.length) return { ok: false, message: `flow: ${dir}/plan.md is malformed (${errors.join("; ")}). Fix it first.` };
-    let git: ActiveFlow["git"] = null;
-    if (useGit) {
-      let base = currentBranch(cwd);
-      if (!base) return { ok: false, message: "flow: not switching: the repo is on a detached HEAD (check out a branch first)." };
-      if (base.startsWith("effort/")) base = mainBranch(cwd) ?? base;
-      git = { base, branch: branchFor(slug) };
-    }
     const todo = plan.items.filter((i) => i.status !== "done").length;
     const approved = exists && plan.items.length > 0 && (await ui.confirm(`Adopt ${slug}: treat its plan as approved?`, `${plan.items.length} items (${plan.items.length - todo} done, ${todo} to do). Yes = implement the remaining items (the loop picks them in order). No = reopen the plan stage to keep refining.`));
     if (approved) {
       const got = await collectVerifies(plan, ui);
       if (got === null) return { ok: false, message: `flow: not adopting ${slug}: every unfinished item needs a verify check.` };
       verifies = got;
-      target = beginImplement(start(slug, dir, git));
+      const g = resolveGit(cwd, slug);
+      if ("error" in g) return { ok: false, message: g.error };
+      gitNote = g.note;
+      target = beginImplement(start(slug, dir, g.git));
       how = `adopted ${slug}: implement loop`;
     } else {
-      target = start(slug, dir, git);
+      const g = resolveGit(cwd, slug);
+      if ("error" in g) return { ok: false, message: g.error };
+      gitNote = g.note;
+      target = start(slug, dir, g.git);
       how = `adopted ${slug}: plan stage`;
     }
   }
 
   // Git: be on the effort's branch.
-  if (useGit && target.git) {
+  if (target.git) {
     const b = target.git.branch;
     if (currentBranch(cwd) !== b) {
       const r = branchExists(cwd, b) ? checkout(cwd, b) : createBranch(cwd, b);
@@ -152,5 +168,5 @@ export async function openEffort(cwd: string, slug: string, ui: LoopUi): Promise
     note = ` ${a.slug} is parked.`;
   }
   writeState(cwd, { version: 1, active: target, parked: next });
-  return { ok: true, flow: target, message: `flow: ${how}.${note}` };
+  return { ok: true, flow: target, message: `flow: ${how}.${gitNote ? ` Git: ${gitNote}.` : ""}${note}` };
 }

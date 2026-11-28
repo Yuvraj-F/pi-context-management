@@ -118,7 +118,7 @@ export async function verifyItem(cwd: string, a: ActiveFlow, ui: LoopUi): Promis
 
   let how: string;
   if (isReview(item.verify)) {
-    const ok = await ui.confirm(`Review ${item.id}: ${item.title}`, pendingDiff(cwd));
+    const ok = await ui.confirm(`Review ${item.id}: ${item.title}`, a.git ? pendingDiff(cwd) : `verify: review\n\n(git is not active for this effort, so there is no diff to show. Review the files yourself.)`);
     if (!ok) return waitFor(a, `${item.id} was not approved. What should change? Type your feedback as a normal message: the agent gets it and revises. (Slash commands still work meanwhile; \`/flow off\` stops the flow.)`);
     how = "reviewed";
   } else if (!item.verify) {

@@ -15,7 +15,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { askReply, beginImplement, bumpRetry, nextAction, pause, recordAnswer, recordReply, resume, start, toConversation } from "./src/engine.ts";
-import { branchExists, branchFor, commitAll, createBranch, currentBranch, dirtyFiles, isRepoRoot } from "./src/git.ts";
+import { branchExists, branchFor, commitAll, createBranch, currentBranch, dirtyFiles, ensureRepo } from "./src/git.ts";
 import { flowCompletions } from "./src/complete.ts";
 import { completeEffort } from "./src/done.ts";
 import { listText, openEffort } from "./src/efforts.ts";
@@ -184,7 +184,8 @@ export default function (pi: ExtensionAPI) {
         if (inProgress(a)) return void ctx.ui.notify(`flow: ${a.dir} is already in progress (${a.phase}). \`/flow continue\`, \`/flow open <slug>\` (parks it) or \`/flow off\` first.`, "warning");
         if (goal.length < 5) return void ctx.ui.notify("Usage: /flow plan <goal — what the effort should achieve>", "warning");
         let base: string | null = null;
-        if (isRepoRoot(ctx.cwd)) {
+        const repo = ensureRepo(ctx.cwd);
+        if (repo.on) {
           base = currentBranch(ctx.cwd);
           if (!base) return void ctx.ui.notify("flow: not starting: the repo is on a detached HEAD (check out a branch first).", "warning");
           const dirty = dirtyFiles(ctx.cwd);
@@ -192,13 +193,13 @@ export default function (pi: ExtensionAPI) {
         }
         const t = createTask(ctx.cwd, goal);
         let gitInfo: ActiveFlow["git"] = null;
-        let gitNote = "no git integration (project dir is not a repo root)";
+        let gitNote = repo.note;
         if (base) {
           const branch = branchFor(t.slug);
           const b = branchExists(ctx.cwd, branch) ? { ok: false, out: "branch already exists" } : createBranch(ctx.cwd, branch);
           if (b.ok) {
             gitInfo = { base, branch };
-            gitNote = `branch ${branch} (from ${base})`;
+            gitNote = `${repo.note ? `${repo.note}; ` : ""}branch ${branch} (from ${base})`;
           } else gitNote = `git integration OFF: could not create ${branch} (${b.out.slice(0, 120)}); no commits will be made`;
         }
         save(ctx.cwd, start(t.slug, t.dir, gitInfo));
