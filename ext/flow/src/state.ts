@@ -8,13 +8,15 @@ import { dirname, join } from "node:path";
 
 export const STATE_REL = ".pi/flow/state.json";
 
-export type Phase = "working" | "awaiting_approval" | "approved" | "paused";
+/** working: the agent is in a stage · awaiting_approval: plan stage done, user decides · verifying: implement stage done, code runs the check ·
+ *  paused: waiting for /flow continue · complete: every work item is done · approved: legacy terminal value (plan-only flows) */
+export type Phase = "working" | "awaiting_approval" | "verifying" | "approved" | "paused" | "complete";
 export type Mode = "auto" | "conversation";
 
 export interface ActiveFlow {
   slug: string;
   dir: string; // task directory, relative to the project (work/<slug>)
-  stage: "plan";
+  stage: "plan" | "implement";
   phase: Phase;
   /** auto = the engine keeps the stage going; conversation = the user is talking to the agent inside the stage */
   mode: Mode;
@@ -23,6 +25,14 @@ export interface ActiveFlow {
   answers: Array<{ q: string; a: string }>;
   feedback: string[]; // reasons the user gave when rejecting the stage result
   retries: number; // consecutive runs that ended without stage_done
+  /** implement stage: the work item being worked on (null between items) */
+  item: string | null;
+  /** implement stage: failed verify rounds for the current item */
+  round: number;
+  /** implement stage: output of the last failed verify run, shown to the agent */
+  failure: string | null;
+  /** git integration (only when the project dir is a repo root): the branch the effort was started from and its own branch */
+  git: { base: string; branch: string } | null;
 }
 export interface FlowState {
   version: 1;
@@ -32,7 +42,7 @@ export interface FlowState {
 export function readState(cwd: string): FlowState {
   try {
     const s = JSON.parse(readFileSync(join(cwd, STATE_REL), "utf8"));
-    if (s && s.version === 1) return { version: 1, active: s.active ?? null };
+    if (s && s.version === 1) return { version: 1, active: s.active ? { item: null, round: 0, failure: null, git: null, ...s.active } : null };
   } catch {
     // missing or unreadable → empty state
   }

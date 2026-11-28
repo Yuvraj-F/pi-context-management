@@ -199,10 +199,20 @@ test("settle: approval ends the stage; rejection sends feedback and continues", 
 
   await tool(h, "stage_done", { done: true, needs_user_input: false, summary: "revised" }, cwd);
   const yes = await h.fire("agent_before_settle", { entries: [] }, ctxOf(cwd, { confirm: async () => true }));
-  assert.equal(yes, undefined);
-  assert.equal(readState(cwd).active?.phase, "approved");
-  assert.equal((await sectionsOf(h, cwd)).flow, undefined); // flow no longer in progress
-  assert.ok(!h.active().includes("plan_add"));
+  // approval starts the implement loop: code picks WI-1, makes it active, and the run continues with it
+  assert.equal(yes.continue, true);
+  assert.match(yes.entries.at(-1).content, /Start work item WI-1: only item/);
+  const st = readState(cwd).active!;
+  assert.deepEqual([st.stage, st.phase, st.item], ["implement", "working", "WI-1"]);
+  assert.match(readFileSync(join(dir, "plan.md"), "utf8"), /## WI-1 only item\nstatus: active/);
+  const sec = (await sectionsOf(h, cwd)).flow ?? "";
+  assert.match(sec, /implement stage/);
+  assert.match(sec, /Current work item: WI-1 only item/);
+  assert.match(sec, /`node --test t\.test\.ts`/);
+  // the plan is fixed while implementing
+  const blocked = await tool(h, "plan_update", { id: "WI-1", status: "done" }, cwd);
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.content[0].text, /only work in the plan stage/);
 });
 
 test("settle: a run that ends without stage_done is re-prompted, then paused after MAX_RETRIES", async () => {

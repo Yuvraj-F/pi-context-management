@@ -6,19 +6,21 @@
  *   input                a user message during a stage goes to that stage (conversation mode)
  *   before_agent_start   stage context (instructions, README, spec, plan, answers) → system prompt; tools on/off
  *   stage_done / plan_*  tools (src/tools.ts); plan.md changes only through them (src/lockdown.ts)
- *   agent_before_settle  the engine step: ask the user, approval checkpoint, re-prompt, pause (src/engine.ts)
+ *   agent_before_settle  the engine step: ask the user, approval checkpoint, verify + commit a work item, re-prompt, pause (src/engine.ts, src/loop.ts)
  *
  * Composed by ext/context-management (it imports ../memory for task registration). See README.md.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { bumpRetry, nextAction, pause, recordAnswer, recordApproval, resume, start, toConversation } from "./src/engine.ts";
+import { beginImplement, bumpRetry, nextAction, pause, recordAnswer, recordApproval, resume, start, toConversation } from "./src/engine.ts";
+import { branchExists, branchFor, commitAll, createBranch, currentBranch, dirtyFiles, isRepoRoot } from "./src/git.ts";
+import { startNextItem, verifyItem, type LoopUi, type Step } from "./src/loop.ts";
 import { flowBashReason, flowPathReason } from "./src/lockdown.ts";
 import { approvalText, flowSection } from "./src/stages.ts";
 import { flowDirExists, readState, writeState, type ActiveFlow } from "./src/state.ts";
 import { createTask } from "./src/task.ts";
 import { TOOL_NAMES, createTools } from "./src/tools.ts";
 
-const inProgress = (a: ActiveFlow | null): a is ActiveFlow => !!a && a.phase !== "approved";
+const inProgress = (a: ActiveFlow | null): a is ActiveFlow => !!a && a.phase !== "approved" && a.phase !== "complete";
 
 export default function (pi: ExtensionAPI) {
   const unlocked = () => process.env.FLOW_UNLOCK === "1";
@@ -79,6 +81,16 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  /** Run a loop step (pick an item / verify one), save the new state, and turn the result into what the settle hook returns. */
+  const advance = async (cwd: string, a: ActiveFlow, ctx: any, entries: any[], step: (f: ActiveFlow, ui: LoopUi) => Promise<Step>) => {
+    const r = await step(a, ctx.ui as LoopUi);
+    save(cwd, r.flow);
+    if (r.end === null) return { entries: [...entries, { type: "custom_message" as const, customType: "flow", content: r.message!, display: true }], continue: true };
+    syncTools(false);
+    if (r.end === "complete") ctx.ui.notify(`flow: ${r.note} Branch ${r.flow.git?.branch ?? "(no git)"} holds one commit per item.`, "info");
+    else ctx.ui.notify(`flow: paused — ${r.note}`, "warning");
+  };
+
   // The engine step: runs when a run has finished. Code decides what happens next.
   pi.on("agent_before_settle", async (event, ctx) => {
     const cwd = ctx.cwd;
@@ -100,17 +112,20 @@ export default function (pi: ExtensionAPI) {
       }
       if (act.kind === "approve") {
         const ok = await ctx.ui.confirm(`Approve the ${a.stage} stage? (${a.dir})`, approvalText(cwd, a, act.summary));
-        if (ok) {
-          save(cwd, recordApproval(a, true));
-          ctx.ui.notify(`flow: ${a.stage} stage approved. Spec and plan are in ${a.dir}/.`, "info");
-          syncTools(false);
-          return;
+        if (ok && a.stage === "plan") {
+          ctx.ui.notify(`flow: plan approved. Spec and plan are in ${a.dir}/. Starting the implement loop.`, "info");
+          if (a.git) {
+            const c = commitAll(cwd, `plan: ${a.slug} approved`);
+            if (!c.ok) ctx.ui.notify(`flow: could not commit the plan files (${c.out.slice(0, 200)}); continuing without that commit.`, "warning");
+          }
+          return await advance(cwd, beginImplement(a), ctx, event.entries, (f, u) => startNextItem(cwd, f, u));
         }
         const fb = await ctx.ui.input("What should change?", "feedback for the agent");
         a = recordApproval(a, false, fb);
         save(cwd, a);
         return { entries: [...event.entries, say(`The user did not approve the ${a.stage} stage result${fb?.trim() ? `: ${fb.trim()}` : "."} Revise it and call stage_done again.`)], continue: true };
       }
+      if (act.kind === "verify") return await advance(cwd, a, ctx, event.entries, (f, u) => verifyItem(cwd, f, u));
       if (act.kind === "continue") {
         a = bumpRetry(a);
         save(cwd, a);
@@ -135,15 +150,39 @@ export default function (pi: ExtensionAPI) {
       if (sub === "plan") {
         if (inProgress(a)) return void ctx.ui.notify(`flow: ${a.dir} is already in progress (${a.phase}). \`/flow continue\` or \`/flow off\` first.`, "warning");
         if (goal.length < 5) return void ctx.ui.notify("Usage: /flow plan <goal — what the effort should achieve>", "warning");
+        let base: string | null = null;
+        if (isRepoRoot(ctx.cwd)) {
+          base = currentBranch(ctx.cwd);
+          if (!base) return void ctx.ui.notify("flow: not starting: the repo is on a detached HEAD (check out a branch first).", "warning");
+          const dirty = dirtyFiles(ctx.cwd);
+          if (dirty.length) return void ctx.ui.notify(`flow: not starting: uncommitted changes (${dirty.slice(0, 5).join(", ")}${dirty.length > 5 ? ", …" : ""}). Commit or stash them: each effort works on its own branch and commits per work item.`, "warning");
+        }
         const t = createTask(ctx.cwd, goal);
-        save(ctx.cwd, start(t.slug, t.dir));
+        let gitInfo: ActiveFlow["git"] = null;
+        let gitNote = "no git integration (project dir is not a repo root)";
+        if (base) {
+          const branch = branchFor(t.slug);
+          const b = branchExists(ctx.cwd, branch) ? { ok: false, out: "branch already exists" } : createBranch(ctx.cwd, branch);
+          if (b.ok) {
+            gitInfo = { base, branch };
+            gitNote = `branch ${branch} (from ${base})`;
+          } else gitNote = `git integration OFF: could not create ${branch} (${b.out.slice(0, 120)}); no commits will be made`;
+        }
+        save(ctx.cwd, start(t.slug, t.dir, gitInfo));
         syncTools(true);
-        ctx.ui.notify(`flow: started ${t.dir}/ (${t.memory}). Plan stage running.`, "info");
+        ctx.ui.notify(`flow: started ${t.dir}/ (${t.memory}; ${gitNote}). Plan stage running.`, "info");
         pi.sendUserMessage("Begin the plan stage now. The goal and the stage instructions are in your system prompt.");
       } else if (sub === "continue") {
         if (!inProgress(a)) return void ctx.ui.notify("flow: nothing to continue.", "info");
         save(ctx.cwd, resume(a));
         syncTools(true);
+        if (a.stage === "implement") {
+          const r = await startNextItem(ctx.cwd, resume(a), ctx.ui as LoopUi);
+          save(ctx.cwd, r.flow);
+          if (r.end === null) return void pi.sendUserMessage(r.message!);
+          syncTools(false);
+          return void ctx.ui.notify(r.end === "complete" ? `flow: ${r.note}` : `flow: paused — ${r.note}`, r.end === "complete" ? "info" : "warning");
+        }
         pi.sendUserMessage("Continue the plan stage.");
       } else if (sub === "off") {
         save(ctx.cwd, null);
@@ -151,7 +190,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify("flow: stopped. Files in work/ are untouched; memory task status is unchanged.", "info");
       } else if (sub === "" || sub === "status") {
         ctx.ui.notify(
-          a ? `flow: ${a.dir} — ${a.stage} stage, ${a.phase}, ${a.mode} mode${a.pendingQuestion ? `, waiting to ask: ${a.pendingQuestion}` : ""}` : "flow: no effort in progress. `/flow plan <goal>` starts one.",
+          a ? `flow: ${a.dir} — ${a.stage} stage${a.item ? ` (${a.item}, round ${a.round})` : ""}, ${a.phase}, ${a.mode} mode${a.git ? `, branch ${a.git.branch}` : ""}${a.pendingQuestion ? `, waiting to ask: ${a.pendingQuestion}` : ""}` : "flow: no effort in progress. `/flow plan <goal>` starts one.",
           "info",
         );
       } else ctx.ui.notify("Usage: /flow [status | plan <goal> | continue | off]", "warning");

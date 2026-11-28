@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isReview, parsePlan, summarizePlan, validatePlan } from "./plan.ts";
+import { isReview, parsePlan, summarizePlan, validatePlan, type Plan } from "./plan.ts";
 import { PLAN_FILE, SPEC_FILE, loadPlan, readSpec, taskTitle } from "./planfile.ts";
 import type { ActiveFlow } from "./state.ts";
 
@@ -18,6 +18,14 @@ export const PLAN_STAGE_PROMPT = `You are in the PLAN stage of a managed workflo
 6. When the spec and plan are complete, call stage_done(done=true, summary="..."). The user then approves or sends it back with feedback.
 Record durable decisions, facts and pitfalls with the memory tools (task-level), not in the plan.`;
 
+export const IMPLEMENT_STAGE_PROMPT = `You are in the IMPLEMENT stage of a managed workflow, working on ONE work item (below). Code chose it; do only this item.
+1. Read what you need (the spec section, existing code), then implement the item. Write any test or script its check needs as part of the item.
+2. The item's check is below. Code (not you) runs it when you call stage_done(done=true), and decides pass or fail from the exit code. You may run it yourself first. Never claim it passes unless you have seen it pass.
+3. If the check fails you get its output and continue on the same item. After 3 failed rounds the user is asked for guidance.
+4. If you need information only the user has, do not guess: call stage_done(needs_user_input=true, question="...").
+5. When the item is complete, call stage_done(done=true, summary="what you changed, 1-3 lines"). Do not edit plan.md or run git commit: code updates the plan and commits when the check passes.
+Record durable decisions, facts and pitfalls with the memory tools (task-level).`;
+
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n… (cut; read the file for the rest)` : s);
 
 /** The system-prompt section for the active flow. */
@@ -26,6 +34,7 @@ export function flowSection(cwd: string, a: ActiveFlow): string {
   const readme = existsSync(join(dir, "README.md")) ? readFileSync(join(dir, "README.md"), "utf8").trim() : "(no README yet)";
   const spec = readSpec(dir);
   const { plan } = loadPlan(dir, taskTitle(dir, a.slug));
+  if (a.stage === "implement") return implementSection(a, readme, spec, plan);
   const out = [
     `## Flow: ${a.stage} stage — task ${a.dir}/`,
     PLAN_STAGE_PROMPT,
@@ -41,6 +50,27 @@ export function flowSection(cwd: string, a: ActiveFlow): string {
   ];
   if (a.answers.length) out.push("", "### The user's answers so far", ...a.answers.map((x) => `- Q: ${x.q}\n  A: ${x.a}`));
   if (a.feedback.length) out.push("", "### Feedback from the user on your earlier result (address it)", ...a.feedback.map((f) => `- ${f}`));
+  return out.join("\n");
+}
+
+function implementSection(a: ActiveFlow, readme: string, spec: string | null, plan: Plan): string {
+  const item = plan.items.find((i) => i.id === a.item);
+  const out = [`## Flow: implement stage — task ${a.dir}/`, IMPLEMENT_STAGE_PROMPT, ""];
+  if (item) {
+    out.push(
+      `### Current work item: ${item.id} ${item.title}`,
+      item.spec ? `Spec reference: ${item.spec}` : "",
+      "",
+      item.body || "(no description)",
+      "",
+      `### How it is verified (code runs this)`,
+      item.verify === null ? "(not set)" : isReview(item.verify) ? "REVIEW: no command can check this item; the user will judge the diff." : `\`${item.verify}\``,
+    );
+  } else out.push("### Current work item", "(none selected yet)");
+  if (a.failure) out.push("", `### Last check result (failed; fix it)`, clip(a.failure, 3000));
+  if (a.answers.length) out.push("", "### The user's answers so far", ...a.answers.map((x) => `- Q: ${x.q}\n  A: ${x.a}`));
+  if (a.feedback.length) out.push("", "### Feedback from the user on this item (address it)", ...a.feedback.map((f) => `- ${f}`));
+  out.push("", `### Plan (${a.dir}/${PLAN_FILE})`, summarizePlan(plan), "", `### Task README (${a.dir}/README.md)`, clip(readme, 2000), "", `### Spec (${a.dir}/${SPEC_FILE})`, spec === null ? "(none)" : clip(spec.trim(), 3000));
   return out.join("\n");
 }
 

@@ -5,6 +5,8 @@
  *   working ──stage_done(needs_user_input)──▶ ask the user ──answer──▶ working
  *   working ──stage_done(done, valid)──────▶ awaiting_approval ──yes──▶ approved
  *                                                          └──no (feedback)──▶ working
+ *   implement stage (per work item, after plan approval):
+ *   working ──stage_done(done)──▶ verifying ──code runs the check──▶ pass: commit, next item · fail: back to working (MAX_ROUNDS, then ask)
  *   working ──run ended without stage_done──▶ (auto) re-prompt, up to MAX_RETRIES, then paused
  *                                            (conversation) wait for the user
  */
@@ -12,8 +14,15 @@ import type { ActiveFlow } from "./state.ts";
 
 export const MAX_RETRIES = 3;
 
-export function start(slug: string, dir: string): ActiveFlow {
-  return { slug, dir, stage: "plan", phase: "working", mode: "auto", pendingQuestion: null, summary: null, answers: [], feedback: [], retries: 0 };
+export const MAX_ROUNDS = 3;
+
+export function start(slug: string, dir: string, git: ActiveFlow["git"] = null): ActiveFlow {
+  return { slug, dir, stage: "plan", phase: "working", mode: "auto", pendingQuestion: null, summary: null, answers: [], feedback: [], retries: 0, item: null, round: 0, failure: null, git };
+}
+
+/** The plan was approved: the effort moves on to the per-item implement loop (code picks the first item). */
+export function beginImplement(a: ActiveFlow): ActiveFlow {
+  return { ...a, stage: "implement", phase: "working", mode: "auto", pendingQuestion: null, summary: null, answers: [], feedback: [], retries: 0, item: null, round: 0, failure: null };
 }
 
 export interface StageDoneArgs {
@@ -46,6 +55,7 @@ export function stageDone(a: ActiveFlow, args: StageDoneArgs, problems: string[]
   if (problems.length) {
     return { flow: a, text: `The stage cannot be finished yet:\n${problems.map((p) => `- ${p}`).join("\n")}\nFix these, then call stage_done again.`, isError: true, terminate: false };
   }
+  if (a.stage === "implement") return { flow: { ...a, phase: "verifying", summary: summary.slice(0, 2000), retries: 0 }, text: "Work item reported done. Code now runs its check; you will hear the result.", isError: false, terminate: true };
   return { flow: { ...a, phase: "awaiting_approval", summary: summary.slice(0, 2000), retries: 0 }, text: "Stage complete. The user will now be asked to approve it.", isError: false, terminate: true };
 }
 
@@ -53,13 +63,15 @@ export type Action =
   | { kind: "none" }
   | { kind: "ask"; question: string }
   | { kind: "approve"; summary: string }
+  | { kind: "verify" }
   | { kind: "continue"; message: string }
   | { kind: "pause"; reason: string };
 
 /** What to do when a run has settled. */
 export function nextAction(a: ActiveFlow): Action {
-  if (a.phase === "approved" || a.phase === "paused") return { kind: "none" };
+  if (a.phase === "approved" || a.phase === "paused" || a.phase === "complete") return { kind: "none" };
   if (a.pendingQuestion) return { kind: "ask", question: a.pendingQuestion };
+  if (a.phase === "verifying") return { kind: "verify" };
   if (a.phase === "awaiting_approval") return { kind: "approve", summary: a.summary ?? "(no summary)" };
   if (a.mode === "conversation") return { kind: "none" };
   if (a.retries >= MAX_RETRIES) return { kind: "pause", reason: `the agent ended ${MAX_RETRIES} runs in a row without calling stage_done` };
@@ -72,7 +84,7 @@ export function nextAction(a: ActiveFlow): Action {
 export const bumpRetry = (a: ActiveFlow): ActiveFlow => ({ ...a, retries: a.retries + 1 });
 export const pause = (a: ActiveFlow): ActiveFlow => ({ ...a, phase: "paused" });
 export const resume = (a: ActiveFlow): ActiveFlow => ({ ...a, phase: "working", mode: "auto", retries: 0 });
-export const toConversation = (a: ActiveFlow): ActiveFlow => (a.phase === "approved" ? a : { ...a, mode: "conversation", phase: a.phase === "paused" ? "working" : a.phase, retries: 0 });
+export const toConversation = (a: ActiveFlow): ActiveFlow => (a.phase === "approved" || a.phase === "complete" ? a : { ...a, mode: "conversation", phase: a.phase === "paused" ? "working" : a.phase, retries: 0 });
 
 export function recordAnswer(a: ActiveFlow, answer: string): ActiveFlow {
   return { ...a, answers: [...a.answers, { q: a.pendingQuestion ?? "", a: answer }], pendingQuestion: null, retries: 0 };

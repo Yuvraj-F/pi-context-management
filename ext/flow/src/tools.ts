@@ -28,7 +28,8 @@ function planTool(name: string, label: string, description: string, parameters: 
     executionMode: "sequential",
     async execute(_id: string, params: any, _s: unknown, _u: unknown, ctx: Ctx) {
       const a = readState(ctx.cwd).active;
-      if (!a || a.phase === "approved") return noFlow();
+      if (!a || a.phase === "approved" || a.phase === "complete") return noFlow();
+      if (a.stage !== "plan") return text("The plan is fixed during implementation: plan_* tools only work in the plan stage. Code updates item status itself.", { isError: true });
       const dir = join(ctx.cwd, a.dir);
       const r = applyPlanOp(dir, taskTitle(dir, a.slug), name, params ?? {}, op(params ?? {}));
       if (!r.ok) return text(`NOT saved: ${r.message}`, { isError: true });
@@ -58,8 +59,8 @@ export function createTools() {
       async execute(_id: string, params: any, _s: unknown, _u: unknown, ctx: Ctx) {
         const state = readState(ctx.cwd);
         const a = state.active;
-        if (!a || a.phase === "approved") return noFlow();
-        const out = stageDone(a, params ?? {}, params?.done === true ? planStageProblems(ctx.cwd, a) : []);
+        if (!a || a.phase === "approved" || a.phase === "complete") return noFlow();
+        const out = stageDone(a, params ?? {}, params?.done === true && a.stage === "plan" ? planStageProblems(ctx.cwd, a) : []);
         if (out.flow !== a) writeState(ctx.cwd, { ...state, active: out.flow });
         return text(out.text, { isError: out.isError, ...(out.terminate ? { terminate: true } : {}) });
       },
