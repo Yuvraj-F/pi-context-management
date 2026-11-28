@@ -37,16 +37,24 @@ export interface ActiveFlow {
 export interface FlowState {
   version: 1;
   active: ActiveFlow | null;
+  /** efforts set aside by `/flow open <other>`: slug → their saved position (item, round, git branch, ...) */
+  parked: Record<string, ActiveFlow>;
 }
+
+const withDefaults = (a: any): ActiveFlow => ({ item: null, round: 0, failure: null, git: null, ...a });
 
 export function readState(cwd: string): FlowState {
   try {
     const s = JSON.parse(readFileSync(join(cwd, STATE_REL), "utf8"));
-    if (s && s.version === 1) return { version: 1, active: s.active ? { item: null, round: 0, failure: null, git: null, ...s.active } : null };
+    if (s && s.version === 1) {
+      const parked: Record<string, ActiveFlow> = {};
+      for (const [k, v] of Object.entries(s.parked ?? {})) parked[k] = withDefaults(v);
+      return { version: 1, active: s.active ? withDefaults(s.active) : null, parked };
+    }
   } catch {
     // missing or unreadable → empty state
   }
-  return { version: 1, active: null };
+  return { version: 1, active: null, parked: {} };
 }
 
 export function writeState(cwd: string, state: FlowState): void {
@@ -55,6 +63,11 @@ export function writeState(cwd: string, state: FlowState): void {
   const tmp = `${f}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n");
   renameSync(tmp, f);
+}
+
+/** Replace the active effort; parked efforts are kept. */
+export function setActive(cwd: string, active: ActiveFlow | null): void {
+  writeState(cwd, { ...readState(cwd), active });
 }
 
 export function flowDirExists(cwd: string): boolean {

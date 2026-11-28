@@ -11,6 +11,8 @@ efforts as memory tasks); `/cm flow ...` forwards here. No model calls of its ow
 | `/flow plan <goal>` | Start an effort: creates `work/<slug>/` with a README, registers a memory task (if memory is on), creates the branch `effort/<slug>` (if the project dir is a git repo root), starts the **plan stage**. After you approve the plan, the **implement loop** starts by itself |
 | `/flow` | Status |
 | `/flow continue` | Resume a paused flow (in the implement stage: resumes the active item, or picks the next one) |
+| `/flow list` | The efforts in this project (`work/*`): items done/total, stage, active / parked / idle |
+| `/flow open <slug>` | Switch to an effort. The running one is **parked** (item, round and branch are kept in `state.json`); a parked one resumes where it stopped; one with no state (e.g. started before slice 2a) is **adopted**: you confirm its plan counts as approved (else it reopens in the plan stage), are asked for each missing `verify:` check (blank = `review`), and its `effort/<slug>` branch is created or checked out. Needs a clean git tree (commit or stash first) |
 | `/flow done` | Complete a finished effort (every item done): memory task set to done, state cleared, a prompt offers to merge `effort/<slug>` into the branch it started from (nothing is merged unless you say yes) |
 | `/flow off` | Stop the flow (files in `work/`, the effort branch and the memory task are untouched) |
 
@@ -62,7 +64,7 @@ all items done ─▶ phase complete ─▶ `/flow done`
 | Work-item status, order, dependencies | `work/<slug>/plan.md` only (structured; changed only by the `plan_*` tools) |
 | Why (decisions), facts, pitfalls | Memory, task-level files (`memory_*` tools); the README links to them |
 | Effort lifecycle (active/done) | Memory task overview (set by code); no progress is mirrored there |
-| Flow position, pending question, answers | `.pi/flow/state.json` (state only, no content) |
+| Flow position, pending question, answers; parked efforts' positions | `.pi/flow/state.json` (state only, no content) |
 
 Reading order for a continuing effort: the memory index shows the task → its README is the entry point → `plan.md` says what is next. While a flow is active, code injects README, spec excerpt and plan into the prompt, so the agent does not choose what to read.
 
@@ -99,7 +101,7 @@ Direct `write`/`edit`/bash on `plan.md`, `plan-audit.jsonl` and `.pi/flow/` are 
 
 `index.ts` hooks (input, before_agent_start, tool_call, agent_before_settle, `/flow`) · `src/engine.ts` pure state
 transitions · `src/loop.ts` the implement loop (item picking, baseline, verify, commit; user I/O through an interface) ·
-`src/verify.ts` runs a check command · `src/git.ts` effort branch, commits, clean-tree check · `src/done.ts` `/flow done` ·
+`src/verify.ts` runs a check command · `src/git.ts` effort branch, commits, clean-tree check · `src/done.ts` `/flow done` · `src/efforts.ts` `/flow list` / `open` (park, resume, adopt) ·
 `src/stages.ts` stage prompts + context + completion checks · `src/plan.ts` / `graph.ts` / `planfile.ts` plan
 model, graph checks, validated file I/O · `src/state.ts` · `src/task.ts` (creates `work/<slug>/`, registers the memory task) ·
 `src/tools.ts` · `src/lockdown.ts`.
