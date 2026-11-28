@@ -8,10 +8,11 @@ efforts as memory tasks); `/cm flow ...` forwards here. No model calls of its ow
 
 | Command | Effect |
 |---|---|
-| `/flow plan <goal>` | Start an effort: creates `work/<slug>/` with a README, registers a memory task (if memory is on), starts the **plan stage** |
+| `/flow plan <goal>` | Start an effort: creates `work/<slug>/` with a README, registers a memory task (if memory is on), creates the branch `effort/<slug>` (if the project dir is a git repo root), starts the **plan stage**. After you approve the plan, the **implement loop** starts by itself |
 | `/flow` | Status |
-| `/flow continue` | Resume a paused flow |
-| `/flow off` | Stop the flow (files in `work/` and the memory task are untouched) |
+| `/flow continue` | Resume a paused flow (in the implement stage: resumes the active item, or picks the next one) |
+| `/flow done` | Complete a finished effort (every item done): memory task set to done, state cleared, a prompt offers to merge `effort/<slug>` into the branch it started from (nothing is merged unless you say yes) |
+| `/flow off` | Stop the flow (files in `work/`, the effort branch and the memory task are untouched) |
 
 Opt-in: nothing happens until `/flow plan`. Small asks never go through it. `FLOW_UNLOCK=1` lifts the lock-down.
 
@@ -25,6 +26,26 @@ Opt-in: nothing happens until `/flow plan`. Small asks never go through it. `FLO
                        └ run ends without stage_done ─▶ code re-prompts (max 3), then pauses
 ```
 
+After the plan is approved, the implement loop runs one work item at a time. Code owns every step except the coding:
+
+```
+pick item (code: the active one, else the first todo whose deps are done)
+  ├ working tree must be clean (else paused: commit or stash)
+  ├ baseline: run the item's check once. It should FAIL before the work. If it already passes, YOU are asked
+  │   whether that is legitimate (keep it) or the check must change (you type a new one)
+  ├ item → active ─▶ agent implements, then stage_done(done)
+  └ verify (code):
+       command ─ run it; the exit code decides:   pass ─▶ item done ─▶ commit "WI-n: title (verify ok)" ─▶ next item
+                                                  fail ─▶ the output goes back to the agent (3 failed rounds, then you are asked for guidance)
+       review  ─ you see the diff and approve or give feedback (your rejections do not count toward the 3)
+all items done ─▶ phase complete ─▶ `/flow done`
+```
+
+- **The agent's claim never counts.** "Tests pass" is decided by running the command, "committed" by code running git.
+  The plan tools are refused in the implement stage, and `plan.md` is locked, so the agent cannot mark an item done or change its check.
+- **Git** (only when the project dir is a repo root; a project nested inside another repo is left alone): `/flow plan` refuses a
+  dirty tree or a detached HEAD, creates `effort/<slug>`, the approved plan is committed, then one commit per verified item.
+  Local only: no remotes, no forge issues. `main`/the base branch is untouched until you answer yes at `/flow done`.
 - **Stage ≠ turn.** A stage is one or more runs; it ends only when `stage_done` passes validation *and* you approve.
 - **Conversation inside a stage:** a message you type during a stage goes to that stage (the engine stops forcing
   continuation until you `/flow continue`). Stage context (instructions, README, spec, plan, your answers) is rebuilt
@@ -54,9 +75,15 @@ Reading order for a continuing effort: the memory index shows the task → its R
 status: todo            todo | active | done | blocked
 deps: WI-0, WI-2        or "-"
 spec: spec.md#anchor    or "-"
+verify: <shell command> or "review"
 
 <what to do, acceptance criteria>
 ```
+
+`verify` is how the item is checked. A **command** (one line, chain with `&&`) must be able to fail: empty and no-op commands
+(`ls`, `echo`, `true`, `exit 0`, `|| true`) are rejected. `review` is for work no command can check (docs, design choices):
+the user judges the diff. Every item needs one before the plan stage can end, and the approval prompt lists them all.
+It cannot be proven that a command is meaningful; the guards are your approval, the lint, and the baseline run.
 
 List order is build order. Enforced on every change (atomic, audited in `plan-audit.jsonl`, rejected calls change nothing):
 unique `WI-n` ids, dependencies must exist and come **earlier**, no cycles (`src/graph.ts`, no library: it is ~30 lines),
@@ -71,7 +98,9 @@ Direct `write`/`edit`/bash on `plan.md`, `plan-audit.jsonl` and `.pi/flow/` are 
 ## Files
 
 `index.ts` hooks (input, before_agent_start, tool_call, agent_before_settle, `/flow`) · `src/engine.ts` pure state
-transitions · `src/stages.ts` stage prompt + context + completion checks · `src/plan.ts` / `graph.ts` / `planfile.ts` plan
+transitions · `src/loop.ts` the implement loop (item picking, baseline, verify, commit; user I/O through an interface) ·
+`src/verify.ts` runs a check command · `src/git.ts` effort branch, commits, clean-tree check · `src/done.ts` `/flow done` ·
+`src/stages.ts` stage prompts + context + completion checks · `src/plan.ts` / `graph.ts` / `planfile.ts` plan
 model, graph checks, validated file I/O · `src/state.ts` · `src/task.ts` (creates `work/<slug>/`, registers the memory task) ·
 `src/tools.ts` · `src/lockdown.ts`.
 
@@ -85,8 +114,9 @@ and prints the timeline plus the resulting state and files.
 
 ## Roadmap (the engine is generic; stages are data-shaped)
 
-1. **Now:** plan stage, question gate, approval checkpoint.
-2. Per-work-item loop: research → implement → review → repeat → done, each work item a small run with its own gate.
+1. **Done:** plan stage, question gate, approval checkpoint.
+2. **Done (slice 2a):** per-item implement loop: verify command or review, rounds, baseline, effort branch, commit per item, `/flow done`.
+   Next in this slice: a research step before implementing, a research stage that saves what it learns (see memory task `flow`).
 3. Requirements stages (R-IDs with provenance, domain model, user stories, NFRs, as-is/to-be), backlog.
 4. Self-improvement: workflow definitions as data the agent edits only through a controlled stage with a human checkpoint.
 The original rough draft of these stages is recorded in project memory (finding "workflow rough draft"); the `self-improving-workflow` branch has the earlier way-of-working docs.

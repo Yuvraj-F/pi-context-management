@@ -264,3 +264,50 @@ test("wiring: /flow plan creates effort/<slug> in a repo root, refuses a dirty t
   assert.ok(!h.active().includes("stage_done"));
   assert.ok(existsSync(join(cwd, "out.txt")));
 });
+
+test("/flow done: refused until complete; then memory task done, state cleared, merge only when the user says yes", async () => {
+  const run = async (merge: boolean, withMemory: boolean) => {
+    const cwd = repo();
+    if (withMemory) {
+      const { ensureStore } = await import("../../memory/src/init.ts");
+      const { storeRootOf } = await import("../../memory/src/store.ts");
+      ensureStore(storeRootOf(cwd));
+    }
+    const h = fakePi();
+    flow(h.pi);
+    const notes: string[] = [];
+    const ctx: any = { cwd, ui: { notify: (t: string) => void notes.push(t), input: async () => undefined, confirm: async () => merge } };
+    await h.fire("session_start", {}, ctx);
+    await h.commands.get("flow").handler("plan Ship the widget feature", ctx);
+    const dir = join(cwd, "work/ship-the-widget-feature");
+    put(dir, { "spec.md": "# Spec\n\n## Requirements\n\n1. out.txt exists once the work is done\n" });
+    const t = (name: string, params: any) => h.tools.get(name).execute("1", params, undefined, undefined, { cwd });
+    await t("plan_add", { title: "make the file", spec: "spec.md#requirements", verify: "test -f out.txt" });
+    await t("stage_done", { done: true, needs_user_input: false, summary: "plan" });
+    await h.fire("agent_before_settle", { entries: [] }, { ...ctx, ui: { ...ctx.ui, confirm: async () => true } }); // approve
+    await h.commands.get("flow").handler("done", ctx);
+    assert.match(notes.at(-1)!, /not finished/); // item not done yet
+    put(cwd, { "out.txt": "x" });
+    await t("stage_done", { done: true, needs_user_input: false, summary: "done" });
+    await h.fire("agent_before_settle", { entries: [] }, { ...ctx, ui: { ...ctx.ui, confirm: async () => true } });
+    assert.equal(readState(cwd).active?.phase, "complete");
+    await h.commands.get("flow").handler("done", ctx);
+    assert.equal(readState(cwd).active, null);
+    return { cwd, notes };
+  };
+
+  const no = await run(false, true);
+  assert.equal(sh(no.cwd, "branch", "--show-current"), "effort/ship-the-widget-feature");
+  assert.match(no.notes.at(-1)!, /not merged: branch effort\/ship-the-widget-feature kept/);
+  assert.match(no.notes.at(-1)!, /memory task "ship-the-widget-feature" marked done/);
+  const overview = readFileSync(join(no.cwd, ".pi/memory/tasks/ship-the-widget-feature/overview.md"), "utf8");
+  assert.match(overview, /status: done/);
+  assert.match(overview, /Flow effort completed: 1 work item verified/);
+  assert.equal(existsSync(join(no.cwd, "work/ship-the-widget-feature/plan.md")), true); // record kept
+
+  const yes = await run(true, false);
+  assert.equal(sh(yes.cwd, "branch", "--show-current"), "main");
+  assert.match(yes.notes.at(-1)!, /merged effort\/ship-the-widget-feature into main/);
+  assert.match(sh(yes.cwd, "log", "--format=%s", "-1"), /^Merge effort\/ship-the-widget-feature/);
+  assert.equal(existsSync(join(yes.cwd, "out.txt")), true);
+});

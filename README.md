@@ -11,7 +11,7 @@ not in prose.
 | [`context-management/`](ext/context-management/README.md) | The bundle you install: composes the four below and adds the `/cm` router |
 | [`memory/`](ext/memory/README.md) | Project memory in `.pi/memory/`: injected index, deterministic `memory_*` tools, locked direct edits, atomic validated writes |
 | [`workspace/`](ext/workspace/README.md) | Sandbox (no writes outside the project), root README injected into the prompt, README lint |
-| [`flow/`](ext/flow/README.md) | Code-driven workflow engine: stages, gates, an enforced plan, questions routed to you (branch `flow`, not merged) |
+| [`flow/`](ext/flow/README.md) | Code-driven workflow engine: plan stage, then a per-item implement loop with code-run checks and a commit per item (branch `flow`, not merged) |
 | `think/` | After each run only the final answer stays in context; compaction without a model call (see the header of `think/index.ts`) |
 
 ## Install and use

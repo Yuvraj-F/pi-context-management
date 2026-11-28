@@ -70,3 +70,7 @@ export function pendingDiff(cwd: string, maxChars = 3500): string {
   const text = `${stat}\n\n${body}`;
   return text.length > maxChars ? `${text.slice(0, maxChars)}\n… (diff cut; see git diff --cached)` : text;
 }
+
+export const checkout = (cwd: string, branch: string): Ran => git(cwd, ["checkout", "-q", branch]);
+export const mergeNoFf = (cwd: string, branch: string, message: string): Ran => git(cwd, ["merge", "--no-ff", "-m", message, branch]);
+export const mergeAbort = (cwd: string): Ran => git(cwd, ["merge", "--abort"]);
