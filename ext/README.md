@@ -10,7 +10,7 @@ entry point (a default-exported function that receives pi's extension API). You 
 | [`memory/`](memory/README.md) | Project memory in `.pi/memory/`: injected index, deterministic `memory_*` tools, locked direct edits, atomic validated writes | `/memory`, `/backlog` | `ext/memory/install.sh` |
 | `think/` | After each run only the final answer stays in the model's context; compaction without a model call; cleanup of interrupted runs (docs: header comment of `think/index.ts`) | `/think` | `ext/think/install.sh` |
 | [`workspace/`](workspace/README.md) | Sandbox (writes outside the project blocked), root README injected into the prompt, README lint | `/workspace` | none (use the bundle) |
-| [`flow/`](flow/README.md) | Code-driven workflow engine: stages, gates, enforced plan, questions routed to you. Lives on the `flow` branch until merged | `/flow` | none (use the bundle: it imports `../memory`) |
+| [`flow/`](flow/README.md) | Code-driven workflow engine: plan stage, then a per-item implement loop (code-run checks, a commit per item on `effort/<slug>`), questions routed to you, switching between efforts. Lives on the `flow` branch until merged | `/flow` (plan, list, open, continue, done, off) | none (use the bundle: it imports `../memory`) |
 
 None of them calls a model. They hook pi's events (prompt building, tool calls, run boundaries, compaction) and register
 tools and slash commands.
