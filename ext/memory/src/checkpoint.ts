@@ -53,7 +53,7 @@ export function checkpointText(calls: Call[]): string {
     `Changes made this run (recorded by the extension${calls.length > shown.length ? `, last ${shown.length} of ${calls.length}` : ""}):`,
     ...shown.map((c) => `- ${c.name}${c.key ? ` ${c.key}` : ""}`),
     "",
-    "Your final answer stays in your context; tool results do not. Decide what from this run belongs in project memory: the active task's State and Next steps (memory_task), decisions with their reason, pitfalls (symptom → cause → fix), findings, stable facts. Store only what the changes above support: not plans, guesses or things you did not do. Replacing a stored entry first shows you its current text; re-send to save.",
+    "Your work from this run is still in your context, but only your final answers survive after this checkpoint. Decide what belongs in project memory: the active task's State and Next steps (memory_task), decisions with their reason, pitfalls (symptom → cause → fix), findings, stable facts. Store only what a tool result or the user showed you: not plans, guesses or things you did not do. Never record a guess about the environment (\"X is down\", \"the user must start Y\") or an instruction for the user unless you verified it or the user said it. If a stored entry contradicts what you saw this run, correct it. Replacing a stored entry first shows you its current text; re-send to save.",
     'Then reply in one or two lines: what you stored, or "nothing to store".',
   ].join("\n");
 }

@@ -68,6 +68,7 @@ export default function (pi: ExtensionAPI) {
   let lastSnap: Snapshot | null = null;
   const sentPerSig = new Map<string, number>();
   let sentThisPrompt = 0;
+  let checkpointAsked = false; // the end-of-run checkpoint is asked at most once per prompt
 
   pi.on("session_start", (_event, ctx) => {
     toolsOn = null;
@@ -79,6 +80,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("before_agent_start", (event, ctx) => {
     sentThisPrompt = 0;
+    checkpointAsked = false;
     const sections = event.systemPromptOptions.sections;
     const reason = refresh(ctx.cwd);
     if (reason !== null) {
@@ -160,8 +162,9 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_before_settle", (event: any, ctx: any) => {
     try {
       const calls = runCalls;
-      if (calls.length === 0 || memoryWrote || event.outcome !== "completed") return;
-      runCalls = []; // asked once: a continuation (or a new run) starts from an empty record
+      if (calls.length === 0 || memoryWrote || checkpointAsked || event.outcome !== "completed") return;
+      runCalls = [];
+      checkpointAsked = true; // once per prompt: the continuation's own changes do not trigger a second ask
       if (process.env.MEMORY_CHECKPOINT === "0" || inactiveReason(ctx.cwd) !== null) return;
       telemetry(pi, "checkpoint", { calls: calls.length });
       return { entries: [...event.entries, { type: "custom_message", customType: "memory-checkpoint", content: checkpointText(calls), display: true }], continue: true };

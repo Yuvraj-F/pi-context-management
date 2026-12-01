@@ -14,9 +14,12 @@
  *     and self-contained.
  *   - turn_end: for each LLM turn that is NOT a final answer (it called tools),
  *     remember the entry IDs of the assistant message and its tool results.
- *     When a turn IS a final answer (stopReason "stop", text, no tool calls),
- *     return one `context_edit {replacement: null}` per remembered ID. The UI and
+ *   - agent_before_settle: when the run is really over (completed, and no other extension asked for a
+ *     continuation), return one `context_edit {replacement: null}` per remembered ID. The UI and
  *     session file keep everything; only future model context shrinks.
+ *     Collapsing at settle, not at the final answer, keeps the run's thinking and tool calls in context while
+ *     other extensions use the continuation (memory checkpoint, README note) to ask the agent for follow-up
+ *     work. This extension must therefore load after memory and workspace (see context-management/index.ts).
  *
  * Sliding window: besides its own tool turns, a finished run also drops every exchange older than the last
  * PI_THINKER_KEEP (default 2; 0 = keep all), so a long session stays close to a fresh session's context. The memory
@@ -140,18 +143,29 @@ export default function (pi: ExtensionAPI) {
 		staleIds = [];
 		const staleEdits = stale.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null }));
 
-		if (!isFinalAnswer(event.message)) {
-			pendingIds.push(event.messageEntryId, ...(event.toolResultEntryIds ?? []));
-			if (!staleEdits.length) return;
-			if (envBool("PI_THINKER_VERBOSE", false)) ctx.ui?.notify?.(`thinker: dropped ${staleEdits.length} entries of an interrupted run`, "info");
-			return { entries: [...(event.entries ?? []), ...staleEdits] };
+		// Tool-using turns are remembered; the collapse itself waits for agent_before_settle.
+		if (!isFinalAnswer(event.message)) pendingIds.push(event.messageEntryId, ...(event.toolResultEntryIds ?? []));
+		if (!staleEdits.length) return;
+		if (envBool("PI_THINKER_VERBOSE", false)) ctx.ui?.notify?.(`thinker: dropped ${staleEdits.length} entries of an interrupted run`, "info");
+		return { entries: [...(event.entries ?? []), ...staleEdits] };
+	});
+
+	// The run is over: collapse its tool turns (and the exchanges older than the window). Skipped when the run did not
+	// complete (its entries go stale and are dropped at the next run's first turn) or when an earlier boundary handler
+	// asked for a continuation: the next settle collapses the whole run, so the agent keeps its work while it follows up.
+	pi.on("agent_before_settle", async (event: any, ctx: any) => {
+		if (!thinkerEnabled(ctx.cwd)) {
+			pendingIds = [];
+			staleIds = [];
+			return;
 		}
+		if (event.outcome !== "completed" || event.continue) return;
 
 		const targets = pendingIds.filter(Boolean);
 		pendingIds = [];
 		// Whole exchanges older than the window leave the context too (src/window.ts).
 		const old = olderExchangeIds(event.context?.contextEntries ?? [], keepExchanges());
-		const ids = [...new Set([...stale, ...targets, ...old])];
+		const ids = [...new Set([...targets, ...old])];
 		if (ids.length === 0) return; // trivial run: nothing to collapse
 
 		const edits = ids.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null }));

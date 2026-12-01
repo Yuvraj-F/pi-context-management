@@ -116,6 +116,8 @@ test("README lint: missing README, stale README, README touched = fine, skipped 
   assert.ok(msgs([]).includes("readme-big:"));
 });
 
+const settle = (h: ReturnType<typeof fakePi>, ctx: any) => h.fire("agent_before_settle", { entries: [{ type: "custom", customType: "x" }], outcome: "completed" }, ctx);
+
 test("wiring: injects README section, blocks outside writes, notes README at the final answer once per cap", async () => {
   const cwd = tmpProject();
   put(cwd, { "README.md": "# proj\n", "tools/a.py": "", "tools/README.md": "# t\n" });
@@ -143,16 +145,22 @@ test("wiring: injects README section, blocks outside writes, notes README at the
   const mid = { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall" }] };
   await h.fire("tool_result", { toolName: "write", isError: false, input: { path: "tools/a.py" } }, ctx);
   await h.fire("turn_end", { message: mid }, ctx);
-  assert.equal(h.sent.length, 0); // nothing mid-run
   await h.fire("turn_end", { message: final }, ctx);
-  assert.match(h.sent[0].content, /README\.md has not been modified since/);
+  assert.equal(h.sent.length, 0); // nothing sent as a separate message: the note rides on the run's settle
+  const r = await settle(h, ctx);
+  assert.equal(r.continue, true);
+  assert.equal(r.entries[0].type, "custom", "earlier proposals are kept");
+  assert.equal(r.entries[1].customType, "workspace-readme");
+  assert.match(r.entries[1].content, /README\.md has not been modified since/);
+  assert.match(r.entries[1].content, /still in your context/);
 
+  let asked = 1;
   for (let i = 0; i < 3; i++) {
     await h.fire("before_agent_start", { systemPromptOptions: { sections: {} }, messageType: "user", prompt: "x" }, ctx);
     await h.fire("tool_result", { toolName: "write", isError: false, input: { path: "tools/a.py" } }, ctx);
-    await h.fire("turn_end", { message: final }, ctx);
+    if ((await settle(h, ctx)) !== undefined) asked++;
   }
-  assert.equal(h.sent.length, 2); // capped at 2 per finding per session
+  assert.equal(asked, 2); // capped at 2 per finding per session
   mkdirSync(join(cwd, "unused"), { recursive: true });
 });
 
@@ -165,19 +173,27 @@ test("README note: a README edited through bash counts as updated; a note does n
   workspace(h.pi);
   const ctx = { cwd, ui: { notify() {} } };
   await h.fire("session_start", {}, ctx);
-  const final = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] };
 
   // README rewritten through bash after the tracked edit: no note
   await h.fire("tool_result", { toolName: "write", isError: false, input: { path: "tools/a.py" } }, ctx);
   writeFileSync(join(cwd, "tools/README.md"), "# t\nnew\n");
-  await h.fire("turn_end", { message: final }, ctx);
-  assert.equal(h.sent.length, 0);
+  assert.equal(await settle(h, ctx), undefined);
 
-  // README untouched: one note. The run the note starts changes nothing, so the next final answer sends no second note.
+  // README untouched: one note. The continuation changes nothing, so its settle asks nothing more.
   utimesSync(join(cwd, "tools/README.md"), old, old);
   await h.fire("tool_result", { toolName: "write", isError: false, input: { path: "tools/a.py" } }, ctx);
-  await h.fire("turn_end", { message: final }, ctx);
-  assert.equal(h.sent.length, 1);
-  await h.fire("turn_end", { message: final }, ctx);
-  assert.equal(h.sent.length, 1);
+  assert.equal((await settle(h, ctx)).continue, true);
+  assert.equal(await settle(h, ctx), undefined);
+});
+
+test("README note: not asked when the run did not complete", async () => {
+  const cwd = tmpProject();
+  put(cwd, { "README.md": "# proj\n", "tools/a.py": "", "tools/README.md": "# t\n" });
+  utimesSync(join(cwd, "tools/README.md"), new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000));
+  const h = fakePi();
+  workspace(h.pi);
+  const ctx = { cwd, ui: { notify() {} } };
+  await h.fire("session_start", {}, ctx);
+  await h.fire("tool_result", { toolName: "write", isError: false, input: { path: "tools/a.py" } }, ctx);
+  assert.equal(await h.fire("agent_before_settle", { entries: [], outcome: "error" }, ctx), undefined);
 });

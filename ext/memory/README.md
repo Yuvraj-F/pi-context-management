@@ -25,8 +25,10 @@ composes it with `ext/think`. Never load both at once (double registration).
   with the index on every run (`src/taskstate.ts`), so a run builds on what memory records, not on old chat.
 - **End-of-run checkpoint:** the extension records the run's successful changes (write/edit, mutating bash such as
   git commit or redirects, other non-read tools) and memory writes. If the run settles (`agent_before_settle`) with
-  changes and no memory write, it asks once, with the recorded list, what belongs in memory (a `memory-checkpoint`
-  message plus one continuation). `MEMORY_CHECKPOINT=0` turns it off (`src/checkpoint.ts`).
+  changes and no memory write, it asks once per prompt, with the recorded list, what belongs in memory (a
+  `memory-checkpoint` message plus one continuation). The thinker collapses the run only after that continuation, so the
+  agent answers with its thinking and tool calls still in context. The wording tells it to store only what a tool or the
+  user showed it, never guesses about the environment. `MEMORY_CHECKPOINT=0` turns it off (`src/checkpoint.ts`).
 - **Atomic writes:** a tool call builds the new file contents, writes them, lints the whole store and restores the
   previous contents if the write *introduced* a lint failure (pre-existing issues never block). Every call is appended to
   `audit.jsonl`.

@@ -136,6 +136,15 @@ test("checkpoint: a run that changed things without writing memory is asked once
   assert.equal(await h.fire("agent_before_settle", { entries: [], outcome: "completed" }, { cwd }), undefined);
 });
 
+test("checkpoint: asked once per prompt, even when the continuation itself changes things without writing memory", async () => {
+  const { cwd, h } = active();
+  await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, { cwd });
+  assert.equal((await run(h, cwd, [{ name: "write", args: { path: "a.ts" } }])).continue, true);
+  assert.equal(await run(h, cwd, [{ name: "bash", args: { command: "git commit -m x" } }]), undefined); // the continuation's own edits
+  await h.fire("before_agent_start", { systemPromptOptions: { sections: {} } }, { cwd }); // next prompt
+  assert.equal((await run(h, cwd, [{ name: "write", args: { path: "b.ts" } }])).continue, true);
+});
+
 test("checkpoint: not asked when memory was written, when only reads happened, when a call failed, on abort, or when disabled", async () => {
   const { cwd, h } = active();
   assert.equal(await run(h, cwd, [{ name: "write", args: { path: "a" } }, { name: "memory_task", args: {} }]), undefined);

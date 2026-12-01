@@ -15,20 +15,13 @@ import { sandboxBashCheck, sandboxPathCheck } from "./src/sandbox.ts";
 
 const CAP_PER_SIGNATURE = 2; // per distinct finding, per session
 
-/** A completed assistant turn with text and no tool calls = the run's answer. */
-function isFinalAnswer(msg: any): boolean {
-  if (msg?.role !== "assistant" || msg.stopReason !== "stop" || !Array.isArray(msg.content)) return false;
-  const hasTool = msg.content.some((b: any) => b?.type === "toolCall");
-  const hasText = msg.content.some((b: any) => b?.type === "text" && typeof b.text === "string" && b.text.trim() !== "");
-  return !hasTool && hasText;
-}
-
 export default function (pi: ExtensionAPI) {
   // Sandbox lifted by the user: `/workspace unlock` (this session only) or WORKSPACE_UNLOCK=1.
   let unlockedNow = false;
   const unlocked = () => unlockedNow || process.env.WORKSPACE_UNLOCK === "1";
   const touched = new Map<string, number>(); // absolute path -> time (ms) written/edited with write/edit during the current run
   const sent = new Map<string, number>();
+  let askedThisPrompt = false;
 
   pi.on("session_start", () => {
     unlockedNow = false; // a new session starts locked
@@ -38,6 +31,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("before_agent_start", (event, ctx) => {
     touched.clear();
+    askedThisPrompt = false;
     const sections = event.systemPromptOptions.sections;
     let text: string | null = null;
     try {
@@ -91,19 +85,24 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  // After the run's final answer: advisory README notes (each finding at most twice per session). The run is over, so the
-  // touched set is cleared whether or not a note was sent: a run started by a note must not re-flag the earlier run's files.
-  pi.on("turn_end", (event, ctx) => {
+  // When the run is about to settle: advisory README notes (each finding at most twice per session, one ask per prompt).
+  // The note is appended to the run itself and asks for one continuation, so the agent still has its thinking and tool calls
+  // in context when it answers (the thinker collapses the run only after the last settle). The touched set is cleared whether
+  // or not a note was sent, so a continuation does not re-flag the earlier files.
+  pi.on("agent_before_settle", (event: any, ctx) => {
     try {
-      if (!isFinalAnswer((event as any).message)) return;
+      if (event.outcome !== "completed") return;
       const found = readmeFindings(ctx.cwd, new Set(touched.keys()), readmeUpdated(ctx.cwd));
       touched.clear();
+      if (askedThisPrompt) return;
       const fresh = found.filter((f) => (sent.get(`${f.code}|${f.unit}`) ?? 0) < CAP_PER_SIGNATURE);
       if (!fresh.length) return;
+      askedThisPrompt = true;
       for (const f of fresh) sent.set(`${f.code}|${f.unit}`, (sent.get(`${f.code}|${f.unit}`) ?? 0) + 1);
-      pi.sendMessage({ customType: "workspace-readme", content: `README check (advisory, computed from file changes this run):\n${fresh.map((f) => `- ${f.message}`).join("\n")}`, display: true });
+      const content = `README check (advisory, computed from file changes this run):\n${fresh.map((f) => `- ${f.message}`).join("\n")}\nYour work from this run is still in your context. Update the README if what it describes changed; if it is still accurate, reply "README is current".`;
+      return { entries: [...event.entries, { type: "custom_message" as const, customType: "workspace-readme", content, display: true }], continue: true };
     } catch {
-      // lint must never break a turn
+      // lint must never break a run
     }
   });
 

@@ -49,9 +49,12 @@ export default function (pi: ExtensionAPI) {
       return typeof v === "function" ? v.bind(target) : v;
     },
   });
+  // Order matters: boundary handlers (turn_end, agent_before_settle) run in registration order. The thinker collapses a run
+  // only when no earlier handler asked for a continuation, so memory and workspace (their end-of-run checkpoint and README
+  // note) register first and the agent still has its tool calls in context while it answers them.
   memory(proxied);
-  think(proxied);
   workspace(proxied);
+  think(proxied);
   flow(proxied);
 
   /** Run commands with their notifications captured, so several parts can be reported as one message. */

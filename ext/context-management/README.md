@@ -6,7 +6,7 @@ One extension that combines four pieces, each usable on its own:
 |---|---|---|
 | [`../memory`](../memory/README.md) | Project memory in `.pi/memory/`: short rules + generated index in the prompt, deterministic `memory_*` tools, locked direct edits. No model calls. | `/memory` (status), `init`, `on`/`off`, `lock`/`unlock`, `migrate [dry]`; `/backlog` |
 | [`../flow`](../flow/README.md) | Code-driven workflow engine: stages, gates, plan tools with enforced structure, questions routed to you, approval checkpoints. Opt-in per effort. | `/flow plan <goal>`, `continue`, `off` |
-| [`../think`](../think/index.ts) | After each run everything except the final answer is dropped from the model's context, and so is every exchange older than the last two (`PI_THINKER_KEEP`; persisted `context_edit` entries). | `/think` (status), `on`, `off` |
+| [`../think`](../think/index.ts) | After each run (once it has settled, including any end-of-run follow-up) everything except the final answer is dropped from the model's context, and so is every exchange older than the last two (`PI_THINKER_KEEP`; persisted `context_edit` entries). | `/think` (status), `on`, `off` |
 | [`../workspace`](../workspace/README.md) | Sandbox (writes outside the project blocked, reads allowed), root README injected into the prompt, advisory README lint. No model calls. | `/workspace` (status), `lock`/`unlock` |
 
 ## Router: `/context-management` (alias `/cm`)
@@ -43,3 +43,7 @@ Interplay: tool calls and results from `memory_*` are collapsed by the thinker l
 accumulate in the main context — only the final answer does. The durable record is memory: the index and the active
 tasks' State/Next steps are in the prompt on every run, memory writes of the replacing tools are read-before-write, and
 a run that changed things without writing memory is asked once at the end what to store.
+
+Order matters: the end-of-run checkpoint (memory) and README note (workspace) are `agent_before_settle` continuations in
+the same run, and the thinker collapses the run only at a settle where no earlier handler asked to continue. `index.ts`
+therefore registers memory, workspace, think, flow in that order; keep think after memory and workspace.

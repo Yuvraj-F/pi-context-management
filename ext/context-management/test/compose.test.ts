@@ -1,6 +1,6 @@
 // context-management composes the standalones and routes /cm. Run: node --test ext/context-management/test/
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fakePi, tmpProject } from "../../memory/test/helpers.ts";
@@ -101,4 +101,52 @@ test("with the thinker on, sections from every part reach the prompt (no handler
   } finally {
     delete process.env.PI_THINKER;
   }
+});
+
+test("end of run: memory checkpoint and README note ride on the run; the thinker collapses only at the last settle", async () => {
+  const { cwd, h, ctx, cm } = setup();
+  await h.fire("session_start", {}, ctx);
+  await cm("init");
+  writeFileSync(join(cwd, "README.md"), "# p\n");
+  mkdirSync(join(cwd, "tools"), { recursive: true });
+  writeFileSync(join(cwd, "tools/a.py"), "");
+  writeFileSync(join(cwd, "tools/README.md"), "# t\n");
+  const old = new Date(Date.now() - 3600_000);
+  utimesSync(join(cwd, "tools/README.md"), old, old);
+
+  // boundary handlers run in registration order and see the proposal so far, as pi's emitBoundary does
+  const boundary = async (name: string, event: any) => {
+    let state = { entries: [] as any[], continue: false };
+    for (const handler of h.handlers.get(name) ?? []) {
+      const r = await handler({ ...event, ...state }, ctx);
+      if (r?.entries) state.entries = r.entries;
+      if (r?.continue !== undefined) state.continue = r.continue;
+    }
+    return state;
+  };
+  const toolTurn = { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall" }] };
+  const finalTurn = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] };
+
+  await h.fire("before_agent_start", { systemPromptOptions: { sections: {} }, messageType: "user", prompt: "x" }, ctx);
+  await h.fire("agent_start", {}, ctx);
+  await h.fire("tool_execution_start", { toolCallId: "t1", toolName: "write", args: { path: "tools/a.py" } }, ctx);
+  await h.fire("tool_result", { toolName: "write", isError: false, input: { path: "tools/a.py" } }, ctx);
+  await h.fire("tool_execution_end", { toolCallId: "t1", toolName: "write", isError: false }, ctx);
+  await boundary("turn_end", { message: toolTurn, messageEntryId: "c1", toolResultEntryIds: ["r1"] });
+  await boundary("turn_end", { message: finalTurn, messageEntryId: "a1", toolResultEntryIds: [] });
+
+  const first = await boundary("agent_before_settle", { outcome: "completed" });
+  assert.equal(first.continue, true);
+  assert.deepEqual(first.entries.map((e: any) => e.customType), ["memory-checkpoint", "workspace-readme"]);
+  assert.ok(!first.entries.some((e: any) => e.type === "context_edit"), "the run's tool calls stay in context during the follow-up");
+
+  // the continuation: the agent answers the follow-ups, then the run settles for real
+  await h.fire("agent_start", {}, ctx);
+  await h.fire("tool_execution_start", { toolCallId: "t2", toolName: "memory_task", args: {} }, ctx);
+  await h.fire("tool_execution_end", { toolCallId: "t2", toolName: "memory_task", isError: false }, ctx);
+  await boundary("turn_end", { message: toolTurn, messageEntryId: "c2", toolResultEntryIds: ["r2"] });
+  await boundary("turn_end", { message: finalTurn, messageEntryId: "a2", toolResultEntryIds: [] });
+  const last = await boundary("agent_before_settle", { outcome: "completed" });
+  assert.equal(last.continue, false);
+  assert.deepEqual(last.entries.map((e: any) => e.targetId), ["c1", "r1", "c2", "r2"]);
 });

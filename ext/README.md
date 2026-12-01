@@ -8,7 +8,7 @@ entry point (a default-exported function that receives pi's extension API). You 
 |---|---|---|---|
 | [`context-management/`](context-management/README.md) | The bundle. Calls the four extensions below and adds the `/cm` router (combined status, `init`, `lock`/`unlock`, forwarding) | `/cm`, `/context-management` | `bash ext/context-management/install.sh` |
 | [`memory/`](memory/README.md) | Project memory in `.pi/memory/`: injected index, deterministic `memory_*` tools, locked direct edits, atomic validated writes | `/memory`, `/backlog` | `ext/memory/install.sh` |
-| `think/` | After each run only the final answer stays in the model's context, and only the last 2 exchanges (`PI_THINKER_KEEP`); compaction without a model call; cleanup of interrupted runs (docs: header comment of `think/index.ts`) | `/think` | `ext/think/install.sh` |
+| `think/` | After each run only the final answer stays in the model's context (collapsed once the run has settled), and only the last 2 exchanges (`PI_THINKER_KEEP`); compaction without a model call; cleanup of interrupted runs (docs: header comment of `think/index.ts`) | `/think` | `ext/think/install.sh` |
 | [`workspace/`](workspace/README.md) | Sandbox (writes outside the project blocked), root README injected into the prompt, README lint | `/workspace` | none (use the bundle) |
 | [`flow/`](flow/README.md) | Code-driven workflow engine: plan stage, then a per-item implement loop (code-run checks, a commit per item on `effort/<slug>`; creates the repo when the project has none), questions you answer in the normal input (never a blocking dialog), switching between efforts. Lives on the `flow` branch until merged | `/flow` (plan, list, open, continue, done, off) | none (use the bundle: it imports `../memory`) |
 

@@ -62,6 +62,7 @@ const ctxOf = (cwd: string) => ({ cwd, ui: { notify() {} } });
 const turn = (message: any, id: string, results: string[] = [], entries: any[] = []) => ({ message, messageEntryId: id, toolResultEntryIds: results, entries });
 const finalMsg = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] };
 const toolMsg = { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall" }] };
+const settle = (extra: any = {}) => ({ entries: [], outcome: "completed", continue: false, ...extra });
 
 test("thinker rules go in a prompt section and never replace the system prompt; off removes the section", async () => {
   const off = enable();
@@ -88,7 +89,47 @@ test("normal run: tool turns collapse at the final answer", async () => {
     const ctx = ctxOf(tmpProject());
     await h.fire("before_agent_start", start(), ctx);
     assert.equal(await h.fire("turn_end", turn(toolMsg, "c1", ["r1"]), ctx), undefined);
-    const r = await h.fire("turn_end", turn(finalMsg, "a1"), ctx);
+    assert.equal(await h.fire("turn_end", turn(finalMsg, "a1"), ctx), undefined); // the final answer alone collapses nothing
+    const r = await h.fire("agent_before_settle", settle(), ctx);
+    assert.deepEqual(r.entries.map((e: any) => e.targetId), ["c1", "r1"]);
+  } finally {
+    off();
+  }
+});
+
+test("a continuation requested by an earlier handler keeps the run in context; the next settle collapses all of it", async () => {
+  const off = enable();
+  try {
+    const h = fakePi();
+    think(h.pi);
+    const ctx = ctxOf(tmpProject());
+    await h.fire("before_agent_start", start(), ctx);
+    await h.fire("turn_end", turn(toolMsg, "c1", ["r1"]), ctx);
+    await h.fire("turn_end", turn(finalMsg, "a1"), ctx);
+    const checkpoint = { type: "custom_message", customType: "memory-checkpoint" };
+    assert.equal(await h.fire("agent_before_settle", settle({ entries: [checkpoint], continue: true }), ctx), undefined);
+    await h.fire("agent_start", {}, ctx); // the continuation: no before_agent_start
+    await h.fire("turn_end", turn(toolMsg, "c2", ["r2"]), ctx);
+    await h.fire("turn_end", turn(finalMsg, "a2"), ctx);
+    const r = await h.fire("agent_before_settle", settle({ entries: [checkpoint] }), ctx);
+    assert.deepEqual(r.entries.slice(1).map((e: any) => e.targetId), ["c1", "r1", "c2", "r2"]);
+    assert.equal(r.entries[0], checkpoint);
+  } finally {
+    off();
+  }
+});
+
+test("a run that did not complete is not collapsed at settle; its entries go stale", async () => {
+  const off = enable();
+  try {
+    const h = fakePi();
+    think(h.pi);
+    const ctx = ctxOf(tmpProject());
+    await h.fire("before_agent_start", start(), ctx);
+    await h.fire("turn_end", turn(toolMsg, "c1", ["r1"]), ctx);
+    assert.equal(await h.fire("agent_before_settle", settle({ outcome: "error" }), ctx), undefined);
+    await h.fire("before_agent_start", start(), ctx);
+    const r = await h.fire("turn_end", turn(finalMsg, "a2"), ctx); // next run's first turn: leftovers dropped even when it is a final answer
     assert.deepEqual(r.entries.map((e: any) => e.targetId), ["c1", "r1"]);
   } finally {
     off();
@@ -108,7 +149,8 @@ test("interrupted run: leftovers are dropped at the next run's first turn_end, w
     assert.match(next.systemPromptOptions.sections.thinker, /previous run was interrupted/);
     const r = await h.fire("turn_end", turn(toolMsg, "c2", ["r2"]), ctx); // new run, first turn (not final)
     assert.deepEqual(r.entries.map((e: any) => e.targetId), ["c1", "r1"]); // old run gone, new run's entries kept for now
-    const fin = await h.fire("turn_end", turn(finalMsg, "a2"), ctx);
+    await h.fire("turn_end", turn(finalMsg, "a2"), ctx);
+    const fin = await h.fire("agent_before_settle", settle(), ctx);
     assert.deepEqual(fin.entries.map((e: any) => e.targetId), ["c2", "r2"]);
     const again = start();
     await h.fire("before_agent_start", again, ctx);
@@ -150,7 +192,8 @@ test("after a thinker compaction, pending ids that left the context are not coll
     const b: Entry[] = [user("u2", "q"), call("c1", "read", { path: "a" }), result("r1", "x"), call("c2", "read", { path: "b" }), result("r2", "y")];
     await h.fire("session_before_compact", { reason: "threshold", branchEntries: b, preparation: { tokensBefore: 1 } }, ctx); // drops u2, c1, r1
     await h.fire("session_compact", { fromExtension: true }, ctx);
-    const fin = await h.fire("turn_end", turn(finalMsg, "a1"), ctx);
+    await h.fire("turn_end", turn(finalMsg, "a1"), ctx);
+    const fin = await h.fire("agent_before_settle", settle(), ctx);
     assert.deepEqual(fin.entries.map((e: any) => e.targetId), ["c2", "r2"]);
   } finally {
     off();
@@ -183,7 +226,7 @@ test("window: system-role entries (pi's per-run prompt sections) are never retur
   assert.deepEqual(olderExchangeIds(ctx, 1), ["u1", "c1", "r1", "a1", "u2", "c2", "r2", "a2"]);
 });
 
-test("thinker: at a final answer the exchanges older than the window leave the context with the run's tool turns (PI_THINKER_KEEP)", async () => {
+test("thinker: at settle the exchanges older than the window leave the context with the run's tool turns (PI_THINKER_KEEP)", async () => {
   const off = enable();
   try {
     const h = fakePi();
@@ -192,11 +235,13 @@ test("thinker: at a final answer the exchanges older than the window leave the c
     await h.fire("before_agent_start", start(), ctx);
     await h.fire("turn_end", turn(toolMsg, "c3", ["r3"]), ctx);
     const context = { contextEntries: [...ex(1), ...ex(2), pe(user("u3", "q")), pe(call("c3", "read", {})), pe(result("r3", "x")), pe(final("a3", "a"))] };
-    const r = await h.fire("turn_end", { ...turn(finalMsg, "a3"), context }, ctx);
+    await h.fire("turn_end", turn(finalMsg, "a3"), ctx);
+    const r = await h.fire("agent_before_settle", settle({ context }), ctx);
     assert.deepEqual(r.entries.map((e: any) => e.targetId).sort(), ["a1", "c1", "c3", "r1", "r3", "u1"]);
     process.env.PI_THINKER_KEEP = "0";
     await h.fire("before_agent_start", start(), ctx);
-    const none = await h.fire("turn_end", { ...turn(finalMsg, "a4"), context }, ctx);
+    await h.fire("turn_end", turn(finalMsg, "a4"), ctx);
+    const none = await h.fire("agent_before_settle", settle({ context }), ctx);
     assert.equal(none, undefined);
   } finally {
     delete process.env.PI_THINKER_KEEP;
