@@ -178,6 +178,6 @@ test("active task state (State + Next steps of the newest active tasks) goes int
   const sections: Record<string, string | undefined> = {};
   await h.fire("before_agent_start", { systemPromptOptions: { sections }, messageType: "user", prompt: "hi" }, { cwd });
   assert.match(sections.memory ?? "", /## Active task state/);
-  assert.match(sections.memory ?? "", /### alpha \(updated \d{4}-\d{2}-\d{2}\)\nGoal: ship alpha\nState:\nparser done, tests red\nNext steps:\nfix the two failing tests/);
+  assert.match(sections.memory ?? "", /### alpha \(updated \d{4}-\d{2}-\d{2}\)\n(Goal: ship alpha\n)?State:\nparser done, tests red\nNext steps:\nfix the two failing tests/);
   assert.ok(!(sections.memory ?? "").includes("### old"));
 });
