@@ -1,6 +1,6 @@
 // Sandbox, README injection and lint, wiring. Run: node --test ext/workspace/test/
 import assert from "node:assert/strict";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fakePi, put, tmpProject } from "../../memory/test/helpers.ts";
@@ -110,6 +110,7 @@ test("README lint: missing README, stale README, README touched = fine, skipped 
 test("wiring: injects README section, blocks outside writes, notes README at the final answer once per cap", async () => {
   const cwd = tmpProject();
   put(cwd, { "README.md": "# proj\n", "tools/a.py": "", "tools/README.md": "# t\n" });
+  utimesSync(join(cwd, "tools/README.md"), new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000)); // README is old
   const h = fakePi();
   workspace(h.pi);
   const ctx = { cwd, ui: { notify() {} } };
@@ -135,7 +136,7 @@ test("wiring: injects README section, blocks outside writes, notes README at the
   await h.fire("turn_end", { message: mid }, ctx);
   assert.equal(h.sent.length, 0); // nothing mid-run
   await h.fire("turn_end", { message: final }, ctx);
-  assert.match(h.sent[0].content, /not its README\.md/);
+  assert.match(h.sent[0].content, /README\.md has not been modified since/);
 
   for (let i = 0; i < 3; i++) {
     await h.fire("before_agent_start", { systemPromptOptions: { sections: {} }, messageType: "user", prompt: "x" }, ctx);
@@ -144,4 +145,30 @@ test("wiring: injects README section, blocks outside writes, notes README at the
   }
   assert.equal(h.sent.length, 2); // capped at 2 per finding per session
   mkdirSync(join(cwd, "unused"), { recursive: true });
+});
+
+test("README note: a README edited through bash counts as updated; a note does not re-flag the earlier run's files", async () => {
+  const cwd = tmpProject();
+  put(cwd, { "README.md": "# proj\n", "tools/a.py": "", "tools/README.md": "# t\n" });
+  const old = new Date(Date.now() - 3600_000);
+  utimesSync(join(cwd, "tools/README.md"), old, old);
+  const h = fakePi();
+  workspace(h.pi);
+  const ctx = { cwd, ui: { notify() {} } };
+  await h.fire("session_start", {}, ctx);
+  const final = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] };
+
+  // README rewritten through bash after the tracked edit: no note
+  await h.fire("tool_result", { toolName: "write", isError: false, input: { path: "tools/a.py" } }, ctx);
+  writeFileSync(join(cwd, "tools/README.md"), "# t\nnew\n");
+  await h.fire("turn_end", { message: final }, ctx);
+  assert.equal(h.sent.length, 0);
+
+  // README untouched: one note. The run the note starts changes nothing, so the next final answer sends no second note.
+  utimesSync(join(cwd, "tools/README.md"), old, old);
+  await h.fire("tool_result", { toolName: "write", isError: false, input: { path: "tools/a.py" } }, ctx);
+  await h.fire("turn_end", { message: final }, ctx);
+  assert.equal(h.sent.length, 1);
+  await h.fire("turn_end", { message: final }, ctx);
+  assert.equal(h.sent.length, 1);
 });

@@ -6,10 +6,11 @@
  *   /workspace          status
  * Escape hatch: `/workspace unlock` (session) or WORKSPACE_UNLOCK=1 lifts the sandbox. See README.md.
  */
-import { resolve } from "node:path";
+import { statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { buildReadmeSection, README_CAP_BYTES } from "./src/readme.ts";
-import { readmeFindings } from "./src/readmelint.ts";
+import { readmeFindings, unitOf } from "./src/readmelint.ts";
 import { sandboxBashCheck, sandboxPathCheck } from "./src/sandbox.ts";
 
 const CAP_PER_SIGNATURE = 2; // per distinct finding, per session
@@ -26,7 +27,7 @@ export default function (pi: ExtensionAPI) {
   // Sandbox lifted by the user: `/workspace unlock` (this session only) or WORKSPACE_UNLOCK=1.
   let unlockedNow = false;
   const unlocked = () => unlockedNow || process.env.WORKSPACE_UNLOCK === "1";
-  const touched = new Set<string>(); // absolute paths written/edited during the current run
+  const touched = new Map<string, number>(); // absolute path -> time (ms) written/edited with write/edit during the current run
   const sent = new Map<string, number>();
 
   pi.on("session_start", () => {
@@ -69,20 +70,38 @@ export default function (pi: ExtensionAPI) {
     try {
       if (event.isError || (event.toolName !== "write" && event.toolName !== "edit")) return;
       const path = (event.input as { path?: unknown })?.path;
-      if (typeof path === "string") touched.add(resolve(ctx.cwd, path.replace(/^@/, "")));
+      if (typeof path === "string") {
+        const abs = resolve(ctx.cwd, path.replace(/^@/, ""));
+        if (!touched.has(abs)) touched.set(abs, Date.now());
+      }
     } catch {
       // tracking must never break a turn
     }
   });
 
-  // After the run's final answer: advisory README notes (each finding at most twice per session).
+  // A unit's README counts as updated when it was modified on disk after the unit's first tracked file change in this run
+  // (covers READMEs edited through bash, which write/edit tracking cannot see).
+  const readmeUpdated = (cwd: string) => (unit: string) => {
+    try {
+      let first = Infinity;
+      for (const [abs, at] of touched) if (unitOf(cwd, abs) === unit) first = Math.min(first, at);
+      return statSync(join(cwd, unit, "README.md")).mtimeMs >= first - 1000;
+    } catch {
+      return false;
+    }
+  };
+
+  // After the run's final answer: advisory README notes (each finding at most twice per session). The run is over, so the
+  // touched set is cleared whether or not a note was sent: a run started by a note must not re-flag the earlier run's files.
   pi.on("turn_end", (event, ctx) => {
     try {
       if (!isFinalAnswer((event as any).message)) return;
-      const fresh = readmeFindings(ctx.cwd, touched).filter((f) => (sent.get(`${f.code}|${f.unit}`) ?? 0) < CAP_PER_SIGNATURE);
+      const found = readmeFindings(ctx.cwd, new Set(touched.keys()), readmeUpdated(ctx.cwd));
+      touched.clear();
+      const fresh = found.filter((f) => (sent.get(`${f.code}|${f.unit}`) ?? 0) < CAP_PER_SIGNATURE);
       if (!fresh.length) return;
       for (const f of fresh) sent.set(`${f.code}|${f.unit}`, (sent.get(`${f.code}|${f.unit}`) ?? 0) + 1);
-      pi.sendMessage({ customType: "workspace-readme", content: `README check:\n${fresh.map((f) => `- ${f.message}`).join("\n")}`, display: true });
+      pi.sendMessage({ customType: "workspace-readme", content: `README check (advisory, computed from file changes this run):\n${fresh.map((f) => `- ${f.message}`).join("\n")}`, display: true });
     } catch {
       // lint must never break a turn
     }

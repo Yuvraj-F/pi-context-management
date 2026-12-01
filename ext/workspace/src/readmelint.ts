@@ -22,8 +22,11 @@ export function unitOf(cwd: string, abs: string): string | null {
   return isSkippedDir(parts[0]) ? null : parts[0];
 }
 
-/** `touched` = absolute paths written or edited during the run. */
-export function readmeFindings(cwd: string, touched: Set<string>): Finding[] {
+/**
+ * `touched` = absolute paths written or edited during the run. `readmeUpdated(unit)` (optional) says whether the unit's README
+ * changed on disk since its files were touched, so a README edited through bash counts as updated.
+ */
+export function readmeFindings(cwd: string, touched: Set<string>, readmeUpdated?: (unit: string) => boolean): Finding[] {
   const byUnit = new Map<string, { readme: boolean; other: boolean }>();
   for (const abs of touched) {
     const unit = unitOf(cwd, abs);
@@ -40,8 +43,8 @@ export function readmeFindings(cwd: string, touched: Set<string>): Finding[] {
     const readme = join(cwd, unit, README_NAME);
     if (!existsSync(readme)) {
       if (t.other) out.push({ code: "no-readme", unit, message: `${where} has no README.md. Add one that explains what it is and how to use it, enough to use it without reading the code.` });
-    } else if (t.other && !t.readme && unit !== "") {
-      out.push({ code: "readme-stale", unit, message: `You changed files in ${where} but not its README.md. Update it if usage, layout or behavior changed.` });
+    } else if (t.other && !t.readme && unit !== "" && !readmeUpdated?.(unit)) {
+      out.push({ code: "readme-stale", unit, message: `You changed files in ${where} and its README.md has not been modified since. Update it if usage, layout or behavior changed; if nothing it describes changed, ignore this.` });
     }
   }
   const root = join(cwd, README_NAME);
