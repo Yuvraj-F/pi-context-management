@@ -56,3 +56,20 @@ export function check(command: string, patterns: Pattern[]): string | null {
   }
   return null;
 }
+
+export const SUBCOMMANDS = ["list", "add", "rm", "off"];
+
+// Completions for /guard. pi replaces the whole argument text with item.value, so values carry the subcommand.
+export function completions(argText: string, user: Pattern[]): { value: string; label: string }[] | null {
+  const m = argText.match(/^(\S*)(\s+(.*))?$/s);
+  const sub = m?.[1] ?? "";
+  let items: string[];
+  if (!m?.[2]) items = SUBCOMMANDS.filter((s) => s.startsWith(sub));
+  else {
+    const rest = m[3] ?? "";
+    const ids = sub === "rm" ? user.filter((p) => !DEFAULTS.some((d) => d.id === p.id)).map((p) => p.id)
+      : sub === "off" ? DEFAULTS.filter((d) => !user.some((p) => p.id === d.id && p.disabled)).map((d) => d.id) : [];
+    items = ids.filter((i) => i.startsWith(rest)).map((i) => `${sub} ${i}`);
+  }
+  return items.length ? items.map((v) => ({ value: v, label: v })) : null;
+}

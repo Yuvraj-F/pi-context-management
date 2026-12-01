@@ -3,7 +3,7 @@
  * Defaults in guard.ts; user additions in ~/.pi/agent/bash-guard.json. `/guard` lists/adds/removes. See README.md.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { check, configPath, DEFAULTS, effective, loadUser, saveUser } from "./guard.ts";
+import { check, configPath, DEFAULTS, completions, effective, loadUser, saveUser } from "./guard.ts";
 
 export default function (pi: ExtensionAPI) {
   pi.on("tool_call", (event) => {
@@ -20,6 +20,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerCommand("guard", {
     description: "bash-guard: /guard [list] | add <regex> -- <reason> | rm <id> | off <default-id>",
+    getArgumentCompletions: (prefix: string) => completions(prefix, loadUser()),
     handler: async (args, ctx) => {
       const say = (m: string) => ctx.ui.notify(m, "info");
       const [sub = "list", ...rest] = (args ?? "").trim().split(/\s+/);

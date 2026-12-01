@@ -20,3 +20,12 @@ test("user patterns extend; disabled defaults are off; bad regex ignored", () =>
   assert.equal(check("find /", off), null);
   assert.equal(check("x", [{ id: "b", regex: "(", reason: "r" }]), null);
 });
+
+import { completions } from "../guard.ts";
+test("completions", () => {
+  assert.deepEqual(completions("a", [])?.map((i) => i.value), ["add"]);
+  assert.equal(completions("zz", []), null);
+  assert.ok(completions("off ", [])?.some((i) => i.value === `off ${DEFAULTS[0].id}`));
+  assert.deepEqual(completions("rm u", [{ id: "user-1", regex: "x", reason: "r" }])?.map((i) => i.value), ["rm user-1"]);
+  assert.equal(completions("rm ", []), null);
+});
