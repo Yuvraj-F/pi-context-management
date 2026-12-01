@@ -11,6 +11,8 @@ export interface ContextEntry {
 	messages?: unknown[];
 }
 
+const EDITABLE_ROLES = new Set(["user", "assistant", "toolResult"]);
+
 /**
  * Ids (message and custom_message entries still visible in context) of every exchange older than the last `keep`.
  * An exchange starts at a user prompt and runs to the next one. Entries before the first prompt (the kept tail of a
@@ -23,6 +25,8 @@ export function olderExchangeIds(contextEntries: ContextEntry[], keep: number): 
 	for (const pe of contextEntries) {
 		const e = pe?.sourceEntry;
 		if (!e?.id || !pe.messages?.length) continue;
+		// pi only accepts context edits on these; a system-role entry (the run's prompt sections) is rejected as "does not contribute editable model content" and voids the whole edit
+		if (e.type === "message" && !EDITABLE_ROLES.has(e.message?.role)) continue;
 		if (e.type === "message" && e.message?.role === "user") exchanges.push([e.id]);
 		else if (e.type === "message" || e.type === "custom_message") (exchanges.length ? exchanges[exchanges.length - 1] : lead).push(e.id);
 	}
