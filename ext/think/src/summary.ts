@@ -13,6 +13,8 @@ export interface Entry {
 	type: string;
 	id: string;
 	message?: any;
+	/** context_edit entries: the entry they remove from the model's context. */
+	targetId?: string;
 }
 
 export interface ThinkerSummary {
@@ -64,7 +66,9 @@ const approxTokens = (e: Entry) => Math.ceil(JSON.stringify(e.message ?? "").len
 
 /** Returns null when the default compaction should run instead. */
 export function buildThinkerSummary(branch: Entry[]): ThinkerSummary | null {
-	const msgs = branch.filter((e) => e.type === "message" && e.message);
+	const dropped = new Set(branch.filter((e) => e.type === "context_edit" && e.targetId).map((e) => e.targetId));
+	// Exchanges the sliding window already dropped must not come back through the summary.
+	const msgs = branch.filter((e) => e.type === "message" && e.message && !dropped.has(e.id));
 	let lastAssistant = -1;
 	branch.forEach((e, i) => {
 		if (e.type === "message" && e.message?.role === "assistant") lastAssistant = i;

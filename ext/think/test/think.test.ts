@@ -156,3 +156,50 @@ test("after a thinker compaction, pending ids that left the context are not coll
     off();
   }
 });
+
+// ---- sliding window ----
+import { olderExchangeIds } from "../src/window.ts";
+
+const pe = (e: any, visible = true) => ({ sourceEntry: e, messages: visible ? [e.message ?? {}] : [] });
+const ex = (n: number) => [pe(user(`u${n}`, "q")), pe(call(`c${n}`, "read", {})), pe(result(`r${n}`, "x")), pe(final(`a${n}`, "ans"))];
+
+test("window: exchanges older than the last `keep` are returned whole; fewer than keep → nothing", () => {
+  const ctx = [...ex(1), ...ex(2), ...ex(3)];
+  assert.deepEqual(olderExchangeIds(ctx, 2), ["u1", "c1", "r1", "a1"]);
+  assert.deepEqual(olderExchangeIds(ctx, 3), []);
+  assert.deepEqual(olderExchangeIds(ctx, 1), ["u1", "c1", "r1", "a1", "u2", "c2", "r2", "a2"]);
+  assert.deepEqual(olderExchangeIds(ctx, 0), []);
+});
+
+test("window: entries already out of context are skipped; a compaction's kept tail goes with the first dropped exchange; custom messages stay with their exchange", () => {
+  const ctx = [pe(call("tail", "read", {})), pe(result("tailr", "x")), pe(user("u1", "q")), pe(final("a1", "a"), false), pe({ type: "custom_message", id: "cm1", message: { role: "user" } }), ...ex(2), ...ex(3)];
+  assert.deepEqual(olderExchangeIds(ctx, 2), ["tail", "tailr", "u1", "cm1"]);
+});
+
+test("thinker: at a final answer the exchanges older than the window leave the context with the run's tool turns (PI_THINKER_KEEP)", async () => {
+  const off = enable();
+  try {
+    const h = fakePi();
+    think(h.pi);
+    const ctx = ctxOf(tmpProject());
+    await h.fire("before_agent_start", start(), ctx);
+    await h.fire("turn_end", turn(toolMsg, "c3", ["r3"]), ctx);
+    const context = { contextEntries: [...ex(1), ...ex(2), pe(user("u3", "q")), pe(call("c3", "read", {})), pe(result("r3", "x")), pe(final("a3", "a"))] };
+    const r = await h.fire("turn_end", { ...turn(finalMsg, "a3"), context }, ctx);
+    assert.deepEqual(r.entries.map((e: any) => e.targetId).sort(), ["a1", "c1", "c3", "r1", "r3", "u1"]);
+    process.env.PI_THINKER_KEEP = "0";
+    await h.fire("before_agent_start", start(), ctx);
+    const none = await h.fire("turn_end", { ...turn(finalMsg, "a4"), context }, ctx);
+    assert.equal(none, undefined);
+  } finally {
+    delete process.env.PI_THINKER_KEEP;
+    off();
+  }
+});
+
+test("summary: exchanges the window already dropped do not come back through the compaction summary", () => {
+  const b: Entry[] = [user("u1", "OLD-PROMPT"), final("a1", "OLD-ANSWER"), user("u2", "new"), final("a2", "new answer"), { type: "context_edit", id: "e1", targetId: "u1" }, { type: "context_edit", id: "e2", targetId: "a1" }, user("u3", "current"), call("c", "read", { path: "x" })];
+  const r = buildThinkerSummary(b)!;
+  assert.ok(!r.summary.includes("OLD-PROMPT") && !r.summary.includes("OLD-ANSWER"));
+  assert.match(r.summary, /new answer/);
+});

@@ -18,6 +18,10 @@
  *     return one `context_edit {replacement: null}` per remembered ID. The UI and
  *     session file keep everything; only future model context shrinks.
  *
+ * Sliding window: besides its own tool turns, a finished run also drops every exchange older than the last
+ * PI_THINKER_KEEP (default 2; 0 = keep all), so a long session stays close to a fresh session's context. The memory
+ * extension supplies the durable record (index + active task state) in the system prompt (src/window.ts).
+ *
  * No report tool, no child process, no extra LLM request.
  *
  * Interrupted runs: if a run is aborted or errors there is no final answer, so its
@@ -38,6 +42,7 @@ import { mkdirSync, existsSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { buildThinkerSummary, isFinalAnswer } from "./src/summary.ts";
+import { olderExchangeIds } from "./src/window.ts";
 
 const THINKER_RULES = `
 
@@ -45,12 +50,19 @@ const THINKER_RULES = `
 Work exactly as you normally would: use tools and narrate progress as you go.
 Your FINAL message of each request (the one with no tool calls) is the only part of the work you will remember afterwards: once you finish, all earlier tool calls, tool results and intermediate messages are dropped from your context.
 So make the final message a complete, self-contained answer. Include every fact, file path, decision, command result and caveat that later turns will need, and do not refer to "above" or to earlier messages.
+Older requests and answers are dropped as well, keeping only the last few. Anything that must outlive them belongs in project memory (if you have memory tools) or in files, and your answer must say only what you actually did this run.
 `;
 
 function envBool(name: string, fallback: boolean): boolean {
 	const v = process.env[name];
 	if (v === undefined || v === "") return fallback;
 	return ["1", "true", "yes", "on"].includes(v.toLowerCase());
+}
+
+/** How many of the latest exchanges (prompt + final answer) stay in context; older ones are dropped. 0 keeps all. */
+function keepExchanges(): number {
+	const n = Number(process.env.PI_THINKER_KEEP ?? "2");
+	return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 2;
 }
 
 const STALE_NOTE = `
@@ -137,9 +149,12 @@ export default function (pi: ExtensionAPI) {
 
 		const targets = pendingIds.filter(Boolean);
 		pendingIds = [];
-		if (targets.length === 0 && staleEdits.length === 0) return; // trivial run: nothing to collapse
+		// Whole exchanges older than the window leave the context too (src/window.ts).
+		const old = olderExchangeIds(event.context?.contextEntries ?? [], keepExchanges());
+		const ids = [...new Set([...stale, ...targets, ...old])];
+		if (ids.length === 0) return; // trivial run: nothing to collapse
 
-		const edits = [...staleEdits, ...targets.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null }))];
+		const edits = ids.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null }));
 		if (envBool("PI_THINKER_VERBOSE", false)) {
 			ctx.ui?.notify?.(`thinker: collapsed ${edits.length} entries from model context`, "info");
 		}
