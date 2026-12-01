@@ -6,7 +6,7 @@ One extension that combines four pieces, each usable on its own:
 |---|---|---|
 | [`../memory`](../memory/README.md) | Project memory in `.pi/memory/`: short rules + generated index in the prompt, deterministic `memory_*` tools, locked direct edits. No model calls. | `/memory` (status), `init`, `on`/`off`, `lock`/`unlock`, `migrate [dry]`; `/backlog` |
 | [`../flow`](../flow/README.md) | Code-driven workflow engine: stages, gates, plan tools with enforced structure, questions routed to you, approval checkpoints. Opt-in per effort. | `/flow plan <goal>`, `continue`, `off` |
-| [`../think`](../think/index.ts) | After each run everything except the final answer is dropped from the model's context (persisted `context_edit` entries). | `/think` (status), `on`, `off` |
+| [`../think`](../think/index.ts) | After each run everything except the final answer is dropped from the model's context, and so is every exchange older than the last two (`PI_THINKER_KEEP`; persisted `context_edit` entries). | `/think` (status), `on`, `off` |
 | [`../workspace`](../workspace/README.md) | Sandbox (writes outside the project blocked, reads allowed), root README injected into the prompt, advisory README lint. No model calls. | `/workspace` (status), `lock`/`unlock` |
 
 ## Router: `/context-management` (alias `/cm`)
@@ -40,4 +40,6 @@ Install: `bash ext/context-management/install.sh` (refuses while the standalone 
 folder that re-exports this `index.ts` by absolute path; a symlinked folder breaks the `../memory` imports.
 
 Interplay: tool calls and results from `memory_*` are collapsed by the thinker like any other, so memory reads never
-accumulate in the main context — only the final answer does.
+accumulate in the main context — only the final answer does. The durable record is memory: the index and the active
+tasks' State/Next steps are in the prompt on every run, memory writes of the replacing tools are read-before-write, and
+a run that changed things without writing memory is asked once at the end what to store.

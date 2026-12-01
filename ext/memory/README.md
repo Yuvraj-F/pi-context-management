@@ -17,6 +17,16 @@ composes it with `ext/think`. Never load both at once (double registration).
 - **Old-layout stores are paused** with a notice until `/memory migrate [dry]` converts them (backup first).
 - **Tools** (code adds dates and `[user]`/`[inferred]` tags): `memory_search`, `memory_add` (decision/pitfall/finding),
   `memory_fact` (replace by key), `memory_task` (create/update task state), `memory_edit` (replace one section).
+- **Read before replace:** `memory_edit`, `memory_fact` on an existing key and `memory_task` on an existing task do not
+  write on the first call: they return the stored text (`NOT saved: …`) and the agent re-sends. The write goes through
+  only if the target is unchanged since it was shown in the current run (`src/gate.ts`; "shown" resets at every run
+  start). Creating a task or fact and `memory_add` (append-only) are not gated.
+- **Active task state in the prompt:** State and Next steps of the two most recently updated active tasks are injected
+  with the index on every run (`src/taskstate.ts`), so a run builds on what memory records, not on old chat.
+- **End-of-run checkpoint:** the extension records the run's successful changes (write/edit, mutating bash such as
+  git commit or redirects, other non-read tools) and memory writes. If the run settles (`agent_before_settle`) with
+  changes and no memory write, it asks once, with the recorded list, what belongs in memory (a `memory-checkpoint`
+  message plus one continuation). `MEMORY_CHECKPOINT=0` turns it off (`src/checkpoint.ts`).
 - **Atomic writes:** a tool call builds the new file contents, writes them, lints the whole store and restores the
   previous contents if the write *introduced* a lint failure (pre-existing issues never block). Every call is appended to
   `audit.jsonl`.
@@ -49,6 +59,9 @@ tasks/archive/<slug>/             archived done tasks (whole dir)
 | `src/txn.ts` | `commitFiles`: write → lint → keep or restore. The only code path that writes memory files for the tools. |
 | `src/ops.ts` | `addEntry`, `setFact`, `setTask`, `editSection`: build new contents, delegate to `txn`. |
 | `src/tools.ts` · `search.ts` · `audit.ts` | Tool definitions (JSON-schema params) · keyword search · audit log. |
+| `src/gate.ts` | Read-before-replace gate for the replacing tools. |
+| `src/checkpoint.ts` | Which calls count as changes; the end-of-run checkpoint text. |
+| `src/taskstate.ts` | The active-task State/Next steps block added to the prompt. |
 | `src/guard.ts` · `enabled.ts` | Lock-down checks · on/off state. |
 | `src/init.ts` · `migrate.ts` · `status.ts` | Store creation · old→new layout migration · text for `/memory` and `/backlog`. |
 | `src/contract.ts` | Loads `AGENT.md`; write-trigger reminder. |

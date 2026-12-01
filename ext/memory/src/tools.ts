@@ -5,6 +5,7 @@
  * Every write is audited; every result is plain text for the model.
  */
 import { appendAudit } from "./audit.ts";
+import { gateCheck, gateWritten } from "./gate.ts";
 import { addEntry, editSection, setFact, setTask } from "./ops.ts";
 import { searchMemory } from "./search.ts";
 import { localDate, storeRootOf } from "./store.ts";
@@ -54,14 +55,14 @@ const DEFS: Def[] = [
   {
     name: "memory_fact",
     label: "Memory Fact",
-    description: "Set a current truth. Replaces the existing fact with the same key, or adds it. One line of text.",
+    description: "Set a current truth. Replaces the existing fact with the same key, or adds it. One line of text. Replacing shows you the stored text first and saves nothing; re-send to save.",
     parameters: { type: "object", properties: { key: str("Short stable name of the fact, e.g. 'llama server flags'."), text: str("The fact, one line."), provenance: PROV, task: TASK }, required: ["key", "text", "provenance"] },
     run: (root, p, today) => setFact(root, p, today),
   },
   {
     name: "memory_task",
     label: "Memory Task",
-    description: "Create a task (status + goal) or update an existing one: status (backlog|active|done), one-line description (required for backlog and done: what/why or the outcome), State and Next steps text. Bumps the updated date.",
+    description: "Create a task (status + goal) or update an existing one: status (backlog|active|done), one-line description (required for backlog and done: what/why or the outcome), State and Next steps text. Bumps the updated date. Updating an existing task shows you its stored text first and saves nothing; re-send to save.",
     parameters: {
       type: "object",
       properties: {
@@ -79,7 +80,7 @@ const DEFS: Def[] = [
   {
     name: "memory_edit",
     label: "Memory Edit",
-    description: "Correct or supersede one existing section: replaces the body of the H2 section with the given heading in a catch-all file. To supersede, say so in the new text (e.g. 'superseded 2026-11-27: …'). Use memory_search or read the file first to get the exact heading.",
+    description: "Correct or supersede one existing section: replaces the body of the H2 section with the given heading in a catch-all file. To supersede, say so in the new text (e.g. 'superseded 2026-11-27: …'). Use memory_search or read the file first to get the exact heading. The first call shows you the stored section and saves nothing; re-send to save.",
     parameters: {
       type: "object",
       properties: { file: str("decisions.md, facts.md, pitfalls.md, findings.md (or another root *.md)."), heading: str("The section's title, with or without its leading date."), text: str("New body for the section. No headings."), task: TASK },
@@ -102,7 +103,10 @@ export function createTools() {
       const today = localDate();
       let res: TxnResult | string;
       try {
+        const held = gateCheck(d.name, root, params);
+        if (held) return { content: [{ type: "text" as const, text: `NOT saved: ${held}` }], details: {}, isError: true };
         res = d.run(root, params ?? {}, today);
+        if (typeof res !== "string" && res.ok) gateWritten(d.name, root, params);
       } catch (e) {
         res = { ok: false, message: `error: ${(e as Error).message}`, changed: [] };
       }

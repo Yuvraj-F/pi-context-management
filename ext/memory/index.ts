@@ -4,11 +4,15 @@
  *   tools                               memory_search/add/fact/task/edit      (src/tools.ts → src/ops.ts → src/txn.ts)
  *   tool_call                           lock-down of the store                 (src/guard.ts)
  *   turn_end                            lint + rollup, advisory                (src/lint.ts, src/rollup.ts)
+ *   tool_execution_*, agent_before_settle  end-of-run memory checkpoint: a run that changed things but wrote no memory is
+ *                                       asked once what to store                (src/checkpoint.ts)
  *   commands                            /memory [init|on|off|migrate [dry]], /backlog
  * See README.md. The store lives in `<project>/.pi/memory/` (src/constants.ts).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BUDGET_BYTES, BUDGET_LINES, LINT_CAP_PER_PROMPT, LINT_CAP_PER_SIGNATURE } from "./src/constants.ts";
+import { MEMORY_WRITE_TOOLS, checkpointText, callKey, isMutating, type Call } from "./src/checkpoint.ts";
+import { resetGate } from "./src/gate.ts";
 import { WRITE_TRIGGER_RE, WRITE_TRIGGER_TEXT, loadRules } from "./src/contract.ts";
 import { inactiveReason, setOff } from "./src/enabled.ts";
 import { bashStoreWriteCheck, lockdownCheck } from "./src/guard.ts";
@@ -16,13 +20,14 @@ import { generateIndex, indexBudget, truncateForInjection, writeIndexIfChanged }
 import { ensureStore, initStore } from "./src/init.ts";
 import { lintStore } from "./src/lint.ts";
 import { migrateStore } from "./src/migrate.ts";
+import { activeTaskBlock } from "./src/taskstate.ts";
 import { rollup } from "./src/rollup.ts";
 import { backlogList, memoryStatus } from "./src/status.ts";
 import { diffSnapshots, localDate, scanArchive, scanStore, snapshotStore, storeRootOf } from "./src/store.ts";
 import { TOOL_NAMES, createTools } from "./src/tools.ts";
 import type { Snapshot } from "./src/types.ts";
 
-function telemetry(pi: ExtensionAPI, event: "inject" | "lint" | "block" | "rollup", data: Record<string, unknown>): void {
+function telemetry(pi: ExtensionAPI, event: "inject" | "lint" | "block" | "rollup" | "checkpoint", data: Record<string, unknown>): void {
   try {
     pi.appendEntry("memory-telemetry", { event, ...data });
   } catch {
@@ -83,8 +88,15 @@ export default function (pi: ExtensionAPI) {
     }
     const root = storeRootOf(ctx.cwd);
     let body: string;
+    let taskBlock = "";
     try {
-      body = generateIndex(scanStore(root), scanArchive(root));
+      const entries = scanStore(root);
+      body = generateIndex(entries, scanArchive(root));
+      try {
+        taskBlock = activeTaskBlock(root, entries);
+      } catch {
+        // the state block is an extra; the index still goes in
+      }
       lastGoodBody = body;
       try {
         writeIndexIfChanged(root, body); // committed view; best-effort
@@ -96,7 +108,7 @@ export default function (pi: ExtensionAPI) {
     }
     const shown = truncateForInjection(body).trimEnd() || "(no entries yet)";
     const bud = indexBudget(body);
-    sections.memory = `${loadRules()}\n\n${shown}\n\nIndex budget: ${bud.lines}/${BUDGET_LINES} lines, ${(bud.bytes / 1024).toFixed(1)}/${BUDGET_BYTES / 1024} KB`;
+    sections.memory = `${loadRules()}\n\n${shown}\n\nIndex budget: ${bud.lines}/${BUDGET_LINES} lines, ${(bud.bytes / 1024).toFixed(1)}/${BUDGET_BYTES / 1024} KB${taskBlock ? `\n\n${taskBlock}` : ""}`;
     telemetry(pi, "inject", { bytes: Buffer.byteLength(sections.memory, "utf8") });
     if (event.messageType === "user" && WRITE_TRIGGER_RE.test(event.prompt ?? "")) sections.memory_write_hint = WRITE_TRIGGER_TEXT;
     else delete sections.memory_write_hint;
@@ -120,6 +132,41 @@ export default function (pi: ExtensionAPI) {
       }
     } catch {
       // guard must never break a tool call
+    }
+  });
+
+  // End-of-run checkpoint: record the run's successful changes and memory writes; if the run settles with changes
+  // and no memory write, ask once (a continuation with a custom message) what belongs in memory.
+  // MEMORY_CHECKPOINT=0 turns it off.
+  const startedArgs = new Map<string, any>();
+  let runCalls: Call[] = [];
+  let memoryWrote = false;
+  pi.on("agent_start", () => {
+    resetGate();
+    runCalls = [];
+    memoryWrote = false;
+    startedArgs.clear();
+  });
+  pi.on("tool_execution_start", (event: any) => {
+    startedArgs.set(event.toolCallId, event.args);
+  });
+  pi.on("tool_execution_end", (event: any) => {
+    const args = startedArgs.get(event.toolCallId);
+    startedArgs.delete(event.toolCallId);
+    if (event.isError || event.parentToolCallId) return;
+    if ((MEMORY_WRITE_TOOLS as readonly string[]).includes(event.toolName)) memoryWrote = true;
+    else if (isMutating(event.toolName, args)) runCalls.push({ name: event.toolName, key: callKey(args) });
+  });
+  pi.on("agent_before_settle", (event: any, ctx: any) => {
+    try {
+      const calls = runCalls;
+      if (calls.length === 0 || memoryWrote || event.outcome !== "completed") return;
+      runCalls = []; // asked once: a continuation (or a new run) starts from an empty record
+      if (process.env.MEMORY_CHECKPOINT === "0" || inactiveReason(ctx.cwd) !== null) return;
+      telemetry(pi, "checkpoint", { calls: calls.length });
+      return { entries: [...event.entries, { type: "custom_message", customType: "memory-checkpoint", content: checkpointText(calls), display: true }], continue: true };
+    } catch {
+      // the checkpoint must never break a run
     }
   });
 

@@ -16,7 +16,7 @@ export type EntryKind = "decision" | "pitfall" | "finding";
 const FILE_OF: Record<EntryKind, string> = { decision: "decisions.md", pitfall: "pitfalls.md", finding: "findings.md" };
 
 const fail = (message: string): TxnResult => ({ ok: false, message, changed: [] });
-const read = (root: string, rel: string): string | null => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null);
+export const read = (root: string, rel: string): string | null => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null);
 const oneLine = (s: string) => !/[\r\n]/.test(s);
 
 function checkProvenance(p: unknown): p is Provenance {
@@ -24,7 +24,7 @@ function checkProvenance(p: unknown): p is Provenance {
 }
 
 /** Path of a catch-all file at project level or inside a task dir (the task must exist). */
-function targetFile(root: string, name: string, task?: string): { rel: string } | { error: string } {
+export function targetFile(root: string, name: string, task?: string): { rel: string } | { error: string } {
   if (task === undefined || task === "") return { rel: name };
   if (!TASK_SLUG_RE.test(task)) return { error: `invalid task slug "${task}"` };
   if (read(root, `${TASKS_DIR}/${task}/${OVERVIEW_NAME}`) === null) return { error: `task "${task}" does not exist; create it first with memory_task` };
@@ -61,7 +61,7 @@ export function addEntry(
   return commitFiles(root, { [t.rel]: normalizeEnd(lines.join("\n")) }, today);
 }
 
-const FACT_RE = /^- \[(?:user|inferred)\] \d{4}-\d{2}-\d{2}: \*\*(.+?)\*\*/;
+export const FACT_RE = /^- \[(?:user|inferred)\] \d{4}-\d{2}-\d{2}: \*\*(.+?)\*\*/;
 
 /** Replace the fact bullet with the same key, or add one. */
 export function setFact(root: string, p: { key: string; text: string; provenance: Provenance; task?: string }, today: string): TxnResult {
