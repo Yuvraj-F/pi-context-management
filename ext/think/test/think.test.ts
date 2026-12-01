@@ -176,6 +176,13 @@ test("window: entries already out of context are skipped; a compaction's kept ta
   assert.deepEqual(olderExchangeIds(ctx, 2), ["tail", "tailr", "u1", "cm1"]);
 });
 
+test("window: system-role entries (pi's per-run prompt sections) are never returned, since pi rejects edits on them", () => {
+  const sys = (id: string) => pe({ type: "message", id, message: { role: "system", content: [] } });
+  const ctx = [sys("s0"), ...ex(1), sys("s1"), ...ex(2), sys("s2"), ...ex(3)];
+  assert.deepEqual(olderExchangeIds(ctx, 2), ["u1", "c1", "r1", "a1"]);
+  assert.deepEqual(olderExchangeIds(ctx, 1), ["u1", "c1", "r1", "a1", "u2", "c2", "r2", "a2"]);
+});
+
 test("thinker: at a final answer the exchanges older than the window leave the context with the run's tool turns (PI_THINKER_KEEP)", async () => {
   const off = enable();
   try {
