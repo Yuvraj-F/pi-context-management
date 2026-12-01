@@ -18,8 +18,8 @@ const setup = () => {
 
 test("registers memory (tools + /memory, /backlog), thinker, workspace and the /cm router", () => {
   const { h } = setup();
-  assert.deepEqual([...h.tools.keys()].sort(), ["memory_add", "memory_edit", "memory_fact", "memory_search", "memory_task"]);
-  for (const c of ["memory", "backlog", "think", "workspace", "cm", "context-management"]) assert.ok(h.commands.has(c), c);
+  assert.deepEqual([...h.tools.keys()].sort(), ["memory_add", "memory_edit", "memory_fact", "memory_search", "memory_task", "plan_add", "plan_remove", "plan_update", "stage_done"]);
+  for (const c of ["memory", "backlog", "think", "workspace", "flow", "cm", "context-management"]) assert.ok(h.commands.has(c), c);
   for (const e of ["session_start", "before_agent_start", "turn_end", "tool_call"]) assert.ok(h.handlers.has(e), e);
   assert.equal(h.commands.get("cm"), h.commands.get("context-management"));
 });
@@ -43,6 +43,7 @@ test("/cm status combines all three parts", async () => {
   assert.match(notes[0], /no store/); // memory
   assert.match(notes[0], /thinker: OFF/);
   assert.match(notes[0], /Sandbox: ON/);
+  assert.match(notes[0], /flow: no effort in progress/);
 });
 
 test("/cm <part> <args> forwards to that part's command", async () => {
@@ -90,12 +91,13 @@ test("with the thinker on, sections from every part reach the prompt (no handler
     const { cwd, h, ctx } = setup();
     await h.commands.get("cm").handler("memory init", ctx);
     writeFileSync(join(cwd, "README.md"), "# proj\n\nCodeword PINEAPPLE.\n");
+    await h.commands.get("cm").handler("flow plan build something small and useful", ctx);
     await h.fire("session_start", {}, ctx);
     const ev = { systemPrompt: "sys", systemPromptOptions: { sections: {} as Record<string, string | undefined> }, messageType: "user", prompt: "x" };
     const ret = await h.fire("before_agent_start", ev, ctx);
     assert.equal(ret, undefined, "a handler returned systemPrompt, which would discard later handlers' sections");
-    for (const k of ["memory", "thinker", "workspace"]) assert.ok(ev.systemPromptOptions.sections[k], `missing section ${k}`);
-    assert.match(ev.systemPromptOptions.sections.workspace!, /PINEAPPLE/);
+    for (const k of ["memory", "thinker", "workspace", "flow"]) assert.ok(ev.systemPromptOptions.sections[k], `missing section ${k}`);
+    assert.match(ev.systemPromptOptions.sections.flow!, /PLAN stage/);
   } finally {
     delete process.env.PI_THINKER;
   }

@@ -6,7 +6,7 @@
  *   ## Project
  *   - [H1](facts.md) — <H2 titles joined " · ">
  *   ## Tasks
- *   - [name](tasks/<slug>/overview.md) — <status> (updated D)[ — desc][ — files: a, b]
+ *   - [name](tasks/<slug>/overview.md) — <status> (updated D)[ — description | goal][ — files: a, b]
  *   - [archive](tasks/archive/) — <n> done tasks (<min>–<max>)
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -62,7 +62,8 @@ export function generateIndex(entries: StoreEntry[], archive: ArchiveEntry[] = [
     .map((e) => {
       const status = e.meta.status || "unknown";
       const upd = e.meta.updated ? ` (updated ${e.meta.updated})` : "";
-      const desc = (status === "done" || status === "backlog") && e.meta.description ? ` — ${e.meta.description}` : "";
+      const text = status === "done" || status === "backlog" ? e.meta.description : e.meta.description ?? e.goal; // active: the goal line, derived by code
+      const desc = text ? ` — ${text.length > 110 ? `${text.slice(0, 107)}…` : text}` : "";
       const fl = (filesBySlug.get(e.path.split("/")[1]) ?? []).sort(cmp).join(", ");
       return `- ${link(e)} — ${status}${upd}${desc}${fl ? ` — files: ${fl}` : ""}`;
     });

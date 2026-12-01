@@ -29,6 +29,7 @@ export function fakePi() {
   const tools = new Map<string, any>();
   const sent: any[] = [];
   const entries: any[] = [];
+  const sentUser: string[] = [];
   let active: string[] = ["read", "bash", "edit", "write"];
   const pi = {
     getActiveTools: () => [...active],
@@ -37,6 +38,7 @@ export function fakePi() {
     registerCommand: (name: string, def: any) => void commands.set(name, def),
     registerTool: (def: any) => void tools.set(def.name, def),
     sendMessage: (m: any) => void sent.push(m),
+    sendUserMessage: (t: string) => void sentUser.push(t),
     appendEntry: (type: string, data: any) => void entries.push({ type, data }),
   };
   const fire = async (name: string, event: any, ctx: any) => {
@@ -44,7 +46,7 @@ export function fakePi() {
     for (const h of handlers.get(name) ?? []) last = (await h(event, ctx)) ?? last;
     return last;
   };
-  return { pi: pi as any, handlers, commands, tools, sent, entries, fire, active: () => active };
+  return { pi: pi as any, handlers, commands, tools, sent, sentUser, entries, fire, active: () => active };
 }
 
 export const GOOD_TASK = (status: string, updated: string, extra = "") =>

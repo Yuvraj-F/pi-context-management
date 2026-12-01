@@ -67,7 +67,9 @@ function words(segment: string): string[] {
 /** Best-effort bash check. Returns a block reason or null. */
 export function sandboxBashCheck(cwd: string, command: string): string | null {
   try {
-    const stripped = command.replace(/\d*>&\d+/g, "").replace(/\d*>>?\s*\/dev\/(null|stderr|stdout|tty)/g, "");
+    // heredoc bodies are data, not commands: keep the `cmd <<EOF` line, drop the text up to the terminator
+    const noHeredoc = command.replace(/<<-?[ \t]*(["']?)(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, (m) => m.split("\n")[0]);
+    const stripped = noHeredoc.replace(/\d*>&\d+/g, "").replace(/\d*>>?\s*\/dev\/(null|stderr|stdout|tty)/g, "");
     let base = cwd;
     const bad = (raw: string, from = base): string | null => {
       const w = expand(raw, cwd);

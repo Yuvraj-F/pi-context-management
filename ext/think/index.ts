@@ -164,6 +164,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("think", {
+		getArgumentCompletions: (prefix: string) => {
+			const hits = [["on", "enable the thinker for this project"], ["off", "disable it"]].filter(([w]) => w!.startsWith(prefix)).map(([w, d]) => ({ value: w!, label: w!, description: d }));
+			return hits.length ? hits : null;
+		},
 		description: "Toggle the thinker for this project, or show status",
 		handler: async (args: string, ctx) => {
 			const arg = args.trim();

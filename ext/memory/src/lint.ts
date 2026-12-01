@@ -4,7 +4,7 @@
  * Messages carry the violated rule and the exact fix.
  */
 import { ARCHIVE_DIR, BUDGET_BYTES, BUDGET_LINES, BUDGET_WARN_RATIO, DATE_RE, OVERVIEW_NAME, STALE_TASK_DAYS, TASK_SLUG_RE } from "./constants.ts";
-import { indexBudget, joinH2s } from "./indexgen.ts";
+import { indexBudget } from "./indexgen.ts";
 import { cmp } from "./store.ts";
 import type { ArchiveEntry, LintFailure, StoreEntry } from "./types.ts";
 
@@ -47,9 +47,8 @@ export function lintStore(
       continue; // other checks would be noise
     }
     if (!e.h1) fail("no-h1", p, `${p}: missing H1. Add a first line \`# <specific title>\` — it is the entry's name in the index.`);
-    if (e.kind === "project" && joinH2s(e.h2).truncated) {
-      fail("h2-overflow", p, `${p}: too many H2 sections to list in the index. Split this file by topic into separate root *.md files.`);
-    }
+    // No "too many sections" rule: the index lists the latest titles and shortens the rest (see joinH2s), and
+    // task-scoped decisions/pitfalls belong in the task's own files, not in extra root files.
     if (e.kind === "project" || e.kind === "task-file") {
       if (Object.keys(e.meta).length) fail("catchall-frontmatter", p, `${p}: catch-all files take no frontmatter. Remove the leading \`---\` block.`);
       continue;

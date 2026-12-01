@@ -68,7 +68,7 @@ const DEFS: Def[] = [
       properties: {
         slug: str("Lowercase-hyphenated task name."),
         status: { type: "string", enum: ["backlog", "active", "done"] },
-        goal: str("One-line goal (only when creating)."),
+        goal: str("One-line goal (required when creating; may be updated later). The index shows it for active tasks."),
         description: str("One line: backlog = what and why; done = the outcome."),
         state: str("Replaces the State section (current status of the work)."),
         next_steps: str("Replaces the Next steps section."),

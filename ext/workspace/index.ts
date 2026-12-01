@@ -108,6 +108,10 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("workspace", {
+    getArgumentCompletions: (prefix: string) => {
+      const hits = [["lock", "restore the sandbox"], ["unlock", "lift the sandbox (this session)"]].filter(([w]) => w!.startsWith(prefix)).map(([w, d]) => ({ value: w!, label: w!, description: d }));
+      return hits.length ? hits : null;
+    },
     description: "Workspace: `/workspace` status (sandbox + README injection) · `unlock`/`lock` lift or restore the sandbox for this session.",
     handler: async (args, ctx) => {
       const sub = (args ?? "").trim();

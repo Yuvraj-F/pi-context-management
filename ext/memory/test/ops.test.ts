@@ -4,13 +4,15 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ensureStore } from "../src/init.ts";
+import { generateIndex } from "../src/indexgen.ts";
 import { addEntry, editSection, setFact, setTask } from "../src/ops.ts";
 import { searchMemory } from "../src/search.ts";
-import { storeRootOf } from "../src/store.ts";
+import { scanArchive, scanStore, storeRootOf } from "../src/store.ts";
 import { createTools } from "../src/tools.ts";
 import { put, tmpProject } from "./helpers.ts";
 
 const T = "2026-11-27";
+const generateIndexOf = (root: string) => generateIndex(scanStore(root), scanArchive(root));
 const fresh = () => {
   const cwd = tmpProject();
   const root = storeRootOf(cwd);
@@ -148,4 +150,23 @@ test("tools: execute writes + audits; rejections are isError and audited", async
   // audit.jsonl itself never shows up as a store entry
   assert.ok(!readFileSync(join(root, "INDEX.md"), "utf8").includes("audit"));
   writeFileSync(join(root, "facts.md"), "# facts\n"); // direct human edit is fine
+});
+
+test("the goal can be updated, and the index shows it for active tasks (derived from the Goal line)", () => {
+  const { root, text } = fresh();
+  setTask(root, { slug: "alpha", status: "active", goal: "first goal wording" }, T);
+  assert.match(text("INDEX.md"), /\[alpha\]\(tasks\/alpha\/overview\.md\) — active \(updated 2026-11-27\) — first goal wording/);
+  const r = setTask(root, { slug: "alpha", goal: "a better, current goal" }, "2026-11-28");
+  assert.equal(r.ok, true, r.message);
+  assert.match(text("tasks/alpha/overview.md"), /^# alpha\n\nGoal: a better, current goal\n/m);
+  assert.equal((text("tasks/alpha/overview.md").match(/^Goal:/gm) ?? []).length, 1);
+  assert.match(text("INDEX.md"), /alpha\]\(tasks\/alpha\/overview\.md\) — active \(updated 2026-11-28\) — a better, current goal/);
+  assert.equal(setTask(root, { slug: "alpha", goal: "two\nlines" }, T).ok, false);
+  // done tasks show their outcome description, not the goal
+  setTask(root, { slug: "alpha", status: "done", description: "shipped it" }, "2026-11-28");
+  assert.match(text("INDEX.md"), /done \(updated 2026-11-28\) — shipped it/);
+  assert.ok(!text("INDEX.md").includes("a better, current goal"));
+  // a task without a Goal line (old stores) simply shows no extra text
+  put(root, { "tasks/legacy/overview.md": "---\nstatus: active\nupdated: 2026-11-27\n---\n# legacy\n\nno goal line here\n" });
+  assert.match(generateIndexOf(root), /legacy\]\(tasks\/legacy\/overview\.md\) — active \(updated 2026-11-27\)\n/);
 });

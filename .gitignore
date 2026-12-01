@@ -1,9 +1,5 @@
-# Runtime session state (thinker panes): per-session scripts + logs, not project content
-.pi/thinker/
-
 # Memory store: untracked for now (tracking is a separate task)
 .pi/memory/
-.pi/memory.bak-*/
 
-# Imported librarian stores awaiting migration (copied from /opt/pi-memory)
-.pi/librarian-import/
+# Scratch files for agents and scripts (global rule: scratch goes in ./tmp)
+tmp/
