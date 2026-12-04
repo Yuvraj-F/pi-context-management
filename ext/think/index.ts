@@ -260,7 +260,7 @@ export default function (pi: ExtensionAPI) {
 			if (!arg) {
 				ctx.ui.notify(
 					thinkerEnabled(ctx.cwd)
-						? "thinker: ON — after each run only the final answer stays in the model's context. `/think off` to pause."
+						? "thinker: ON — after each run only the final answer stays in the model's context; a bounded rolling run ledger stays in context and collapsed tool results are saved to tmp/snippets/<runId>/ (searchable with the `recall` tool). `/think off` to pause."
 						: "thinker: OFF for this project. `/think on` to enable.",
 					"info",
 				);
