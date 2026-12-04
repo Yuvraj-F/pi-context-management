@@ -177,10 +177,17 @@ test("recall: registered at load, read-only, refused while the thinker is off, s
 	const tool: any = createRecallTool((cwd) => cwd === off.cwd && off.on);
 	assert.equal(tool.name, "recall");
 	const ctx = { cwd: "/proj" };
-	assert.match(await tool.execute("1", { query: "x" }, undefined, undefined, ctx), /refused — the thinker is off/);
+	// pi's TUI crashes on tool results without a content array (getTextOutput does
+	// result.content.filter(...)): every return must be the wrapped shape.
+	const textOf = async (params: any) => {
+		const r: any = await tool.execute("1", params, undefined, undefined, ctx);
+		assert.ok(Array.isArray(r?.content), "recall result must have a content array");
+		return r.content[0].text;
+	};
+	assert.match(await textOf({ query: "x" }), /refused — the thinker is off/);
 	off.on = true;
-	assert.match(await tool.execute("1", { query: "x" }, undefined, undefined, ctx), /no snippets captured yet/);
-	assert.match(await tool.execute("1", {}, undefined, undefined, ctx), /no snippets captured yet/);
+	assert.match(await textOf({ query: "x" }), /no snippets captured yet/);
+	assert.match(await textOf({}), /no snippets captured yet/);
 });
 
 // ---- integration with the extension (fake pi) ----

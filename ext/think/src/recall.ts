@@ -24,10 +24,13 @@ function createRecallTool(isEnabled: (cwd: string) => boolean) {
 			},
 		} as any,
 		async execute(_id: string, params: any, _signal: unknown, _onUpdate: unknown, ctx: any) {
+			// pi's TUI renders tool results via result.content.filter(...) with no guard: a bare string
+			// return crashes pi. Always return the wrapped AgentToolResult shape (same as memory tools).
+			const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
 			const cwd = ctx?.cwd;
-			if (typeof cwd !== "string") return "recall: no project directory in the tool context.";
-			if (!isEnabled(cwd)) return "recall: refused — the thinker is off for this project, so no snippets are being captured. Re-read what you need directly; `/think on` enables capture.";
-			return searchSnippets(snippetsRoot(cwd), String(params?.query ?? ""), typeof params?.run === "string" && params.run.trim() ? params.run.trim() : undefined);
+			if (typeof cwd !== "string") return text("recall: no project directory in the tool context.");
+			if (!isEnabled(cwd)) return text("recall: refused — the thinker is off for this project, so no snippets are being captured. Re-read what you need directly; `/think on` enables capture.");
+			return text(searchSnippets(snippetsRoot(cwd), String(params?.query ?? ""), typeof params?.run === "string" && params.run.trim() ? params.run.trim() : undefined));
 		},
 	};
 }
