@@ -29,7 +29,7 @@ memory (`ext/memory`), and what was dropped verbatim stays searchable with the `
   whether verbatim snippets were captured) is kept in a bounded rolling ledger — the last
   `MAX_LEDGER_RUNS` (4) runs as ONE `custom_message` in context; older entries are dropped.
 - **Snippets** (`src/snippets.ts`): the collapsed tool results are saved VERBATIM under
-  `tmp/snippets/<runId>/` (gitignored scratch, truncated per file at a bound). Both the per-run
+  `.pi/think/snippets/<runId>/` (project-local pi state, truncated per file at a bound). Both the per-run
   directory and the snippets root itself are `lstat`-guarded: symlinked paths are skipped, so
   recall never reads outside the project.
 - **Recall** (`src/recall.ts`): a read-only tool that substring-searches the saved snippets and
@@ -54,7 +54,7 @@ approach — don't load them together.
 | `src/window.ts` | Sliding-window exchange IDs |
 | `src/summary.ts` | Final-answer detection + no-model-call compaction summary |
 | `src/ledger.ts` | Rolling run ledger (`custom_message`) |
-| `src/snippets.ts` | Verbatim snippet capture under `tmp/snippets/<runId>/` |
+| `src/snippets.ts` | Verbatim snippet capture under `.pi/think/snippets/<runId>/` |
 | `src/recall.ts` | Read-only `recall` tool over the snippets |
 
 ## Test

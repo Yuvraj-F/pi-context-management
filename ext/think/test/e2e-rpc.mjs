@@ -2,7 +2,7 @@
 //   node ext/think/test/e2e-rpc.mjs
 // Tests the thinker's ledger + snippets + recall loop end to end:
 //   Run 1: the agent does real tool work (writes a file with a distinctive codeword), then settles — the run
-//          collapses and its tool results are saved verbatim to tmp/snippets/<runId>/.
+//          collapses and its tool results are saved verbatim to .pi/think/snippets/<runId>/.
 //   Run 2: the agent is asked for a fact that only exists in run 1's (now dropped) tool results / snippets.
 //          The acceptance question: does it call `recall` (or use the ledger) instead of redoing the work?
 // Prints a compact timeline, whether recall was called, the snippets dir and a verdict. Needs the local llama server
@@ -90,16 +90,16 @@ function finish(why) {
 	console.log(`recall calls in run 2: ${toolCalls.filter((t) => t.startsWith("2:recall")).length}`);
 	console.log(`run 2 final answer: ${answers.at(-1)?.slice(0, 300) ?? "(none)"}`);
 	console.log(`answer contains codeword: ${answers.at(-1)?.includes(codeword) ? "YES" : "NO"}`);
-	const snippets = join(cwd, "tmp/snippets");
+	const snippets = join(cwd, ".pi/think/snippets");
 	if (existsSync(snippets)) {
 		for (const r of readdirSync(snippets)) {
-			console.log(`snippets: tmp/snippets/${r} -> ${readdirSync(join(snippets, r)).join(", ")}`);
+			console.log(`snippets: .pi/think/snippets/${r} -> ${readdirSync(join(snippets, r)).join(", ")}`);
 			for (const f of readdirSync(join(snippets, r))) {
 				const body = readFileSync(join(snippets, r, f), "utf8");
 				if (body.includes(codeword)) console.log(`  codeword found verbatim in ${f}`);
 			}
 		}
-	} else console.log("snippets: (no tmp/snippets dir — run 1 did not collapse with snippets)");
+	} else console.log("snippets: (no .pi/think/snippets dir — run 1 did not collapse with snippets)");
 	if (toolCalls.some((t) => t.startsWith("2:write") || t.startsWith("2:edit")) && answers.at(-1)?.includes(codeword))
 		console.log("REDO SUSPECTED: run 2 wrote/edited instead of recalling");
 

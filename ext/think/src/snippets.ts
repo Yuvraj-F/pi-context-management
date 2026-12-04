@@ -1,6 +1,6 @@
 /**
  * Snippets: when the thinker collapses a run, every tool result it removes from the model's context
- * is saved VERBATIM under `<project>/tmp/snippets/<runId>/`. The model gets it back on demand with
+ * is saved VERBATIM under `<project>/.pi/think/snippets/<runId>/`. The model gets it back on demand with
  * the read-only `recall` tool. So bounded context does not mean lost information.
  *
  * File format (both header lines are plain text, so they grep together with the content):
@@ -44,7 +44,7 @@ export function runSlug(date: Date, prompt: string): string {
 }
 
 export function snippetsRoot(cwd: string): string {
-	return join(cwd, "tmp", "snippets");
+	return join(cwd, ".pi", "think", "snippets");
 }
 
 /** Outcome of saving one run's snippets. */
@@ -82,7 +82,7 @@ export function textOfResult(content: unknown): string {
 function listFiles(root: string): string[] {
 	if (!existsSync(root)) return [];
 	try {
-		// The root itself must be a real directory, not a symlink: a symlinked tmp/snippets
+		// The root itself must be a real directory, not a symlink: a symlinked snippets root
 		// would let recall walk a tree outside the project. Rejecting it is the safe choice.
 		const rs = lstatSync(root);
 		if (!rs.isDirectory() || rs.isSymbolicLink()) return [];
@@ -118,7 +118,7 @@ export function searchSnippets(root: string, query: string, run?: string): strin
 	const all = listFiles(root);
 	const files = run ? all.filter((f) => f.startsWith(join(root, run))) : all;
 	if (!files.length) {
-		return existsSync(root) ? "recall: no snippets found there. Runs are saved under tmp/snippets/<runId>/ when the thinker collapses a run." : "recall: no snippets captured yet — the thinker has not collapsed a run in this project.";
+		return existsSync(root) ? "recall: no snippets found there. Runs are saved under .pi/think/snippets/<runId>/ when the thinker collapses a run." : "recall: no snippets captured yet — the thinker has not collapsed a run in this project.";
 	}
 	if (!query.trim()) {
 		const runs = [...new Set(files.map((f) => f.split(/[/\\]/).at(-2)!))];
@@ -137,7 +137,7 @@ export function searchSnippets(root: string, query: string, run?: string): strin
 		for (let i = 0; i < fileLines.length && lines.length < MAX_MATCHES; i++) {
 			if (fileLines[i].toLowerCase().includes(q)) {
 				const ctx = fileLines[i + 1]?.trim() ? ` ⏎ ${fileLines[i + 1].trim().slice(0, 120)}` : "";
-				lines.push(`tmp/snippets/${f.slice(root.length + 1).replace(/\\/g, "/")}:${i + 1}: ${fileLines[i].trim().slice(0, 200)}${ctx}`);
+				lines.push(`.pi/think/snippets/${f.slice(root.length + 1).replace(/\\/g, "/")}:${i + 1}: ${fileLines[i].trim().slice(0, 200)}${ctx}`);
 			}
 		}
 		if (lines.length >= MAX_MATCHES) break;

@@ -70,7 +70,7 @@ test("ledger: renderLedger is most-recent-first, bounded, and points at snippets
 	const text = renderLedger([mk(1), mk(2), mk(3)]);
 	assert.ok(text.indexOf("run-3") < text.indexOf("run-1"));
 	assert.match(text, /## Thinker run ledger \(last 3 runs, most recent first\)/);
-	assert.match(text, /tmp\/snippets\/<runId>\//);
+	assert.match(text, /.pi\/think\/snippets\/<runId>\//);
 	assert.match(text, /`recall`/);
 });
 

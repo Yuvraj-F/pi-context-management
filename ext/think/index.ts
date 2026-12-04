@@ -26,7 +26,7 @@
  * extension supplies the durable record (index + active task state) in the system prompt (src/window.ts).
  *
  * Run ledger + snippets + recall: when a run collapses, its tool results are saved VERBATIM to
- * tmp/snippets/<runId>/ (src/snippets.ts), a bounded rolling ledger of the last runs stays in context
+ * .pi/think/snippets/<runId>/ (src/snippets.ts), a bounded rolling ledger of the last runs stays in context
  * as ONE `custom_message` (src/ledger.ts), and the read-only `recall` tool (src/recall.ts) searches the
  * snippets — bounded context without lost information. The tool is registered once at startup and
  * refused in code while the thinker is off.
@@ -64,7 +64,7 @@ Your FINAL message of each request (the one with no tool calls) is the only part
 So make the final message a complete, self-contained answer. Include every fact, file path, decision, command result and caveat that later turns will need, and do not refer to "above" or to earlier messages.
 Past work is not lost, only out of context:
 - The run ledger (a message in context) lists what earlier runs in this session did: goal, result, tools, files.
-- Their full verbatim tool results are saved under tmp/snippets/<runId>/ — use the \`recall\` tool (or read those files) to search them before re-reading files or re-running commands.
+- Their full verbatim tool results are saved under .pi/think/snippets/<runId>/ — use the \`recall\` tool (or read those files) to search them before re-reading files or re-running commands.
 Durable knowledge belongs in project memory (memory tools); work that must outlive this session belongs in files.
 `;
 
@@ -260,7 +260,7 @@ export default function (pi: ExtensionAPI) {
 			if (!arg) {
 				ctx.ui.notify(
 					thinkerEnabled(ctx.cwd)
-						? "thinker: ON — after each run only the final answer stays in the model's context; a bounded rolling run ledger stays in context and collapsed tool results are saved to tmp/snippets/<runId>/ (searchable with the `recall` tool). `/think off` to pause."
+						? "thinker: ON — after each run only the final answer stays in the model's context; a bounded rolling run ledger stays in context and collapsed tool results are saved to .pi/think/snippets/<runId>/ (searchable with the `recall` tool). `/think off` to pause."
 						: "thinker: OFF for this project. `/think on` to enable.",
 					"info",
 				);

@@ -14,8 +14,8 @@ function createRecallTool(isEnabled: (cwd: string) => boolean) {
 		name: RECALL_TOOL_NAME,
 		label: "Recall",
 		description:
-			"Read-only search over the verbatim tool results the thinker dropped from context (saved under tmp/snippets/<runId>/). Without a query it lists the saved runs. Use it before re-reading files or re-running commands: earlier runs in this session may already have the answer. Refused while the thinker is off.",
-		promptSnippet: "Search tool results dropped from context by the thinker (tmp/snippets/).",
+			"Read-only search over the verbatim tool results the thinker dropped from context (saved under .pi/think/snippets/<runId>/). Without a query it lists the saved runs. Use it before re-reading files or re-running commands: earlier runs in this session may already have the answer. Refused while the thinker is off.",
+		promptSnippet: "Search tool results dropped from context by the thinker (.pi/think/snippets/).",
 		parameters: {
 			type: "object",
 			properties: {

@@ -3,7 +3,7 @@
  * context as ONE `custom_message` entry (customType `thinker-ledger`). Each finished run appends a
  * record, the oldest records roll off at MAX_LEDGER_RUNS, and the previous entry leaves the context
  * via a `context_edit` — so the ledger never grows the session context unboundedly. The verbatim
- * tool results are NOT kept here; they go to tmp/snippets/<runId>/ (src/snippets.ts, `recall` tool).
+ * tool results are NOT kept here; they go to .pi/think/snippets/<runId>/ (src/snippets.ts, `recall` tool).
  *
  * The entry's `details` carries the raw records (not sent to the LLM) so the next run can continue
  * the history without parsing the rendered markdown back. Pure functions (no pi imports), tested in
@@ -47,7 +47,7 @@ const safeRunId = (s: string) => {
 };
 
 export interface RunRecord {
-	/** Slug id (date + first prompt words); also the directory name under tmp/snippets/. */
+	/** Slug id (date + first prompt words); also the directory name under .pi/think/snippets/. */
 	runId: string;
 	/** ISO date-time of the run. */
 	time: string;
@@ -110,7 +110,7 @@ export function buildRunRecord(input: { runId: string; time: string; prompt: str
 export function renderLedger(records: RunRecord[]): string {
 	const out: string[] = [
 		`## Thinker run ledger (last ${records.length} runs, most recent first)`,
-		"What earlier runs in this session did. Each record notes whether its full verbatim tool results were captured under tmp/snippets/<runId>/ — call the `recall` tool (or read those files) instead of re-doing work.",
+		"What earlier runs in this session did. Each record notes whether its full verbatim tool results were captured under .pi/think/snippets/<runId>/ — call the `recall` tool (or read those files) instead of re-doing work.",
 	];
 	for (const r of [...records].reverse()) {
 		out.push("", `### ${r.time} — ${r.runId}`);
