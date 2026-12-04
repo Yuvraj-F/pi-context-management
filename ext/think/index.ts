@@ -36,10 +36,14 @@
  * Interrupted runs: if a run is aborted or errors there is no final answer, so its
  * entries are dropped at the first turn_end of the NEXT run (and the model is told).
  *
- * Compaction (threshold only; manual /compact and overflow recovery stay default): no
- * model call. src/summary.ts builds the summary from user prompts + final answers + a
- * list of the unfinished run's tool calls; raw tool turns are dropped, the last assistant
- * message and its results are kept. Falls back to pi's default when that tail is huge.
+ * Compaction (threshold only; manual /compact and overflow recovery stay default): no model
+ * call and no compaction entry. session_before_compact CANCELS the threshold compaction and stashes
+ * a plan built by src/summary.ts from the last window-sized pairs of prompts + final answers plus a
+ * list of the unfinished run's tool calls. The next turn_end applies it: context_edit entries drop
+ * the pre-cut entries from the model's context (the UI and session file keep them — no transcript
+ * wipe), the previous summary custom_message is replaced by the new one, and a `think-compaction`
+ * custom entry renders the summary in the UI. Falls back to pi's default when the tail is huge.
+ * Caveat: the request that triggered the cancelled compaction runs one turn over threshold.
  *
  * Commands: /think [on|off]   Env: PI_THINKER=1 enables; PI_THINKER_VERBOSE=1
  * shows a notice with the number of entries collapsed.
@@ -50,7 +54,7 @@
 import { mkdirSync, existsSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { buildThinkerSummary, isFinalAnswer } from "./src/summary.ts";
+import { SUMMARY_TYPE, UI_COMPACT_TYPE, buildThinkerSummary, isFinalAnswer, type ThinkerSummary } from "./src/summary.ts";
 import { olderExchangeIds } from "./src/window.ts";
 import { LEDGER_TYPE, MAX_LEDGER_RUNS, buildRunRecord, findLedgerEntry, renderLedger, type RunRecord } from "./src/ledger.ts";
 import { runSlug, saveSnippets, snippetsRoot, textOfResult, type SnippetItem } from "./src/snippets.ts";
@@ -102,8 +106,8 @@ export default function (pi: ExtensionAPI) {
 	// Entries left over from a run that never produced a final answer (aborted/errored). They are
 	// dropped at the first turn_end of the next run: that run's work has no answer to keep.
 	let staleIds: string[] = [];
-	// Ids a thinker compaction removed from context (pruned from pendingIds once the compaction is saved).
-	let compactedIds = new Set<string>();
+	// Compaction plan stashed when pi's threshold compaction is cancelled; applied at the next turn_end.
+	let pendingCompact: (ThinkerSummary & { tokensBefore: number }) | null = null;
 
 	// Per-run collection for the ledger and the snippets: the run's prompt, its tool calls
 	// (name + arguments), its tool results (verbatim) and its final answer. Reset when a new user
@@ -122,9 +126,27 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", () => {
 		pendingIds = [];
 		staleIds = [];
-		compactedIds = new Set();
+		pendingCompact = null;
 		resetRunData();
 	});
+
+	// The compaction summary renders in the UI like pi's own compaction notice (expandable). pi-tui is
+	// only resolvable when loaded through pi (it is aliased to the bundled module), so import it lazily
+	// and skip silently in tests / non-interactive mode.
+	void (async () => {
+		try {
+			const { Box, Text } = (await import("@earendil-works/pi-tui")) as any;
+			pi.registerEntryRenderer(UI_COMPACT_TYPE, (entry: any, options: any, theme: any) => {
+				const d = entry.data ?? {};
+				const box = new Box(0, 0, (t: any) => theme.bg("customMessageBg", t));
+				box.addChild(new Text(`${theme.fg("accent", "[compaction]")} Compacted from ${Number(d.tokensBefore ?? 0).toLocaleString()} tokens by the thinker (no model call; transcript kept)`, 0, 0));
+				if (options?.expanded) box.addChild(new Text(String(d.summary ?? ""), 0, 0));
+				return box;
+			});
+		} catch {
+				// pi-tui unavailable — the entry then renders as a bare custom entry
+		}
+	})();
 
 	// The rules go in a prompt SECTION, never in a returned `systemPrompt`: returning systemPrompt replaces the
 	// whole prompt for the run, which silently discards the sections that extensions loaded after this one
@@ -146,24 +168,16 @@ export default function (pi: ExtensionAPI) {
 		if (sections) sections.thinker = (THINKER_RULES + note).trim();
 	});
 
-	// Compaction with the thinker on: no model call. The summary is built by code from the user prompts and
-	// final answers (what the thinker keeps anyway) plus a list of the unfinished run's tool calls; the raw tool
-	// turns are dropped. Manual /compact and overflow recovery keep pi's default behavior.
+	// Compaction with the thinker on: cancel the threshold compaction (manual /compact and overflow recovery keep
+	// pi's default behavior) and stash the plan; turn_end applies it with context_edit entries, so the UI and session
+	// file keep the full transcript. The summary is built by code — no model call.
 	pi.on("session_before_compact", async (event: any, ctx: any) => {
 		if (!thinkerEnabled(ctx.cwd) || event.reason !== "threshold") return;
-		const r = buildThinkerSummary(event.branchEntries ?? []);
-		if (!r) return;
-		compactedIds = new Set(r.droppedIds);
-		if (envBool("PI_THINKER_VERBOSE", false)) ctx.ui?.notify?.(`thinker: compacting without a model call (${r.droppedIds.length} entries dropped)`, "info");
-		return { compaction: { summary: r.summary, firstKeptEntryId: r.firstKeptEntryId, tokensBefore: event.preparation?.tokensBefore ?? 0, details: { thinker: true } } };
-	});
-
-	pi.on("session_compact", async (event: any) => {
-		if (event.fromExtension && compactedIds.size) {
-			pendingIds = pendingIds.filter((id) => !compactedIds.has(id));
-			staleIds = staleIds.filter((id) => !compactedIds.has(id));
-		}
-		compactedIds = new Set();
+		const r = buildThinkerSummary(event.branchEntries ?? [], keepExchanges());
+		if (!r) return; // huge tail: pi's default compaction is the better tool
+		pendingCompact = { ...r, tokensBefore: event.preparation?.tokensBefore ?? 0 };
+		if (envBool("PI_THINKER_VERBOSE", false)) ctx.ui?.notify?.(`thinker: cancelled model compaction; will drop ${r.droppedIds.length} entries via context_edit at the next turn end`, "info");
+		return { cancel: true };
 	});
 
 	pi.on("turn_end", async (event: any, ctx: any) => {
@@ -197,9 +211,26 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (isFinalAnswer(event.message)) runAnswer = textOfResult(event.message.content);
 
-		if (!staleEdits.length) return;
-		if (envBool("PI_THINKER_VERBOSE", false)) ctx.ui?.notify?.(`thinker: dropped ${staleEdits.length} entries of an interrupted run`, "info");
-		return { entries: [...(event.entries ?? []), ...staleEdits] };
+		// The compaction plan stashed by session_before_compact is applied here: the cancelled compaction
+		// fired just before this turn's model call, and these context_edit entries shrink the context it
+		// read from. A cancelled compaction whose request is aborted instead waits for the next turn_end.
+		const compact: any[] = [];
+		if (pendingCompact) {
+			const p = pendingCompact;
+			pendingCompact = null;
+			pendingIds = pendingIds.filter((id) => !p.droppedIds.includes(id));
+			staleIds = staleIds.filter((id) => !p.droppedIds.includes(id));
+			compact.push(
+				...p.droppedIds.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null })),
+				...(p.prevSummaryEntryId ? [{ type: "context_edit" as const, targetId: p.prevSummaryEntryId, replacement: null }] : []),
+				{ type: "custom_message" as const, customType: SUMMARY_TYPE, content: p.summary, display: false, details: { tokensBefore: p.tokensBefore } },
+				{ type: "custom" as const, customType: UI_COMPACT_TYPE, data: { summary: p.summary, tokensBefore: p.tokensBefore } },
+			);
+			if (envBool("PI_THINKER_VERBOSE", false)) ctx.ui?.notify?.(`thinker: compaction applied — ${p.droppedIds.length} entries left the model's context (transcript kept)`, "info");
+		}
+
+		if (!staleEdits.length && !compact.length) return;
+		return { entries: [...(event.entries ?? []), ...staleEdits, ...compact] };
 	});
 
 	// The run is over: collapse its tool turns (and the exchanges older than the window). Skipped when the run did not

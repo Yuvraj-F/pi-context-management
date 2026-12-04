@@ -13,9 +13,17 @@ memory (`ext/memory`), and what was dropped verbatim stays searchable with the `
   extension must load *after* memory and workspace.
 - **`context_edit`, not a `context` hook.** pi's footer %, compaction thresholds and compaction
   summariser read the session projection, which honours `context_edit`. A per-request rewrite
-  would only be in-memory. No model call: `src/summary.ts` builds the compaction summary from
-  user prompts + final answers + the unfinished run's tool calls (manual `/compact` and overflow
-  recovery stay pi's default; huge tails fall back to pi's default summariser).
+  would only be in-memory.
+- **Threshold compaction is cancelled and re-done with context_edits** (manual `/compact` and
+  overflow recovery stay pi's default; huge tails fall back to pi's default summariser).
+  `session_before_compact` cancels pi's threshold compaction and stashes a plan from `src/summary.ts`;
+  the next `turn_end` applies it: `context_edit` entries drop the pre-cut entries from the MODEL's
+  context (the UI and session file keep the full transcript — no compaction entry ever wipes it),
+  the previous summary `custom_message` is replaced by the new one (model-facing, `display: false`),
+  and a `think-compaction` custom entry renders the summary in the UI like pi's own compaction
+  notice. The summary lists only the last `PI_THINKER_KEEP` pairs (the window would drop the rest
+  anyway) plus the current unfinished prompt and its tool calls — built by code, no model call.
+  Caveat: the request that triggered the cancelled compaction runs one turn over threshold.
 - **Sliding window** (`src/window.ts`): besides its own tool turns, a finished run also drops
   every exchange older than the last `PI_THINKER_KEEP` (default 2; 0 = keep all).
 - **Interrupted runs** (aborted/error, no final answer): entries are dropped at the first
@@ -52,7 +60,7 @@ approach — don't load them together.
 |---|---|
 | `index.ts` | Extension wiring: rules injection, turn tracking, settle collapse, `/think` |
 | `src/window.ts` | Sliding-window exchange IDs |
-| `src/summary.ts` | Final-answer detection + no-model-call compaction summary |
+| `src/summary.ts` | Final-answer detection + compaction plan (summary text, pre-cut entry ids, previous-summary replacement) |
 | `src/ledger.ts` | Rolling run ledger (`custom_message`) |
 | `src/snippets.ts` | Verbatim snippet capture under `.pi/think/snippets/<runId>/` |
 | `src/recall.ts` | Read-only `recall` tool over the snippets |

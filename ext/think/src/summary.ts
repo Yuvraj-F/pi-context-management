@@ -1,37 +1,50 @@
 /**
- * Thinker-aware compaction summary. Pure functions (no pi imports), tested in ../test/.
+ * Thinker-aware compaction, without pi's compaction entry. Pure functions (no pi imports), tested in ../test/.
  *
- * With the thinker on, a finished run leaves only its final answer in context. Compaction
- * normally calls the model to summarize the transcript, which re-adds the raw work of an
- * unfinished run (a big read-heavy run is exactly what triggers compaction) and costs a
- * slow model call. Instead the summary is built here, by code, from what the thinker already
- * treats as the record: user prompts and final answers, plus the current unfinished prompt
- * and a plain list of the tool calls it made. Tool results are dropped.
+ * With the thinker on, a finished run leaves only its final answer in context, and the window drops all but the
+ * last PI_THINKER_KEEP exchanges anyway. Pi's default compaction would call the model (a slow call that re-adds the
+ * raw work of exactly the run that triggered compaction) and append a compaction entry that hides the transcript in
+ * the UI. Instead: the session_before_compact handler CANCELS the compaction and stashes a plan built here, and the
+ * next turn_end drops the pre-cut entries with context_edit entries (model context only — the UI and session file
+ * keep everything), swaps in the previous summary, and appends the new summary as a custom_message for the model
+ * plus a custom entry for the UI.
+ *
+ * The plan summarizes only what the window would keep (last `keep` completed pairs) plus the current unfinished
+ * prompt and a plain list of its tool calls. Tool results are dropped; their verbatim copies live in the snippets.
  */
 
 export interface Entry {
 	type: string;
 	id: string;
 	message?: any;
+	customType?: string;
 	/** context_edit entries: the entry they remove from the model's context. */
 	targetId?: string;
 }
 
 export interface ThinkerSummary {
+	/** Text for the model (custom_message) and the UI (custom entry). */
 	summary: string;
-	/** Entry the kept tail starts at: the last assistant message (a valid cut point). */
-	firstKeptEntryId: string;
-	/** Ids of message entries that fall before the cut (they leave the model's context). */
+	/** Ids of message entries that leave the model's context (context_edit keeps them in the UI). */
 	droppedIds: string[];
+	/** Previous compaction summary custom_message, replaced by this one; null when there is none. */
+	prevSummaryEntryId: string | null;
 }
 
-export const MAX_PAIRS = 12;
-const PROMPT_CHARS = 300;
-const ANSWER_CHARS = 700;
-const CURRENT_PROMPT_CHARS = 2000;
+/** custom_message / custom entry type carrying the thinker's compaction summary. */
+export const SUMMARY_TYPE = "thinker-compaction";
+/** UI-only custom entry type (custom_message is the model-facing twin). */
+export const UI_COMPACT_TYPE = "think-compaction";
+
+const PROMPT_CHARS = 800;
+const ANSWER_CHARS = 2000;
+const CURRENT_PROMPT_CHARS = 4000;
 const MAX_CALLS = 30;
-/** If the tail that must stay is bigger than this (est. tokens), do not intercept: pi's default compaction is better. */
+/** If the tail that must stay is bigger than this (est. tokens), do not cancel: pi's default compaction is better. */
 export const MAX_TAIL_TOKENS = 12000;
+
+/** pi only accepts context edits on these roles (window.ts has the same set). */
+const EDITABLE_ROLES = new Set(["user", "assistant", "toolResult"]);
 
 function textOf(msg: any): string {
 	if (typeof msg?.content === "string") return msg.content;
@@ -64,8 +77,8 @@ export function describeCall(block: any): string {
 
 const approxTokens = (e: Entry) => Math.ceil(JSON.stringify(e.message ?? "").length / 4);
 
-/** Returns null when the default compaction should run instead. */
-export function buildThinkerSummary(branch: Entry[]): ThinkerSummary | null {
+/** Returns null when pi's default compaction should run instead. `keep`: window size (completed pairs kept in the summary; 0 = all). */
+export function buildThinkerSummary(branch: Entry[], keep: number): ThinkerSummary | null {
 	const dropped = new Set(branch.filter((e) => e.type === "context_edit" && e.targetId).map((e) => e.targetId));
 	// Exchanges the sliding window already dropped must not come back through the summary.
 	const msgs = branch.filter((e) => e.type === "message" && e.message && !dropped.has(e.id));
@@ -92,7 +105,10 @@ export function buildThinkerSummary(branch: Entry[]): ThinkerSummary | null {
 		}
 	});
 
-	const done = pairs.filter((p) => p.answer !== null).slice(-MAX_PAIRS);
+	// Only what the window would keep: anything older is dropped at the next settle anyway, and baking it into the
+	// summary would make it permanent context — exactly what the window is there to prevent.
+	const doneAll = pairs.filter((p) => p.answer !== null);
+	const done = keep > 0 ? doneAll.slice(-keep) : doneAll;
 	const current = unfinishedFrom >= 0 ? pairs[pairs.length - 1] : null;
 
 	const calls: string[] = [];
@@ -103,7 +119,7 @@ export function buildThinkerSummary(branch: Entry[]): ThinkerSummary | null {
 		}
 	}
 
-	const out: string[] = ["Context was compacted by the thinker. Tool results of the unfinished run were dropped; earlier requests and their final answers are listed below."];
+	const out: string[] = ["Context was compacted by the thinker (no model call). The session transcript is unchanged; earlier exchanges below left the model's context, and tool results of the unfinished run were dropped — their verbatim copies live in the snippets (recall tool)."];
 	if (done.length) {
 		out.push("", "## Earlier requests and final answers");
 		for (const p of done) out.push(`- User: ${clip(p.prompt, PROMPT_CHARS)}`, `  Answer: ${clip(p.answer!, ANSWER_CHARS)}`);
@@ -117,9 +133,15 @@ export function buildThinkerSummary(branch: Entry[]): ThinkerSummary | null {
 		out.push("", "The results of those calls are gone: re-read only what you still need. If you were only reading, you may have been reading too much at once: continue in smaller steps (narrow reads, one sub-task, then a short note of what you learned).");
 	}
 
+	const prev = branch.findLast((e) => e.type === "custom_message" && e.customType === SUMMARY_TYPE);
+
 	return {
 		summary: out.join("\n"),
-		firstKeptEntryId: branch[lastAssistant].id,
-		droppedIds: branch.slice(0, lastAssistant).filter((e) => e.type === "message").map((e) => e.id),
+		// Editable roles only: pi rejects context edits on anything else. Already-dropped entries need no second edit.
+		droppedIds: branch
+			.slice(0, lastAssistant)
+			.filter((e) => e.type === "message" && EDITABLE_ROLES.has(e.message?.role) && !dropped.has(e.id))
+			.map((e) => e.id),
+		prevSummaryEntryId: prev?.id ?? null,
 	};
 }
