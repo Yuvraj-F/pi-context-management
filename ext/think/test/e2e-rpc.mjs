@@ -102,5 +102,17 @@ function finish(why) {
 	} else console.log("snippets: (no tmp/snippets dir — run 1 did not collapse with snippets)");
 	if (toolCalls.some((t) => t.startsWith("2:write") || t.startsWith("2:edit")) && answers.at(-1)?.includes(codeword))
 		console.log("REDO SUSPECTED: run 2 wrote/edited instead of recalling");
+
+	const failures = [];
+	if (!toolCalls.some((t) => t.startsWith("2:recall"))) failures.push("run 2 did not use recall");
+	if (!answers.at(-1)?.includes(codeword)) failures.push("run 2 answer does not contain the codeword");
+	if (toolCalls.some((t) => t.startsWith("2:write") || t.startsWith("2:edit"))) failures.push("run 2 wrote/edited instead of recalling");
+	if (!existsSync(snippets) || !readdirSync(snippets).length) failures.push("no snippets were saved in run 1");
+
+	if (failures.length) {
+		console.log(`FAIL: ${failures.join("; ")}`);
+		process.exit(1);
+	}
+	console.log("PASS");
 	process.exit(0);
 }
