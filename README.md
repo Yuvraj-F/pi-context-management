@@ -12,7 +12,7 @@ not in prose.
 | [`memory/`](ext/memory/README.md) | Project memory in `.pi/memory/`: injected index, deterministic `memory_*` tools (replacing writes are read-before-write), active task state in the prompt, end-of-run memory checkpoint, locked direct edits, atomic validated writes |
 | [`workspace/`](ext/workspace/README.md) | Sandbox (no writes outside the project), root README injected into the prompt, README lint |
 | [`flow/`](ext/flow/README.md) | Code-driven workflow engine: plan stage, then a per-item implement loop with code-run checks and a commit per item (branch `flow`, not merged) |
-| `think/` | After each run only the final answer stays in context (collapsed at settle, after the memory/README follow-ups), and only the last 2 exchanges (older ones are dropped); a bounded rolling run ledger stays in context (`src/ledger.ts`), collapsed tool results are saved verbatim to `tmp/snippets/<runId>/` and searchable with the read-only `recall` tool; compaction without a model call (see the header of `think/index.ts`) |
+| [`think/`](ext/think/README.md) | After each run only the final answer stays in context (collapsed at settle, after the memory/README follow-ups), and only the last 2 exchanges (older ones are dropped); a bounded rolling run ledger stays in context (`src/ledger.ts`), collapsed tool results are saved verbatim to `tmp/snippets/<runId>/` and searchable with the read-only `recall` tool; compaction without a model call (see the header of `think/index.ts`) |
 
 ## Install and use
 
