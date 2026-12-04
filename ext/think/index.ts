@@ -225,21 +225,24 @@ export default function (pi: ExtensionAPI) {
 		// record of this run replaces the previous ledger entry (src/ledger.ts, src/snippets.ts).
 		const when = new Date();
 		const runId = runSlug(when, runPrompt ?? "");
-		let saved = 0;
+		let snippetsStatus: string;
 		try {
-			saved = saveSnippets(join(snippetsRoot(ctx.cwd), runId), runId, runResults);
+			const r = saveSnippets(join(snippetsRoot(ctx.cwd), runId), runId, runResults);
+			if (!runResults.length) snippetsStatus = "none this run";
+			else snippetsStatus = r.truncated ? `${r.saved} saved, some truncated` : `${r.saved} saved verbatim`;
 		} catch {
 			// read-only fs etc. — the ledger still works, recall just finds nothing
+			snippetsStatus = "capture failed — recall will find nothing for this run";
 		}
 		const prev = findLedgerEntry(event.context?.contextEntries ?? []);
-		const record = buildRunRecord({ runId, time: when.toISOString(), prompt: runPrompt ?? "(run started by an extension, not the user)", answer: runAnswer, rawCalls: runCalls });
+		const record = buildRunRecord({ runId, time: when.toISOString(), prompt: runPrompt ?? "(run started by an extension, not the user)", answer: runAnswer, snippets: snippetsStatus, rawCalls: runCalls });
 		const records: RunRecord[] = [...(prev?.records ?? []), record].slice(-MAX_LEDGER_RUNS);
 		const ledger = { type: "custom_message" as const, customType: LEDGER_TYPE, content: renderLedger(records), display: false, details: { records } };
 		const out = [...(event.entries ?? []), ...edits, ...(prev ? [{ type: "context_edit" as const, targetId: prev.id, replacement: null }] : []), ledger];
 		resetRunData();
 
 		if (envBool("PI_THINKER_VERBOSE", false)) {
-			ctx.ui?.notify?.(`thinker: collapsed ${edits.length} entries from model context (ledger: ${records.length} runs, ${saved} snippets saved)`, "info");
+			ctx.ui?.notify?.(`thinker: collapsed ${edits.length} entries from model context (ledger: ${records.length} runs, ${snippetsStatus})`, "info");
 		}
 		// Verified (pi 1.5.0 emitBoundary): a handler's returned `entries` REPLACE the
 		// accumulated list, so the spread of event.entries is required.

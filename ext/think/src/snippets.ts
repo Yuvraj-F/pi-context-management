@@ -8,7 +8,7 @@
  * Node fs only (no pi imports); the paths are passed in, so tests can use a tmp dir.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface SnippetItem {
@@ -26,7 +26,7 @@ export const MAX_SNIPPET_CHARS = 200_000;
 const MAX_FILES = 300;
 const MAX_MATCHES = 15;
 
-/** `<yyyymmdd-hhmm>-<first prompt words>`: sortable, human-readable, usable as a directory name. */
+/** `<yyyymmdd-hhmm>-<first prompt words>-<4 hex>`: sortable, human-readable, unique per run. */
 export function runSlug(date: Date, prompt: string): string {
 	const pad = (n: number) => String(n).padStart(2, "0");
 	const stamp = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
@@ -37,25 +37,37 @@ export function runSlug(date: Date, prompt: string): string {
 		.filter(Boolean)
 		.slice(0, 4)
 		.join("-");
-	return `${stamp}${words ? `-${words}` : ""}` || stamp;
+	// Random suffix: two runs in the same minute with the same words must not share a directory
+	// (writeFileSync would overwrite the first run's snippets).
+	const uniq = Math.floor(Math.random() * 0xffff).toString(16).padStart(4, "0");
+	return `${stamp}${words ? `-${words}` : ""}-${uniq}`;
 }
 
 export function snippetsRoot(cwd: string): string {
 	return join(cwd, "tmp", "snippets");
 }
 
-/** Saves the items; returns how many files were written (0 for an empty list). */
-export function saveSnippets(runDir: string, runId: string, items: SnippetItem[]): number {
-	if (!items.length) return 0;
+/** Outcome of saving one run's snippets. */
+export interface SaveResult {
+	/** Files written. */
+	saved: number;
+	/** True when at least one result was longer than MAX_SNIPPET_CHARS and got cut. */
+	truncated: boolean;
+}
+
+/** Saves the items; reports how many files were written and whether any content was truncated. */
+export function saveSnippets(runDir: string, runId: string, items: SnippetItem[]): SaveResult {
+	if (!items.length) return { saved: 0, truncated: false };
 	mkdirSync(runDir, { recursive: true });
 	let n = 0;
+	let truncated = false;
 	for (const item of items) {
-		const content = item.content.length > MAX_SNIPPET_CHARS ? `${item.content.slice(0, MAX_SNIPPET_CHARS)}\n… (truncated at ${MAX_SNIPPET_CHARS} chars)` : item.content;
+		const content = item.content.length > MAX_SNIPPET_CHARS ? ((truncated = true), `${item.content.slice(0, MAX_SNIPPET_CHARS)}\n… (truncated at ${MAX_SNIPPET_CHARS} chars)`) : item.content;
 		const file = join(runDir, `${String(n).padStart(3, "0")}-${item.name.replace(/[^a-z0-9_.-]/gi, "_")}.txt`);
 		writeFileSync(file, `run ${runId}\n${item.name} ${item.args}\n\n${content}\n`);
 		n++;
 	}
-	return n;
+	return { saved: n, truncated };
 }
 
 /** Text content of a ToolResultMessage's content blocks (images are skipped). */
@@ -73,10 +85,14 @@ function listFiles(root: string): string[] {
 	for (const run of readdirSync(root).sort().reverse()) {
 		const dir = join(root, run);
 		try {
-			if (!statSync(dir).isDirectory()) continue;
+			// lstat (not stat): a symlinked run dir could point outside the snippets root, and
+			// recall must never read files outside it. Same for the snippet files themselves.
+			const ds = lstatSync(dir);
+			if (!ds.isDirectory() || ds.isSymbolicLink()) continue;
 			for (const f of readdirSync(dir).sort()) {
 				const p = join(dir, f);
-				if (statSync(p).isFile()) out.push(p);
+				const fs2 = lstatSync(p);
+				if (fs2.isFile() && !fs2.isSymbolicLink()) out.push(p);
 				if (out.length >= MAX_FILES) return out;
 			}
 		} catch {

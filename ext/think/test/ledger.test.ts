@@ -1,6 +1,6 @@
 // Thinker ledger, snippets and recall tool. Run: node --test ext/think/test/
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -28,6 +28,41 @@ test("ledger: buildRunRecord bounds prompt, answer, calls and derives distinct f
 	assert.match(r.answer, /\(no final answer — interrupted run\)/);
 	assert.deepEqual(r.calls, ["read src/ledger.ts", "read src/ledger.ts", "bash node --test ext/think/test/"]);
 	assert.deepEqual(r.files, ["src/ledger.ts"]); // distinct, bash has no path
+	assert.equal(r.snippets, "");
+});
+
+test("ledger: degenerate inputs are sanitized without hurting normal ones", () => {
+	const longPath = `/${"a".repeat(500)}/file.ts`;
+	const r = buildRunRecord({
+		runId: `20261204-1530-run/../../../etc ${"x".repeat(100)}`,
+		time: "2026-12-04T15:30:00.000Z",
+		prompt: "goal",
+		answer: "answer",
+		snippets: "3 saved verbatim",
+		rawCalls: [
+			{ name: `tool${"N".repeat(300)}`, args: { path: longPath } },
+			{ name: "read", args: { path: "src/ledger.ts" } },
+		],
+	});
+	// runId becomes a safe, bounded slug; slashes and spaces cannot survive into a dir name.
+	assert.match(r.runId, /^[a-zA-Z0-9_-]{1,80}$/);
+	// Long paths keep head and tail; a normal path is untouched.
+	assert.equal(r.files[1], "src/ledger.ts");
+	assert.ok(r.files[0].length <= 292);
+	assert.match(r.files[0], /…/);
+	// Tool names are clipped but still identifiable (name cap + one clipped argument).
+	assert.ok(r.calls[0].length <= 64 + 1 + 100 + 2);
+	assert.equal(r.snippets, "3 saved verbatim");
+	assert.match(renderLedger([r]), /Snippets: 3 saved verbatim/);
+});
+
+test("ledger: a pathologically large record is trimmed to the serialized cap", () => {
+	const rawCalls = Array.from({ length: 12 }, (_, i) => ({ name: "read", args: { path: `/${"p".repeat(250)}/${i}.ts` } }));
+	const r = buildRunRecord({ runId: "big", time: "t", prompt: "goal", answer: "answer", rawCalls });
+	// Prompt and answer are never trimmed; the low-value lists shrink instead.
+	assert.equal(r.prompt, "goal");
+	assert.equal(r.answer, "answer");
+	assert.ok(JSON.stringify(r.calls).length + JSON.stringify(r.files).length <= 6000);
 });
 
 test("ledger: renderLedger is most-recent-first, bounded, and points at snippets + recall", () => {
@@ -54,17 +89,52 @@ test("ledger: findLedgerEntry finds the latest entry even when the window droppe
 
 test("snippets: runSlug is sortable and filesystem-safe; saveSnippets writes verbatim with a greppable header", () => {
 	const slug = runSlug(new Date(2026, 11, 4, 15, 30), "Fix the Ledger, now!");
-	assert.equal(slug, "20261204-1530-fix-the-ledger-now");
+	assert.match(slug, /^20261204-1530-fix-the-ledger-now-[0-9a-f]{4}$/);
+	// Same minute + same words: the random suffix must prevent identical ids (and overwrites).
+	assert.notEqual(slug, runSlug(new Date(2026, 11, 4, 15, 30), "Fix the Ledger, now!"));
 	const dir = mkdtempSync(join(tmpdir(), "snip-"));
 	try {
-		const n = saveSnippets(join(dir, slug), slug, [
+		const r = saveSnippets(join(dir, slug), slug, [
 			{ name: "read", args: "src/ledger.ts", content: "SECRET-FILE-CONTENT line1\nline2" },
 			{ name: "bash", args: "npm test", content: "ok" },
 		]);
-		assert.equal(n, 2);
+		assert.deepEqual(r, { saved: 2, truncated: false });
 		const body = readFileSync(join(dir, slug, "000-read.txt"), "utf8");
 		assert.match(body, new RegExp(`^run ${slug}\\nread src/ledger\\.ts\\n\\nSECRET-FILE-CONTENT line1`));
-		assert.equal(saveSnippets(join(dir, "empty"), "empty", []), 0);
+		assert.deepEqual(saveSnippets(join(dir, "empty"), "empty", []), { saved: 0, truncated: false });
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("snippets: oversized content is truncated and flagged", () => {
+	const dir = mkdtempSync(join(tmpdir(), "snip-"));
+	try {
+		const r = saveSnippets(join(dir, "big"), "big", [{ name: "bash", args: "cat huge.log", content: "x".repeat(250_000) }]);
+		assert.equal(r.saved, 1);
+		assert.equal(r.truncated, true);
+		assert.match(readFileSync(join(dir, "big", "000-bash.txt"), "utf8"), /truncated at 200000 chars/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("snippets: symlinks inside the snippets root are ignored by recall", () => {
+	const dir = mkdtempSync(join(tmpdir(), "snip-"));
+	try {
+		const secret = join(dir, "secret.txt");
+		writeFileSync(secret, "leaked content via symlink");
+		const root = join(dir, "snippets");
+		mkdirSync(root);
+		// A run dir that is a symlink pointing outside the snippets root…
+		mkdirSync(join(dir, "outside"));
+		writeFileSync(join(dir, "outside", "000-read.txt"), "run 20261204-1530-evil\nread secret\n\nleaked content via symlink\n");
+		symlinkSync(join(dir, "outside"), join(root, "20261204-1530-evil-1234"), "dir");
+		// …and a symlinked snippet file inside a real run dir.
+		mkdirSync(join(root, "20261204-1530-real-5678"));
+		symlinkSync(secret, join(root, "20261204-1530-real-5678", "000-read.txt"), "file");
+		// Neither the symlinked run dir nor the symlinked file is readable: nothing leaks.
+		assert.match(searchSnippets(root, "leaked"), /NOTHING FOUND|no snippets found there/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
