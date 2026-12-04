@@ -15,7 +15,7 @@ export const TOOL_NAMES = ["memory_search", "memory_add", "memory_fact", "memory
 
 const str = (description: string) => ({ type: "string", description });
 const PROV = { type: "string", enum: ["user", "inferred"], description: '"user" if the user said it, else "inferred".' };
-const TASK = str("Optional task slug: store this in that task's own file instead of the project-level one.");
+const TASK = str("Optional task slug: target tasks/<slug>/<file> instead of the root-level file (for overview.md, edit that task's own Goal/State/Next steps).");
 
 type Ctx = { cwd: string };
 interface Def {
@@ -80,10 +80,10 @@ const DEFS: Def[] = [
   {
     name: "memory_edit",
     label: "Memory Edit",
-    description: "Correct or supersede one existing section: replaces the body of the H2 section with the given heading in a catch-all file. To supersede, say so in the new text (e.g. 'superseded 2026-11-27: …'). Use memory_search or read the file first to get the exact heading. The first call shows you the stored section and saves nothing; re-send to save.",
+    description: "Correct or supersede one existing section: replaces the body of the H2 section with the given heading in a catch-all file. To supersede, say so in the new text (e.g. 'superseded 2026-11-27: …'). Use memory_search or read the file first to get the exact heading. With file=\"overview.md\" and task=<slug> it edits that task's Goal, State or Next steps section (status changes: memory_task). The first call shows you the stored section and saves nothing; re-send to save.",
     parameters: {
       type: "object",
-      properties: { file: str("decisions.md, facts.md, pitfalls.md, findings.md (or another root *.md)."), heading: str("The section's title, with or without its leading date."), text: str("New body for the section. No headings."), task: TASK },
+      properties: { file: str("decisions.md, facts.md, pitfalls.md, findings.md (or another root *.md); or overview.md together with task to edit that task's own file."), heading: str("The section's title, with or without its leading date; for overview.md: Goal, State or Next steps."), text: str("New body for the section. No headings."), task: TASK },
       required: ["file", "heading", "text"],
     },
     run: (root, p, today) => editSection(root, p, today),

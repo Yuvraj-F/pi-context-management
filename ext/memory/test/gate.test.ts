@@ -59,6 +59,21 @@ test("memory_edit with a missing heading is not gated (the op explains what exis
   assert.match(r.content[0].text, /no section "nope"/);
 });
 
+test("memory_edit on overview.md is gated on the whole task file, like memory_task", async () => {
+  const { run, text } = setup();
+  await run("memory_task", { slug: "alpha", status: "active", goal: "g" });
+  resetGate();
+  const edit = { file: "overview.md", heading: "State", task: "alpha", text: "phase 1 done" };
+  const held = await run("memory_edit", edit);
+  assert.equal(held.isError, true);
+  assert.match(held.content[0].text, /Goal: g/); // the whole overview is shown
+  assert.ok(!text("tasks/alpha/overview.md").includes("phase 1 done"));
+  assert.match((await run("memory_edit", edit)).content[0].text, /^saved/);
+  assert.match(text("tasks/alpha/overview.md"), /phase 1 done/);
+  // after the write the agent knows the file: the next overview edit is not held again
+  assert.match((await run("memory_edit", { file: "overview.md", heading: "Next steps", task: "alpha", text: "1. plan" })).content[0].text, /^saved/);
+});
+
 test("memory_task: creating is direct; updating an existing task shows its stored text first", async () => {
   const { run, text } = setup();
   assert.match((await run("memory_task", { slug: "alpha", status: "active", goal: "g" })).content[0].text, /^saved/);

@@ -87,10 +87,16 @@ export function editSection(
   today: string,
 ): TxnResult {
   const name = p.file ?? "";
+  // Option A: a task's own overview.md, via the same call an agent naturally makes (file + heading + task).
+  // Routes to setTask so the structured semantics (one-line Goal, frontmatter `updated` bump, index refresh)
+  // stay in one place. Status lives in frontmatter, not a section: memory_task is still the tool for it.
+  if (name === OVERVIEW_NAME && p.task !== undefined) {
+    return editTaskSection(root, p.heading ?? "", p.text ?? "", p.task, today);
+  }
   const reserved = (RESERVED_FILES as readonly string[]).includes(name);
   const rootOther = p.task === undefined && /^[A-Za-z0-9._-]+\.md$/.test(name) && name !== "INDEX.md";
   if (!reserved && !rootOther) {
-    return fail("file must be a bare catch-all name: decisions.md, facts.md, pitfalls.md, findings.md (use `task` for a task's copy) or another root *.md");
+    return fail(`file must be a bare catch-all name: decisions.md, facts.md, pitfalls.md, findings.md (use \`task\` for a task's copy, or \`file\`=\`overview.md\` with \`task\` to edit that task's Goal/State/Next steps) or another root *.md`);
   }
   const problem = structureProblem(p.text ?? "");
   if (problem) return fail(problem);
@@ -109,6 +115,23 @@ export function editSection(
 }
 
 const TASK_STATUS = ["backlog", "active", "done"] as const;
+
+/** overview.md sections memory_edit may target, mapped onto setTask's structured fields. */
+const OVERVIEW_HEADINGS: Record<string, "goal" | "state" | "next_steps"> = {
+  goal: "goal",
+  state: "state",
+  "next steps": "next_steps",
+};
+
+function editTaskSection(root: string, heading: string, text: string, slug: string, today: string): TxnResult {
+  const field = OVERVIEW_HEADINGS[heading.trim().toLowerCase()];
+  if (!field) {
+    return fail(`to edit a task's overview.md, heading must be "Goal", "State" or "Next steps" (status is frontmatter, not a section: use memory_task)`);
+  }
+  const rel = `${TASKS_DIR}/${slug}/${OVERVIEW_NAME}`;
+  if (read(root, rel) === null) return fail(`task "${slug}" does not exist; create it first with memory_task`);
+  return setTask(root, { slug, [field]: text }, today);
+}
 
 function replaceSection(body: string[], title: string, text: string): string[] {
   const s = findSections(body).find((x) => x.title.toLowerCase() === title.toLowerCase());

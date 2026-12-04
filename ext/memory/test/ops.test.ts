@@ -122,6 +122,28 @@ test("memory_edit replaces one section body; ambiguous or missing headings are r
   assert.equal(editSection(root, { file: "tasks/x/overview.md", heading: "x", text: "x" }, T).ok, false);
 });
 
+test("memory_edit on overview.md (with task) edits a task's Goal/State/Next steps like memory_task", () => {
+  const { root, text } = fresh();
+  setTask(root, { slug: "demo", status: "active", goal: "old goal", state: "(new)" }, T);
+  const r = editSection(root, { file: "overview.md", heading: "State", task: "demo", text: "State updated." }, "2026-11-28");
+  assert.equal(r.ok, true, r.message);
+  const t = text("tasks/demo/overview.md");
+  assert.match(t, /## State\n\nState updated\.\n/);
+  assert.match(t, /updated: 2026-11-28/);
+  assert.match(t, /Goal: old goal/);
+  assert.match(text("INDEX.md"), /demo/);
+  // Goal must stay one line; a valid one replaces the Goal line
+  assert.equal(editSection(root, { file: "overview.md", heading: "Goal", task: "demo", text: "l1\nl2" }, T).ok, false);
+  const g = editSection(root, { file: "overview.md", heading: "Next steps", task: "demo", text: "1. plan" }, "2026-11-29");
+  assert.equal(g.ok, true, g.message);
+  assert.match(text("tasks/demo/overview.md"), /## Next steps\n\n1\. plan\n/);
+  // status is frontmatter, not a section: rejected with a pointer to memory_task
+  assert.match(editSection(root, { file: "overview.md", heading: "Status", task: "demo", text: "x" }, T).message, /memory_task/);
+  // unknown task / missing task param
+  assert.match(editSection(root, { file: "overview.md", heading: "State", task: "nope", text: "x" }, T).message, /does not exist/);
+  assert.equal(editSection(root, { file: "overview.md", heading: "State", text: "x" }, T).ok, false);
+});
+
 test("memory_search: ranks sections, returns verbatim path:lines, NOTHING FOUND otherwise", () => {
   const { root } = fresh();
   addEntry(root, { kind: "decision", title: "llama slot context cache", text: "np 1 means one slot; switching models evicts the cache.", provenance: "user" }, T);
