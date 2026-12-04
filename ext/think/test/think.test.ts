@@ -91,7 +91,8 @@ test("normal run: tool turns collapse at the final answer", async () => {
     assert.equal(await h.fire("turn_end", turn(toolMsg, "c1", ["r1"]), ctx), undefined);
     assert.equal(await h.fire("turn_end", turn(finalMsg, "a1"), ctx), undefined); // the final answer alone collapses nothing
     const r = await h.fire("agent_before_settle", settle(), ctx);
-    assert.deepEqual(r.entries.map((e: any) => e.targetId), ["c1", "r1"]);
+    assert.deepEqual(r.entries.filter((e: any) => e.type === "context_edit").map((e: any) => e.targetId), ["c1", "r1"]);
+    assert.equal(r.entries.at(-1).customType, "thinker-ledger"); // the ledger rides along
   } finally {
     off();
   }
@@ -112,7 +113,7 @@ test("a continuation requested by an earlier handler keeps the run in context; t
     await h.fire("turn_end", turn(toolMsg, "c2", ["r2"]), ctx);
     await h.fire("turn_end", turn(finalMsg, "a2"), ctx);
     const r = await h.fire("agent_before_settle", settle({ entries: [checkpoint] }), ctx);
-    assert.deepEqual(r.entries.slice(1).map((e: any) => e.targetId), ["c1", "r1", "c2", "r2"]);
+    assert.deepEqual(r.entries.filter((e: any) => e.type === "context_edit").map((e: any) => e.targetId), ["c1", "r1", "c2", "r2"]);
     assert.equal(r.entries[0], checkpoint);
   } finally {
     off();
@@ -151,7 +152,7 @@ test("interrupted run: leftovers are dropped at the next run's first turn_end, w
     assert.deepEqual(r.entries.map((e: any) => e.targetId), ["c1", "r1"]); // old run gone, new run's entries kept for now
     await h.fire("turn_end", turn(finalMsg, "a2"), ctx);
     const fin = await h.fire("agent_before_settle", settle(), ctx);
-    assert.deepEqual(fin.entries.map((e: any) => e.targetId), ["c2", "r2"]);
+    assert.deepEqual(fin.entries.filter((e: any) => e.type === "context_edit").map((e: any) => e.targetId), ["c2", "r2"]);
     const again = start();
     await h.fire("before_agent_start", again, ctx);
     assert.ok(!again.systemPromptOptions.sections.thinker.includes("interrupted")); // note only once
@@ -194,7 +195,7 @@ test("after a thinker compaction, pending ids that left the context are not coll
     await h.fire("session_compact", { fromExtension: true }, ctx);
     await h.fire("turn_end", turn(finalMsg, "a1"), ctx);
     const fin = await h.fire("agent_before_settle", settle(), ctx);
-    assert.deepEqual(fin.entries.map((e: any) => e.targetId), ["c2", "r2"]);
+    assert.deepEqual(fin.entries.filter((e: any) => e.type === "context_edit").map((e: any) => e.targetId), ["c2", "r2"]);
   } finally {
     off();
   }
@@ -237,12 +238,13 @@ test("thinker: at settle the exchanges older than the window leave the context w
     const context = { contextEntries: [...ex(1), ...ex(2), pe(user("u3", "q")), pe(call("c3", "read", {})), pe(result("r3", "x")), pe(final("a3", "a"))] };
     await h.fire("turn_end", turn(finalMsg, "a3"), ctx);
     const r = await h.fire("agent_before_settle", settle({ context }), ctx);
-    assert.deepEqual(r.entries.map((e: any) => e.targetId).sort(), ["a1", "c1", "c3", "r1", "r3", "u1"]);
+    assert.deepEqual(r.entries.filter((e: any) => e.type === "context_edit").map((e: any) => e.targetId).sort(), ["a1", "c1", "c3", "r1", "r3", "u1"]);
     process.env.PI_THINKER_KEEP = "0";
     await h.fire("before_agent_start", start(), ctx);
     await h.fire("turn_end", turn(finalMsg, "a4"), ctx);
     const none = await h.fire("agent_before_settle", settle({ context }), ctx);
-    assert.equal(none, undefined);
+    assert.deepEqual(none.entries.filter((e: any) => e.type === "context_edit"), []); // nothing to collapse…
+    assert.equal(none.entries.at(-1).customType, "thinker-ledger"); // …but the ledger still rolls
   } finally {
     delete process.env.PI_THINKER_KEEP;
     off();

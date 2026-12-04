@@ -25,6 +25,12 @@
  * PI_THINKER_KEEP (default 2; 0 = keep all), so a long session stays close to a fresh session's context. The memory
  * extension supplies the durable record (index + active task state) in the system prompt (src/window.ts).
  *
+ * Run ledger + snippets + recall: when a run collapses, its tool results are saved VERBATIM to
+ * tmp/snippets/<runId>/ (src/snippets.ts), a bounded rolling ledger of the last runs stays in context
+ * as ONE `custom_message` (src/ledger.ts), and the read-only `recall` tool (src/recall.ts) searches the
+ * snippets — bounded context without lost information. The tool is registered once at startup and
+ * refused in code while the thinker is off.
+ *
  * No report tool, no child process, no extra LLM request.
  *
  * Interrupted runs: if a run is aborted or errors there is no final answer, so its
@@ -46,6 +52,9 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { buildThinkerSummary, isFinalAnswer } from "./src/summary.ts";
 import { olderExchangeIds } from "./src/window.ts";
+import { LEDGER_TYPE, MAX_LEDGER_RUNS, buildRunRecord, findLedgerEntry, renderLedger, type RunRecord } from "./src/ledger.ts";
+import { runSlug, saveSnippets, snippetsRoot, textOfResult, type SnippetItem } from "./src/snippets.ts";
+import { createRecallTool } from "./src/recall.ts";
 
 const THINKER_RULES = `
 
@@ -81,6 +90,9 @@ function thinkerEnabled(cwd: string): boolean {
 }
 
 export default function (pi: ExtensionAPI) {
+	// Registered once at startup — a byte-stable tool list; refusal while off happens in the tool itself.
+	pi.registerTool(createRecallTool(thinkerEnabled) as any);
+
 	// Entry IDs (assistant messages + tool results) of tool-using turns since the
 	// last final answer. Only valid for the current branch: reset on session start.
 	let pendingIds: string[] = [];
@@ -90,10 +102,25 @@ export default function (pi: ExtensionAPI) {
 	// Ids a thinker compaction removed from context (pruned from pendingIds once the compaction is saved).
 	let compactedIds = new Set<string>();
 
+	// Per-run collection for the ledger and the snippets: the run's prompt, its tool calls
+	// (name + arguments), its tool results (verbatim) and its final answer. Reset when a new user
+	// run starts; consumed at settle.
+	let runPrompt: string | null = null;
+	let runCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+	let runResults: SnippetItem[] = [];
+	let runAnswer: string | null = null;
+	const resetRunData = () => {
+		runPrompt = null;
+		runCalls = [];
+		runResults = [];
+		runAnswer = null;
+	};
+
 	pi.on("session_start", () => {
 		pendingIds = [];
 		staleIds = [];
 		compactedIds = new Set();
+		resetRunData();
 	});
 
 	// The rules go in a prompt SECTION, never in a returned `systemPrompt`: returning systemPrompt replaces the
@@ -107,6 +134,11 @@ export default function (pi: ExtensionAPI) {
 		}
 		staleIds = [...staleIds, ...pendingIds];
 		pendingIds = [];
+		// A user prompt starts a genuinely new run: anything still collected belongs to an interrupted run.
+		if (event.messageType === "user") {
+			resetRunData();
+			runPrompt = event.prompt;
+		}
 		const note = staleIds.length ? STALE_NOTE : "";
 		if (sections) sections.thinker = (THINKER_RULES + note).trim();
 	});
@@ -135,6 +167,7 @@ export default function (pi: ExtensionAPI) {
 		if (!thinkerEnabled(ctx.cwd)) {
 			pendingIds = [];
 			staleIds = [];
+			resetRunData();
 			return;
 		}
 
@@ -145,6 +178,22 @@ export default function (pi: ExtensionAPI) {
 
 		// Tool-using turns are remembered; the collapse itself waits for agent_before_settle.
 		if (!isFinalAnswer(event.message)) pendingIds.push(event.messageEntryId, ...(event.toolResultEntryIds ?? []));
+
+		// Collect for the ledger + snippets: calls and their results of this run (verbatim).
+		const blocks: any[] = Array.isArray(event.message?.content) ? event.message.content : [];
+		const callById = new Map<string, { name: string; args: Record<string, unknown> }>();
+		for (const b of blocks) {
+			if (b?.type !== "toolCall") continue;
+			const c = { name: String(b.name ?? "tool"), args: (b.arguments as Record<string, unknown>) ?? {} };
+			runCalls.push(c);
+			callById.set(String(b.id), c);
+		}
+		for (const tr of event.toolResults ?? []) {
+			const c = callById.get(String(tr.toolCallId));
+			runResults.push({ name: String(tr.toolName ?? c?.name ?? "tool"), args: c ? String(c.args?.path ?? c.args?.file_path ?? c.args?.command ?? c.args?.pattern ?? c.args?.query ?? "") : "", content: textOfResult(tr.content) });
+		}
+		if (isFinalAnswer(event.message)) runAnswer = textOfResult(event.message.content);
+
 		if (!staleEdits.length) return;
 		if (envBool("PI_THINKER_VERBOSE", false)) ctx.ui?.notify?.(`thinker: dropped ${staleEdits.length} entries of an interrupted run`, "info");
 		return { entries: [...(event.entries ?? []), ...staleEdits] };
@@ -157,6 +206,7 @@ export default function (pi: ExtensionAPI) {
 		if (!thinkerEnabled(ctx.cwd)) {
 			pendingIds = [];
 			staleIds = [];
+			resetRunData();
 			return;
 		}
 		if (event.outcome !== "completed" || event.continue) return;
@@ -166,15 +216,31 @@ export default function (pi: ExtensionAPI) {
 		// Whole exchanges older than the window leave the context too (src/window.ts).
 		const old = olderExchangeIds(event.context?.contextEntries ?? [], keepExchanges());
 		const ids = [...new Set([...targets, ...old])];
-		if (ids.length === 0) return; // trivial run: nothing to collapse
-
 		const edits = ids.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null }));
+
+		// Ledger + snippets: the results being collapsed are saved verbatim, and a bounded rolling
+		// record of this run replaces the previous ledger entry (src/ledger.ts, src/snippets.ts).
+		const when = new Date();
+		const runId = runSlug(when, runPrompt ?? "");
+		let saved = 0;
+		try {
+			saved = saveSnippets(join(snippetsRoot(ctx.cwd), runId), runId, runResults);
+		} catch {
+			// read-only fs etc. — the ledger still works, recall just finds nothing
+		}
+		const prev = findLedgerEntry(event.context?.contextEntries ?? []);
+		const record = buildRunRecord({ runId, time: when.toISOString(), prompt: runPrompt ?? "(run started by an extension, not the user)", answer: runAnswer, rawCalls: runCalls });
+		const records: RunRecord[] = [...(prev?.records ?? []), record].slice(-MAX_LEDGER_RUNS);
+		const ledger = { type: "custom_message" as const, customType: LEDGER_TYPE, content: renderLedger(records), display: false, details: { records } };
+		const out = [...(event.entries ?? []), ...edits, ...(prev ? [{ type: "context_edit" as const, targetId: prev.id, replacement: null }] : []), ledger];
+		resetRunData();
+
 		if (envBool("PI_THINKER_VERBOSE", false)) {
-			ctx.ui?.notify?.(`thinker: collapsed ${edits.length} entries from model context`, "info");
+			ctx.ui?.notify?.(`thinker: collapsed ${edits.length} entries from model context (ledger: ${records.length} runs, ${saved} snippets saved)`, "info");
 		}
 		// Verified (pi 1.5.0 emitBoundary): a handler's returned `entries` REPLACE the
 		// accumulated list, so the spread of event.entries is required.
-		return { entries: [...(event.entries ?? []), ...edits] };
+		return { entries: out };
 	});
 
 	pi.registerCommand("think", {

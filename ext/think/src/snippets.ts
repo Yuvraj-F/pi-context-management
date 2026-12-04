@@ -1,0 +1,122 @@
+/**
+ * Snippets: when the thinker collapses a run, every tool result it removes from the model's context
+ * is saved VERBATIM under `<project>/tmp/snippets/<runId>/`. The model gets it back on demand with
+ * the read-only `recall` tool. So bounded context does not mean lost information.
+ *
+ * File format (both header lines are plain text, so they grep together with the content):
+ *   1  `run <runId>`        2  `<tool name> <args-key>`        then the result content.
+ * Node fs only (no pi imports); the paths are passed in, so tests can use a tmp dir.
+ */
+
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export interface SnippetItem {
+	/** Tool name. */
+	name: string;
+	/** Most telling argument (path/command/…), for the header and grep. */
+	args: string;
+	/** The result's text content, verbatim. */
+	content: string;
+}
+
+/** Per-snippet safety cap; a pathological result must not fill the disk. */
+export const MAX_SNIPPET_CHARS = 200_000;
+/** Hard cap on files scanned by searchSnippets, so recall stays fast on old sessions. */
+const MAX_FILES = 300;
+const MAX_MATCHES = 15;
+
+/** `<yyyymmdd-hhmm>-<first prompt words>`: sortable, human-readable, usable as a directory name. */
+export function runSlug(date: Date, prompt: string): string {
+	const pad = (n: number) => String(n).padStart(2, "0");
+	const stamp = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+	const words = prompt
+		.toLowerCase()
+		.replace(/[^a-z0-9\s-]/g, "")
+		.split(/\s+/)
+		.filter(Boolean)
+		.slice(0, 4)
+		.join("-");
+	return `${stamp}${words ? `-${words}` : ""}` || stamp;
+}
+
+export function snippetsRoot(cwd: string): string {
+	return join(cwd, "tmp", "snippets");
+}
+
+/** Saves the items; returns how many files were written (0 for an empty list). */
+export function saveSnippets(runDir: string, runId: string, items: SnippetItem[]): number {
+	if (!items.length) return 0;
+	mkdirSync(runDir, { recursive: true });
+	let n = 0;
+	for (const item of items) {
+		const content = item.content.length > MAX_SNIPPET_CHARS ? `${item.content.slice(0, MAX_SNIPPET_CHARS)}\n… (truncated at ${MAX_SNIPPET_CHARS} chars)` : item.content;
+		const file = join(runDir, `${String(n).padStart(3, "0")}-${item.name.replace(/[^a-z0-9_.-]/gi, "_")}.txt`);
+		writeFileSync(file, `run ${runId}\n${item.name} ${item.args}\n\n${content}\n`);
+		n++;
+	}
+	return n;
+}
+
+/** Text content of a ToolResultMessage's content blocks (images are skipped). */
+export function textOfResult(content: unknown): string {
+	if (!Array.isArray(content)) return typeof content === "string" ? content : "";
+	return content
+		.filter((b: any) => b?.type === "text" && typeof b.text === "string")
+		.map((b: any) => b.text)
+		.join("\n");
+}
+
+function listFiles(root: string): string[] {
+	if (!existsSync(root)) return [];
+	const out: string[] = [];
+	for (const run of readdirSync(root).sort().reverse()) {
+		const dir = join(root, run);
+		try {
+			if (!statSync(dir).isDirectory()) continue;
+			for (const f of readdirSync(dir).sort()) {
+				const p = join(dir, f);
+				if (statSync(p).isFile()) out.push(p);
+				if (out.length >= MAX_FILES) return out;
+			}
+		} catch {
+			// unreadable run dir — skip it
+		}
+	}
+	return out;
+}
+
+/**
+ * Case-insensitive substring search over the saved snippets. Without a query it lists the runs.
+ * Returns the text the `recall` tool shows the model.
+ */
+export function searchSnippets(root: string, query: string, run?: string): string {
+	const all = listFiles(root);
+	const files = run ? all.filter((f) => f.startsWith(join(root, run))) : all;
+	if (!files.length) {
+		return existsSync(root) ? "recall: no snippets found there. Runs are saved under tmp/snippets/<runId>/ when the thinker collapses a run." : "recall: no snippets captured yet — the thinker has not collapsed a run in this project.";
+	}
+	if (!query.trim()) {
+		const runs = [...new Set(files.map((f) => f.split(/[/\\]/).at(-2)!))];
+		return `recall: ${runs.length} run(s) with snippets: ${runs.join(", ")}. Call recall again with a query (and optionally a run id) to find content.`;
+	}
+	const q = query.toLowerCase();
+	const lines: string[] = [];
+	for (const f of files) {
+		let body: string;
+		try {
+			body = readFileSync(f, "utf8");
+		} catch {
+			continue;
+		}
+		const fileLines = body.split("\n");
+		for (let i = 0; i < fileLines.length && lines.length < MAX_MATCHES; i++) {
+			if (fileLines[i].toLowerCase().includes(q)) {
+				const ctx = fileLines[i + 1]?.trim() ? ` ⏎ ${fileLines[i + 1].trim().slice(0, 120)}` : "";
+				lines.push(`tmp/snippets/${f.slice(root.length + 1).replace(/\\/g, "/")}:${i + 1}: ${fileLines[i].trim().slice(0, 200)}${ctx}`);
+			}
+		}
+		if (lines.length >= MAX_MATCHES) break;
+	}
+	return lines.length ? `recall: ${lines.length} match(es) for "${query}":\n${lines.join("\n")}\nRead the matching file(s) for the full result.` : `recall: NOTHING FOUND for "${query}". The content may never have been in a tool result, or the run predates snippet capture.`;
+}
