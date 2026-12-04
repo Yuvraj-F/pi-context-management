@@ -60,9 +60,12 @@ const THINKER_RULES = `
 
 ## Thinker mode (ON)
 Work exactly as you normally would: use tools and narrate progress as you go.
-Your FINAL message of each request (the one with no tool calls) is the only part of the work you will remember afterwards: once you finish, all earlier tool calls, tool results and intermediate messages are dropped from your context.
+Your FINAL message of each request (the one with no tool calls) is the only part of the work that stays in your context: once you finish, all earlier tool calls, tool results and intermediate messages are dropped, and so are older requests and answers (only the last few exchanges stay).
 So make the final message a complete, self-contained answer. Include every fact, file path, decision, command result and caveat that later turns will need, and do not refer to "above" or to earlier messages.
-Older requests and answers are dropped as well, keeping only the last few. Anything that must outlive them belongs in project memory (if you have memory tools) or in files, and your answer must say only what you actually did this run.
+Past work is not lost, only out of context:
+- The run ledger (a message in context) lists what earlier runs in this session did: goal, result, tools, files.
+- Their full verbatim tool results are saved under tmp/snippets/<runId>/ — use the \`recall\` tool (or read those files) to search them before re-reading files or re-running commands.
+Durable knowledge belongs in project memory (memory tools); work that must outlive this session belongs in files.
 `;
 
 function envBool(name: string, fallback: boolean): boolean {
