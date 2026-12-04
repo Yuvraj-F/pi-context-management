@@ -25,6 +25,13 @@ const lines = (text: string) => text.replace(/\r\n/g, "\n").replace(/\s+$/, "").
 
 const LOCATE: Record<string, Locate> = {
   memory_edit(root, p) {
+    if ((p.file ?? "") === OVERVIEW_NAME && typeof p.task === "string") {
+      // Overview edits replace structured fields; gate on the whole file (like memory_task) so the
+      // agent sees frontmatter, Goal and both sections before any of them is replaced.
+      const rel = `${TASKS_DIR}/${p.task}/${OVERVIEW_NAME}`;
+      const old = read(root, rel);
+      return old === null ? null : { key: rel, current: old.trim(), label: rel };
+    }
     const t = targetFile(root, p.file ?? "", p.task);
     if ("error" in t) return null;
     const old = read(root, t.rel);
