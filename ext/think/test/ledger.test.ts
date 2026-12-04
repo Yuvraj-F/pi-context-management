@@ -140,6 +140,23 @@ test("snippets: symlinks inside the snippets root are ignored by recall", () => 
 	}
 });
 
+test("snippets: a symlinked snippets root itself is rejected by recall", () => {
+	const dir = mkdtempSync(join(tmpdir(), "snip-"));
+	try {
+		const outside = join(dir, "outside");
+		mkdirSync(outside);
+		const run = "20261204-1600-leak";
+		saveSnippets(join(outside, run), run, [{ name: "read", args: "s.ts", content: "leaked content via root symlink" }]);
+		const root = join(dir, "snippets");
+		symlinkSync(outside, root, "dir");
+		// The root is a symlink pointing outside: recall must see nothing at all.
+		assert.match(searchSnippets(root, "leaked"), /NOTHING FOUND|no snippets found there/);
+		assert.doesNotMatch(searchSnippets(root, ""), /20261204-1600-leak/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("snippets: searchSnippets lists runs without a query, matches case-insensitively, and reports NOTHING FOUND", () => {
 	const root = mkdtempSync(join(tmpdir(), "snip-"));
 	try {

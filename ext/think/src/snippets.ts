@@ -81,6 +81,14 @@ export function textOfResult(content: unknown): string {
 
 function listFiles(root: string): string[] {
 	if (!existsSync(root)) return [];
+	try {
+		// The root itself must be a real directory, not a symlink: a symlinked tmp/snippets
+		// would let recall walk a tree outside the project. Rejecting it is the safe choice.
+		const rs = lstatSync(root);
+		if (!rs.isDirectory() || rs.isSymbolicLink()) return [];
+	} catch {
+		return [];
+	}
 	const out: string[] = [];
 	for (const run of readdirSync(root).sort().reverse()) {
 		const dir = join(root, run);
