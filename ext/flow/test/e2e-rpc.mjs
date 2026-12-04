@@ -5,8 +5,7 @@
 // first so the effort is registered as a memory task; PRELUDE="text": send that ordinary prompt first and wait for
 // it to settle, so the flow starts in a session that already has history). Prints a compact timeline and the resulting files. Needs the local llama server.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const goal = process.argv[2] ?? "Write a tiny hello.py command line tool that greets a name, with a --shout option";
@@ -17,8 +16,7 @@ mkdirSync(cwd, { recursive: true });
 if (process.env.MEMORY === "1") mkdirSync(join(cwd, ".pi/memory"), { recursive: true });
 let confirms = 0;
 
-const ext = join(homedir(), ".pi/agent/extensions/context-management/index.ts");
-const pi = spawn("pi", ["--mode", "rpc", "--no-session", "-ne", "-nc", "-e", ext], { cwd, stdio: ["pipe", "pipe", "inherit"] });
+const pi = spawn("pi", ["--mode", "rpc", "--no-session", "-nc"], { cwd, stdio: ["pipe", "pipe", "inherit"] });
 const pendingPrompt = () => {
   try {
     const a = JSON.parse(readFileSync(join(cwd, ".pi/flow/state.json"), "utf8")).active;
