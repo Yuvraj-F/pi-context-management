@@ -18,7 +18,7 @@ const setup = () => {
 
 test("registers memory (tools + /memory, /backlog), thinker, workspace and the /cm router", () => {
   const { h } = setup();
-  assert.deepEqual([...h.tools.keys()].sort(), ["memory_add", "memory_edit", "memory_fact", "memory_search", "memory_task", "plan_add", "plan_remove", "plan_update", "stage_done"]);
+  assert.deepEqual([...h.tools.keys()].sort(), ["memory_add", "memory_edit", "memory_fact", "memory_search", "memory_task", "plan_add", "plan_remove", "plan_update", "recall", "stage_done"]);
   for (const c of ["memory", "backlog", "think", "workspace", "flow", "cm", "context-management"]) assert.ok(h.commands.has(c), c);
   for (const e of ["session_start", "before_agent_start", "turn_end", "tool_call"]) assert.ok(h.handlers.has(e), e);
   assert.equal(h.commands.get("cm"), h.commands.get("context-management"));
@@ -148,5 +148,6 @@ test("end of run: memory checkpoint and README note ride on the run; the thinker
   await boundary("turn_end", { message: finalTurn, messageEntryId: "a2", toolResultEntryIds: [] });
   const last = await boundary("agent_before_settle", { outcome: "completed" });
   assert.equal(last.continue, false);
-  assert.deepEqual(last.entries.map((e: any) => e.targetId), ["c1", "r1", "c2", "r2"]);
+  assert.deepEqual(last.entries.filter((e: any) => e.type === "context_edit").map((e: any) => e.targetId), ["c1", "r1", "c2", "r2"]);
+  assert.equal(last.entries.at(-1).customType, "thinker-ledger"); // the rolling ledger rides on the settle
 });
