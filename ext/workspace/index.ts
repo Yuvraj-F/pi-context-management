@@ -1,30 +1,31 @@
 /**
  * workspace extension — general rules for any project, enforced in code instead of prose:
- *   tool_call           sandbox: writes outside the project are blocked, reads are allowed  (src/sandbox.ts)
- *   before_agent_start  root README.md (capped) + READMEs it does not link, in the prompt    (src/readme.ts)
- *   tool_result/turn_end  advisory README lint after a run                                   (src/readmelint.ts)
- *   /workspace          status
- * Escape hatch: `/workspace unlock` (session) or WORKSPACE_UNLOCK=1 lifts the sandbox. See README.md.
+ *   tool_call           sandbox: writes outside the allowlist are blocked, reads are allowed   (src/sandbox.ts)
+ *                       a blocked write opens a Yes/No dialog; Yes allowlists the path and lets
+ *                       the call through, No blocks it
+ *   before_agent_start  root README.md (capped) + READMEs it does not link, in the prompt     (src/readme.ts)
+ *   tool_result/turn_end  advisory README lint after a run                                    (src/readmelint.ts)
+ *   /workspace          status · allow <path> · deny <path> · lock · unlock · allowlist
+ * State lives in project files (.pi/workspace/): `unlock` marker → nothing blocked; `lock` marker →
+ * project dir only; otherwise `.pi/workspace/allowlist.json` (seeded with ["."]). WORKSPACE_UNLOCK=1
+ * lifts the sandbox for a whole process. See README.md.
  */
 import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { allowAdd, allowList, allowRemove, mode, setMode, WS_DIR } from "./src/allowlist.ts";
 import { buildReadmeSection, README_CAP_BYTES } from "./src/readme.ts";
 import { readmeFindings, unitOf } from "./src/readmelint.ts";
-import { sandboxBashCheck, sandboxPathCheck } from "./src/sandbox.ts";
+import { blockMessage, sandboxBashCheck, sandboxPathCheck } from "./src/sandbox.ts";
 
 const CAP_PER_SIGNATURE = 2; // per distinct finding, per session
 
 export default function (pi: ExtensionAPI) {
-  // Sandbox lifted by the user: `/workspace unlock` (this session only) or WORKSPACE_UNLOCK=1.
-  let unlockedNow = false;
-  const unlocked = () => unlockedNow || process.env.WORKSPACE_UNLOCK === "1";
   const touched = new Map<string, number>(); // absolute path -> time (ms) written/edited with write/edit during the current run
   const sent = new Map<string, number>();
   let askedThisPrompt = false;
 
   pi.on("session_start", () => {
-    unlockedNow = false; // a new session starts locked
     touched.clear();
     sent.clear();
   });
@@ -43,18 +44,31 @@ export default function (pi: ExtensionAPI) {
     else delete sections.workspace;
   });
 
-  pi.on("tool_call", (event, ctx) => {
+  pi.on("tool_call", async (event, ctx) => {
     try {
-      if (unlocked()) return;
-      let reason: string | null = null;
+      const m = mode(ctx.cwd);
+      if (m === "unlock" || process.env.WORKSPACE_UNLOCK === "1") return;
+      let paths: string[] = [];
       if (event.toolName === "bash") {
         const cmd = (event.input as { command?: unknown })?.command;
-        reason = typeof cmd === "string" ? sandboxBashCheck(ctx.cwd, cmd) : null;
+        paths = typeof cmd === "string" ? sandboxBashCheck(ctx.cwd, cmd) : [];
       } else {
         const path = (event.input as { path?: unknown })?.path;
-        reason = typeof path === "string" ? sandboxPathCheck(ctx.cwd, event.toolName, path) : null;
+        paths = typeof path === "string" ? sandboxPathCheck(ctx.cwd, event.toolName, path) : [];
       }
-      if (reason) return { block: true, reason };
+      if (!paths.length) return;
+      if (ctx.hasUI === false) return { block: true, reason: blockMessage(paths) }; // no one to ask (print/JSON mode)
+      // one Yes/No dialog per violating path; Yes allowlists it permanently and lets the call through
+      const denied: string[] = [];
+      for (const p of paths) {
+        const yes = await ctx.ui.confirm(
+          "Allow a write outside the workspace?",
+          `${p}\n\nYes = allow this path from now on (added to ${WS_DIR}/allowlist.json) and run the call. No = block it.`,
+        );
+        if (!yes) denied.push(p);
+        else allowAdd(ctx.cwd, p);
+      }
+      if (denied.length) return { block: true, reason: blockMessage(denied) };
     } catch {
       // guard must never break a tool call
     }
@@ -108,25 +122,53 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerCommand("workspace", {
     getArgumentCompletions: (prefix: string) => {
-      const hits = [["lock", "restore the sandbox"], ["unlock", "lift the sandbox (this session)"]].filter(([w]) => w!.startsWith(prefix)).map(([w, d]) => ({ value: w!, label: w!, description: d }));
+      const hits = [
+        ["allow", "allow a path (added to .pi/workspace/allowlist.json)"],
+        ["deny", "remove a path from the allowlist"],
+        ["lock", "sandbox mode: project dir only"],
+        ["unlock", "sandbox off: nothing is blocked"],
+        ["allowlist", "sandbox mode: use the allowlist (default)"],
+      ]
+        .filter(([w]) => w!.startsWith(prefix))
+        .map(([w, d]) => ({ value: w!, label: w!, description: d }));
       return hits.length ? hits : null;
     },
-    description: "Workspace: `/workspace` status (sandbox + README injection) · `unlock`/`lock` lift or restore the sandbox for this session.",
+    description:
+      "Workspace: `/workspace` status (mode, allowlist, README) · `allow <path>`/`deny <path>` · `lock`/`unlock`/`allowlist` set the sandbox mode.",
     handler: async (args, ctx) => {
-      const sub = (args ?? "").trim();
-      if (sub === "unlock" || sub === "lock") {
-        unlockedNow = sub === "unlock";
-        ctx.ui.notify(unlockedNow ? "workspace: sandbox LIFTED for this session — the agent may write outside the project. `/workspace lock` restores it." : "workspace: sandbox ON — writes outside the project are blocked.", "info");
+      const [sub, ...rest] = (args ?? "").trim().split(/\s+/);
+      const arg = rest.join(" ");
+      if (sub === "allow" || sub === "deny") {
+        if (!arg) {
+          ctx.ui.notify(`Usage: /workspace ${sub} <path>`, "warning");
+          return;
+        }
+        if (sub === "allow") {
+          const e = allowAdd(ctx.cwd, arg);
+          ctx.ui.notify(`workspace: allowed ${e.display}`, "info");
+        } else {
+          ctx.ui.notify(allowRemove(ctx.cwd, arg) ? `workspace: removed ${arg} from the allowlist` : `workspace: ${arg} is not on the allowlist`, "info");
+        }
         return;
       }
-      if (sub !== "") {
-        ctx.ui.notify("Usage: /workspace [lock | unlock]", "warning");
+      if (sub === "lock" || sub === "unlock" || sub === "allowlist") {
+        setMode(ctx.cwd, sub);
+        const msg = sub === "unlock" ? "sandbox LIFTED — nothing is blocked. `/workspace allowlist` restores the allowlist." : sub === "lock" ? "sandbox LOCKED — only the project dir is writable. `/workspace allowlist` restores the allowlist." : "sandbox ALLOWLIST — writes are allowed in the project and the allowlisted paths.";
+        ctx.ui.notify(`workspace: ${msg}`, "info");
         return;
       }
+      if (sub !== "" && sub !== undefined) {
+        ctx.ui.notify("Usage: /workspace [allow <path> | deny <path> | lock | unlock | allowlist]", "warning");
+        return;
+      }
+      const m = mode(ctx.cwd);
+      const envUnlock = process.env.WORKSPACE_UNLOCK === "1";
+      const state = envUnlock ? "OFF (WORKSPACE_UNLOCK=1)" : m === "unlock" ? "OFF (unlock marker)" : m === "lock" ? "LOCKED — project dir only" : "ON — project dir + allowlist";
+      const list = m === "lock" && !envUnlock ? ["(project dir)"] : allowList(ctx.cwd).map((e) => e.display);
       const section = buildReadmeSection(ctx.cwd);
       ctx.ui.notify(
         [
-          `Sandbox: ${unlocked() ? "LIFTED (`/workspace lock` restores it)" : "ON — writes outside the project are blocked, reads are allowed"}`,
+          `Sandbox: ${state}`,`Allowlist (${WS_DIR}/allowlist.json):\n${list.map((l) => `  ${l}`).join("\n")}`,
           section ? `README.md injected (${Buffer.byteLength(section, "utf8")} bytes in the prompt, cap ${README_CAP_BYTES} for the file)` : "No root README.md — nothing injected.",
         ].join("\n"),
         "info",

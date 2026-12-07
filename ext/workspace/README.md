@@ -7,13 +7,14 @@ General rules for any project, enforced in code instead of agent-file prose. Sta
 
 | Part | Behavior | Replaces the prose rule |
 |---|---|---|
-| **Sandbox** (`src/sandbox.ts`) | `write`/`edit` outside the project are blocked (realpath-aware, so symlinks cannot escape); bash is checked best-effort for redirects and the targets of `mv cp rm mkdir touch tee dd ln install rsync chmod truncate`, `sed -i`, `curl -o`, `wget -O`, and for `cd <outside>` followed by a mutator. Reads are never blocked. `/tmp` counts as outside: scratch files go in `./tmp`. | "no writes outside this directory", "nothing in /tmp" |
+| **Sandbox** (`src/sandbox.ts` + `src/allowlist.ts`) | Writes are allowed only in the **workspace allowlist** (realpath-aware, so symlinks cannot escape); reads are never blocked. State lives in project files under `.pi/workspace/` (gitignored): an `unlock` marker file blocks nothing, a `lock` marker allows the project dir only, otherwise `.pi/workspace/allowlist.json` decides (seeded with `["."]` = the project dir; entries may be files or dirs). When a write lands outside, each violating path opens a Yes/No dialog: **Yes** allowlists the path (persisted) and the call runs, **No** blocks it with a notice to the agent. All violating paths of one bash command are collected and asked one by one; without a UI (print mode) everything is blocked outright. bash is checked best-effort for redirects and the targets of `mv cp rm mkdir touch tee dd ln install rsync chmod truncate`, `sed -i`, `curl -o`, `wget -O`, and for `cd <outside>` followed by a mutator. `/tmp` counts as outside: scratch files go in `./tmp`. | "no writes outside this directory", "nothing in /tmp" |
 | **README injection** (`src/readme.ts`) | The root `README.md` is appended to the system prompt, cut at 6000 bytes. Directories (depth ≤ 2) that have a `README.md` the root README never mentions get one line each (usually none). | "always refer to the README" |
 | **README lint** (`src/readmelint.ts`) | When a run is about to settle (`agent_before_settle`), advisory notes (each at most twice per session, one ask per prompt; the note and one continuation are added to the run, so the agent still has its work in context): a touched directory without a README, a directory whose files changed but whose README was not modified afterwards, a root README over the cap. Top-level dirs are the unit; `tmp`, `results`, `node_modules`, dot-dirs are ignored. | "README per directory", "keep README updated" |
 
-`/workspace` shows the status. `/workspace unlock` lifts the sandbox for the current session (a new session starts locked);
-`/workspace lock` restores it; `WORKSPACE_UNLOCK=1` lifts it for a whole process. Only the user can run slash commands.
-Nothing here calls a model.
+`/workspace` shows the status (mode + allowlist). `/workspace allow <path>` / `deny <path>` edit the allowlist;
+`/workspace lock` / `unlock` / `allowlist` switch the mode by creating or removing the marker files — the files are the
+state, so it survives resume. `WORKSPACE_UNLOCK=1` lifts the sandbox for a whole process. Only the user can run slash
+commands. Nothing here calls a model.
 
 ## Limits
 

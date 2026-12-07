@@ -10,7 +10,7 @@ not in prose.
 |---|---|
 | [`context-management/`](ext/context-management/README.md) | The bundle you install: composes the four below and adds the `/cm` router |
 | [`memory/`](ext/memory/README.md) | Project memory in `.pi/memory/`: injected index, deterministic `memory_*` tools (replacing writes are read-before-write), active task state in the prompt, end-of-run memory checkpoint, locked direct edits, atomic validated writes |
-| [`workspace/`](ext/workspace/README.md) | Sandbox (no writes outside the project), root README injected into the prompt, README lint |
+| [`workspace/`](ext/workspace/README.md) | Sandbox (writes outside the allowlist blocked; a Yes/No dialog allowlists a path on demand), root README injected into the prompt, README lint |
 | [`flow/`](ext/flow/README.md) | Code-driven workflow engine: plan stage, then a per-item implement loop with code-run checks and a commit per item (branch `flow`, not merged) |
 | [`think/`](ext/think/README.md) | After each run only the final answer stays in context (collapsed at settle, after the memory/README follow-ups), and only the last 2 exchanges (older ones are dropped); a bounded rolling run ledger stays in context (`src/ledger.ts`), collapsed tool results are saved verbatim to `.pi/think/snippets/<runId>/` and searchable with the read-only `recall` tool; threshold compaction is cancelled and re-done with context_edits — no model call, and the UI transcript is kept (see the header of `think/index.ts`) |
 

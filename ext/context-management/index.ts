@@ -11,7 +11,7 @@
  * Router: `/context-management` (alias `/cm`):
  *   (none)|status      combined status of all three
  *   init               memory init + think on (workspace needs no init)
- *   lock | unlock      restore / lift the memory lock-down and the workspace sandbox (this session)
+ *   lock | unlock      restore / lift the memory lock-down and the workspace sandbox (persisted in .pi/workspace/)
  *   memory|think|workspace|flow|backlog <args>   forwarded to that command, e.g. `/cm think on`, `/cm flow plan <goal>`
  * The parts' own commands keep working. Link only this folder (see install.sh), never together
  * with ../memory, ../think or ../workspace — they would register twice.
@@ -26,7 +26,7 @@ const USAGE = [
   "Usage: /cm [status | init | lock | unlock | <part> <args>]",
   "  status            combined status (default)",
   "  init              memory init + think on",
-  "  lock | unlock     restore / lift the memory lock-down and workspace sandbox (this session)",
+  "  lock | unlock     restore / lift the memory lock-down and workspace sandbox (persisted)",
   "  memory <args>     /memory ... (init, on, off, lock, unlock, migrate [dry])",
   "  think <args>      /think ... (on, off)",
   "  workspace <args>  /workspace ... (lock, unlock)",
@@ -66,7 +66,7 @@ export default function (pi: ExtensionAPI) {
   };
 
   const PARTS = ["memory", "think", "workspace", "flow", "backlog"];
-  const cmWords: Array<[string, string]> = [["status", "combined status"], ["init", "memory init + think on"], ["lock", "restore memory lock-down and sandbox"], ["unlock", "lift them for this session"], ["memory", "/memory ..."], ["think", "/think ..."], ["workspace", "/workspace ..."], ["flow", "/flow ..."], ["backlog", "/backlog"]];
+  const cmWords: Array<[string, string]> = [["status", "combined status"], ["init", "memory init + think on"], ["lock", "restore memory lock-down and sandbox"], ["unlock", "lift them (persisted)"], ["memory", "/memory ..."], ["think", "/think ..."], ["workspace", "/workspace ..."], ["flow", "/flow ..."], ["backlog", "/backlog"]];
   /** First word: the router's own list. After a part name: that part's completions, re-prefixed (pi replaces the whole argument text). */
   const completions = async (prefix: string) => {
     const m = /^(\S+)\s(.*)$/s.exec(prefix);
