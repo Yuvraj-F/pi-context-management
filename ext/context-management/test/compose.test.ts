@@ -11,7 +11,7 @@ const setup = () => {
   const h = fakePi();
   contextManagement(h.pi);
   const notes: string[] = [];
-  const ctx = { cwd, ui: { notify: (t: string) => void notes.push(t) } };
+  const ctx = { cwd, ui: { notify: (t: string) => void notes.push(t), confirm: async () => false } }; // the user answers No
   const cm = (args: string) => h.commands.get("cm").handler(args, ctx);
   return { cwd, h, notes, ctx, cm };
 };
@@ -77,11 +77,13 @@ test("/cm unlock and /cm lock toggle both guards for the session; unknown subcom
   assert.match(notes.at(-1)!, /^Usage: \/cm/);
 });
 
-test("a new session re-locks after /cm unlock", async () => {
+test("/cm unlock persists across sessions (file-based); /cm lock restores the sandbox", async () => {
   const { cm, h, ctx } = setup();
   await cm("unlock");
   assert.equal(await h.fire("tool_call", { toolName: "write", input: { path: "/tmp/x" } }, ctx), undefined);
-  await h.fire("session_start", {}, ctx);
+  await h.fire("session_start", {}, ctx); // resume keeps the lifted sandbox: the unlock marker file is the state
+  assert.equal(await h.fire("tool_call", { toolName: "write", input: { path: "/tmp/x" } }, ctx), undefined);
+  await cm("lock");
   assert.equal((await h.fire("tool_call", { toolName: "write", input: { path: "/tmp/x" } }, ctx))?.block, true);
 });
 

@@ -1,32 +1,35 @@
 // Sandbox, README injection and lint, wiring. Run: node --test ext/workspace/test/
 import assert from "node:assert/strict";
-import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fakePi, put, tmpProject } from "../../memory/test/helpers.ts";
 import workspace from "../index.ts";
+import { allowAdd, allowList, allowRemove, mode, setMode } from "../src/allowlist.ts";
 import { buildReadmeSection, capText, dirMap, summaryOf } from "../src/readme.ts";
 import { readmeFindings } from "../src/readmelint.ts";
-import { sandboxBashCheck, sandboxPathCheck } from "../src/sandbox.ts";
+import { blockMessage, sandboxBashCheck, sandboxPathCheck } from "../src/sandbox.ts";
 
-const BLOCK = /Writes outside the project are blocked/;
+const BLOCK = /Blocked: the workspace allowlist does not cover/;
 
-test("sandbox: write/edit outside the project blocked; inside, ./tmp and reads fine", () => {
+test("sandbox: write/edit outside the allowlist blocked; project dir, ./tmp and reads fine", () => {
   const cwd = tmpProject();
-  assert.match(sandboxPathCheck(cwd, "write", "/tmp/x.txt") ?? "", BLOCK);
-  assert.match(sandboxPathCheck(cwd, "edit", "../other/file.md") ?? "", BLOCK);
-  assert.match(sandboxPathCheck(cwd, "write", "@/etc/hosts") ?? "", BLOCK);
-  assert.equal(sandboxPathCheck(cwd, "write", "tmp/scratch.txt"), null);
-  assert.equal(sandboxPathCheck(cwd, "write", join(cwd, "src/app.ts")), null);
-  assert.equal(sandboxPathCheck(cwd, "read", "/etc/hosts"), null);
+  assert.deepEqual(sandboxPathCheck(cwd, "write", "/tmp/x.txt"), ["/tmp/x.txt"]);
+  assert.deepEqual(sandboxPathCheck(cwd, "edit", "../other/file.md"), [resolve(cwd, "../other/file.md")]);
+  assert.deepEqual(sandboxPathCheck(cwd, "write", "@/etc/hosts"), ["/etc/hosts"]);
+  assert.deepEqual(sandboxPathCheck(cwd, "write", "tmp/scratch.txt"), []);
+  assert.deepEqual(sandboxPathCheck(cwd, "write", join(cwd, "src/app.ts")), []);
+  assert.deepEqual(sandboxPathCheck(cwd, "read", "/etc/hosts"), []);
 });
 
 test("sandbox: symlink inside the project pointing outside cannot be used to escape", () => {
   const cwd = tmpProject();
   const other = tmpProject();
   symlinkSync(other, join(cwd, "link"));
-  assert.match(sandboxPathCheck(cwd, "write", "link/x.txt") ?? "", BLOCK);
+  assert.equal(sandboxPathCheck(cwd, "write", "link/x.txt").length, 1);
 });
+
+// after the head of the bash list: targets are returned as an array of violating paths
 
 test("sandbox bash: redirects and mutators targeting outside are blocked", () => {
   const cwd = tmpProject();
@@ -45,7 +48,7 @@ test("sandbox bash: redirects and mutators targeting outside are blocked", () =>
     "cd /tmp && touch x",
     "ls && echo x > $HOME/f",
     "echo x > $TMPDIR/f",
-  ]) assert.match(sandboxBashCheck(cwd, c) ?? "", BLOCK, c);
+  ]) assert.ok(sandboxBashCheck(cwd, c).length >= 1, c);
 });
 
 test("sandbox bash: inside writes, reads, devnull and unknowns pass", () => {
@@ -64,16 +67,43 @@ test("sandbox bash: inside writes, reads, devnull and unknowns pass", () => {
     "rm -f tmp/x",
     "curl -o tmp/f.zip http://example.com",
     "cd src && touch a.ts",
-  ]) assert.equal(sandboxBashCheck(cwd, c), null, c);
+  ]) assert.deepEqual(sandboxBashCheck(cwd, c), [], c);
 });
 
 test("sandbox bash: heredoc bodies are data (no false positives), but the command line itself is still checked", () => {
   const cwd = tmpProject();
-  assert.equal(sandboxBashCheck(cwd, "python3 - <<'EOF'\nprint(\"<slug>/overview.md) > /tmp/x\")\nopen(\"/etc/x\", \"w\")\nEOF"), null);
-  assert.equal(sandboxBashCheck(cwd, "cat > tmp/a.txt <<EOF\nsee <b>/c.md and > /tmp/y\nEOF"), null);
-  assert.match(sandboxBashCheck(cwd, "cat > /tmp/a.txt <<EOF\nhello\nEOF") ?? "", BLOCK);
-  assert.match(sandboxBashCheck(cwd, "cat <<EOF > /tmp/a.txt\nhello\nEOF") ?? "", BLOCK);
-  assert.match(sandboxBashCheck(cwd, "python3 - <<'EOF'\nx=1\nEOF\necho y > /tmp/z") ?? "", BLOCK); // after the terminator is checked again
+  assert.deepEqual(sandboxBashCheck(cwd, "python3 - <<'EOF'\nprint(\"<slug>/overview.md) > /tmp/x\")\nopen(\"/etc/x\", \"w\")\nEOF"), []);
+  assert.deepEqual(sandboxBashCheck(cwd, "cat > tmp/a.txt <<EOF\nsee <b>/c.md and > /tmp/y\nEOF"), []);
+  assert.ok(sandboxBashCheck(cwd, "cat > /tmp/a.txt <<EOF\nhello\nEOF").length > 0);
+  assert.ok(sandboxBashCheck(cwd, "cat <<EOF > /tmp/a.txt\nhello\nEOF").length > 0);
+  assert.ok(sandboxBashCheck(cwd, "python3 - <<'EOF'\nx=1\nEOF\necho y > /tmp/z").length > 0); // after the terminator is checked again
+});
+
+test("sandbox bash: all violating paths are collected; allowlisted paths pass", () => {
+  const cwd = tmpProject();
+  const v = sandboxBashCheck(cwd, "echo a > /tmp/a && cp b /tmp/b && touch c");
+  assert.deepEqual(v.sort(), ["/tmp/a", "/tmp/b"]); // touch c is inside the project
+  assert.deepEqual(sandboxBashCheck(cwd, "echo a > /tmp/a"), ["/tmp/a"]); // re-check reports the same path once
+  allowAdd(cwd, "/tmp/a");
+  assert.deepEqual(sandboxBashCheck(cwd, "echo a > /tmp/a && cp b /tmp/b"), ["/tmp/b"]); // allowed path no longer reported
+});
+
+test("allowlist: modes, add/remove, symlink containment, status helpers", () => {
+  const cwd = tmpProject();
+  assert.equal(mode(cwd), "allowlist");
+  assert.deepEqual(allowList(cwd).map((e) => e.raw), [resolve(cwd)]); // seeded with ["."] = project dir
+  setMode(cwd, "lock");
+  assert.equal(mode(cwd), "lock");
+  setMode(cwd, "unlock");
+  assert.equal(mode(cwd), "unlock");
+  setMode(cwd, "allowlist");
+  assert.equal(mode(cwd), "allowlist"); // markers removed again
+  const link = join(cwd, "out");
+  symlinkSync("/tmp", link);
+  const e = allowAdd(cwd, "out/writes"); // symlink resolved to the real target
+  assert.equal(e.raw, join(realpathSync("/tmp"), "writes")); // symlink resolved, leaf name kept
+  assert.ok(allowRemove(cwd, "out/writes"));
+  assert.ok(!allowRemove(cwd, "out/writes")); // already gone
 });
 
 test("README: summary, cap and conditional directory map", () => {
@@ -124,7 +154,7 @@ test("wiring: injects README section, blocks outside writes, notes README at the
   utimesSync(join(cwd, "tools/README.md"), new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000)); // README is old
   const h = fakePi();
   workspace(h.pi);
-  const ctx = { cwd, ui: { notify() {} } };
+  const ctx = { cwd, ui: { notify() {}, confirm: async () => false } }; // the user answers No
   await h.fire("session_start", {}, ctx);
 
   const sections: Record<string, string | undefined> = {};
@@ -133,6 +163,20 @@ test("wiring: injects README section, blocks outside writes, notes README at the
 
   assert.equal((await h.fire("tool_call", { toolName: "write", input: { path: "/tmp/x" } }, ctx))?.block, true);
   assert.equal((await h.fire("tool_call", { toolName: "bash", input: { command: "echo a > /tmp/x" } }, ctx))?.block, true);
+  // the user answers Yes: the path is allowlisted and the call goes through (also on a later call)
+  const yesCtx = { cwd, ui: { notify() {}, confirm: async () => true } };
+  assert.equal(await h.fire("tool_call", { toolName: "write", input: { path: "/tmp/y" } }, yesCtx), undefined);
+  assert.equal(await h.fire("tool_call", { toolName: "write", input: { path: "/tmp/y" } }, ctx), undefined); // no dialog needed anymore
+  // several violating paths in one call: each is asked; denying one blocks with only the denied paths
+  let asked = 0;
+  const pickCtx = { cwd, ui: { notify() {}, confirm: async () => (asked++, asked === 2) } }; // deny p1, allow p2, deny p3
+  const multi = await h.fire("tool_call", { toolName: "bash", input: { command: "echo a > /tmp/p1 && echo b > /tmp/p2 && echo c > /tmp/p3" } }, pickCtx);
+  assert.equal(asked, 3);
+  assert.match(multi?.block ? multi.reason : "", /\/tmp\/p1/);
+  assert.match(multi?.block ? multi.reason : "", /\/tmp\/p3/); // p3 denied too
+  assert.doesNotMatch(multi?.block ? multi.reason : "", /\/tmp\/p2/); // p2 was allowed via the dialog
+  // no UI to ask (print mode): blocked outright
+  assert.equal((await h.fire("tool_call", { toolName: "write", input: { path: "/tmp/x" } }, { cwd, hasUI: false }))?.block, true);
   assert.equal(await h.fire("tool_call", { toolName: "write", input: { path: "tools/a.py" } }, ctx), undefined);
   process.env.WORKSPACE_UNLOCK = "1";
   try {
@@ -154,13 +198,13 @@ test("wiring: injects README section, blocks outside writes, notes README at the
   assert.match(r.entries[1].content, /README\.md has not been modified since/);
   assert.match(r.entries[1].content, /still in your context/);
 
-  let asked = 1;
+  let askedAgain = 1;
   for (let i = 0; i < 3; i++) {
     await h.fire("before_agent_start", { systemPromptOptions: { sections: {} }, messageType: "user", prompt: "x" }, ctx);
     await h.fire("tool_result", { toolName: "write", isError: false, input: { path: "tools/a.py" } }, ctx);
-    if ((await settle(h, ctx)) !== undefined) asked++;
+    if ((await settle(h, ctx)) !== undefined) askedAgain++;
   }
-  assert.equal(asked, 2); // capped at 2 per finding per session
+  assert.equal(askedAgain, 2); // capped at 2 per finding per session
   mkdirSync(join(cwd, "unused"), { recursive: true });
 });
 

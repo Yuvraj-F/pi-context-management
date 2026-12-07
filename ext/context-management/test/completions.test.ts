@@ -48,8 +48,9 @@ test("/memory, /think, /workspace complete their words; /memory migrate complete
   assert.equal((await values("memory", "init x")).length, 0);
   assert.deepEqual(await values("think", ""), ["on", "off"]);
   assert.deepEqual(await values("think", "of"), ["off"]);
-  assert.deepEqual(await values("workspace", ""), ["lock", "unlock"]);
+  assert.deepEqual(await values("workspace", ""), ["allow", "deny", "lock", "unlock", "allowlist"]);
   assert.deepEqual(await values("workspace", "un"), ["unlock"]);
+  assert.deepEqual(await values("workspace", "al"), ["allow", "allowlist"]);
 });
 
 test("/cm: its own words first, then the part's completions with the part name kept", async () => {

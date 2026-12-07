@@ -3,3 +3,6 @@
 
 # Scratch files for agents and scripts (global rule: scratch goes in ./tmp)
 tmp/
+
+# Workspace sandbox state: lock/unlock markers + the allowlist (machine-specific)
+.pi/workspace/

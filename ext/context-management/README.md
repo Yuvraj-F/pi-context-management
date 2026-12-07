@@ -7,15 +7,15 @@ One extension that combines four pieces, each usable on its own:
 | [`../memory`](../memory/README.md) | Project memory in `.pi/memory/`: short rules + generated index in the prompt, deterministic `memory_*` tools, locked direct edits. No model calls. | `/memory` (status), `init`, `on`/`off`, `lock`/`unlock`, `migrate [dry]`; `/backlog` |
 | [`../flow`](../flow/README.md) | Code-driven workflow engine: stages, gates, plan tools with enforced structure, questions routed to you, approval checkpoints. Opt-in per effort. | `/flow plan <goal>`, `continue`, `off` |
 | [`../think`](../think/index.ts) | After each run (once it has settled, including any end-of-run follow-up) everything except the final answer is dropped from the model's context, and so is every exchange older than the last two (`PI_THINKER_KEEP`; persisted `context_edit` entries). A bounded rolling ledger of the last 6 runs stays in context as one `custom_message` (`src/ledger.ts`), the collapsed tool results are saved verbatim under `.pi/think/snippets/<runId>/` (`src/snippets.ts`), and the read-only `recall` tool searches them — refused while the thinker is off. | `/think` (status), `on`, `off` |
-| [`../workspace`](../workspace/README.md) | Sandbox (writes outside the project blocked, reads allowed), root README injected into the prompt, advisory README lint. No model calls. | `/workspace` (status), `lock`/`unlock` |
+| [`../workspace`](../workspace/README.md) | Sandbox (writes outside the allowlist blocked, Yes/No dialog per violating path), root README injected into the prompt, advisory README lint. No model calls. | `/workspace` (status), `allow`/`deny <path>`, `lock`/`unlock`/`allowlist` |
 
 ## Router: `/context-management` (alias `/cm`)
 
 | Command | Effect |
 |---|---|
 | `/cm` or `/cm status` | Combined status of all parts |
-| `/cm init` | `memory init` + `think on` (workspace needs no init: the sandbox is always on; add a root `README.md` to have it injected) |
-| `/cm unlock` / `/cm lock` | Lift / restore the memory lock-down **and** the workspace sandbox for this session (a new session starts locked again) |
+| `/cm init` | `memory init` + `think on` (workspace needs no init: the sandbox is on by default (project dir + allowlist); add a root `README.md` to have it injected) |
+| `/cm unlock` / `/cm lock` | Lift / restore the memory lock-down **and** the workspace sandbox (persisted in `.pi/workspace/` marker files, so it survives resume) |
 | `/cm memory <args>` | Same as `/memory <args>` |
 | `/cm think <args>` | Same as `/think <args>`, e.g. `/cm think on` |
 | `/cm workspace <args>` | Same as `/workspace <args>` |
