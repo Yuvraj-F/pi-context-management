@@ -5,25 +5,27 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isReview, parsePlan, summarizePlan, validatePlan, type Plan } from "./plan.ts";
+import { parsePlan, summarizePlan, validatePlan, type Plan } from "./plan.ts";
 import { PLAN_FILE, SPEC_FILE, loadPlan, readSpec, taskTitle } from "./planfile.ts";
 import type { ActiveFlow } from "./state.ts";
 
 export const PLAN_STAGE_PROMPT = `You are in the PLAN stage of a managed workflow. The goal is in the task README below.
 1. Write ${SPEC_FILE} in the task directory: what and why, numbered requirements, constraints, out of scope. Write it before adding work items.
 2. Break the work into small work items with plan_add. Each item must be small enough to finish in one run (research, implement, verify). List dependencies with deps; a dependency must be an earlier item. Reference the spec section an item implements (spec: ${SPEC_FILE}#heading-anchor).
-3. Every work item needs a verify field: how code (not you) decides the item is done. Use a shell command that exits non-zero while the work is missing and zero when it is done (a test file written as part of the item and run with the project's test runner, a grep for an expected output, a build command). Chain commands with &&. Commands that always pass (ls, echo, true, exit 0, || true) are rejected. Use verify="review" ONLY when no command can check the work (docs, design choices): then the user judges the diff. The user approves every check when approving the plan.
-4. ${PLAN_FILE} is changed only with plan_add / plan_update / plan_remove; a rejected call changes nothing and says why.
-5. If you need information only the user has, do not guess: call stage_done(needs_user_input=true, question="..."). The user is asked and you continue with the answer.
-6. When the spec and plan are complete, call stage_done(done=true, summary="..."). The user then approves or sends it back with feedback.
+3. Every work item needs a verify field: how it will be known the item is done. Free text the user approves — usually a check command the code or the user runs (a test, a grep, a build), but it can also describe what the user will test themselves, or say "none because ..." with the reason. One line, ≤300 chars; put details in the item body. The user sees and approves every verify at plan approval, and again on every later change.
+4. The plan is not frozen: if during the stage you learn an item or its verification must change, change it with plan_add / plan_update / plan_remove. In the implement stage every change needs a 'reason' and the user approves (or amends/rejects) it before it applies; in the plan stage it applies at once (the user approves the whole plan at the end).
+5. ${PLAN_FILE} is changed only with plan_add / plan_update / plan_remove; a rejected call changes nothing and says why.
+6. If you need information only the user has, do not guess: call stage_done(needs_user_input=true, question="..."). The user is asked and you continue with the answer.
+7. When the spec and plan are complete, call stage_done(done=true, summary="..."). The user then approves or sends it back with feedback.
 Record durable decisions, facts and pitfalls with the memory tools (task-level), not in the plan.`;
 
 export const IMPLEMENT_STAGE_PROMPT = `You are in the IMPLEMENT stage of a managed workflow, working on ONE work item (below). Code chose it; do only this item.
 1. Read what you need (the spec section, existing code), then implement the item. Write any test or script its check needs as part of the item.
-2. The item's check is below. Code (not you) runs it when you call stage_done(done=true), and decides pass or fail from the exit code. You may run it yourself first. Never claim it passes unless you have seen it pass.
-3. If the check fails you get its output and continue on the same item. After 3 failed rounds the user is asked for guidance.
+2. How the item will be verified is agreed in the item's verify field below. Do what it asks for as part of the item (write the test, make the command pass) — the user judges the result against it when you call stage_done(done=true).
+3. If the user rejects the item you get their words and continue on the same item. After 3 rejected rounds the user is asked for guidance.
 4. If you need information only the user has, do not guess: call stage_done(needs_user_input=true, question="...").
-5. When the item is complete, call stage_done(done=true, summary="what you changed, 1-3 lines"). Do not edit plan.md or run git commit: code updates the plan and commits when the check passes.
+5. The plan stays flexible: if you learn the item's verification or scope must change, propose it with plan_update (with 'reason') — the user approves or amends it and you continue. Do not edit ${PLAN_FILE} directly or run git commit: code updates the plan and commits when the user approves the item.
+6. When the item is complete, call stage_done(done=true, summary="what you changed, 1-3 lines"). The user judges the result against the agreed verification.
 Record durable decisions, facts and pitfalls with the memory tools (task-level).`;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n… (cut; read the file for the rest)` : s);
@@ -63,8 +65,8 @@ function implementSection(a: ActiveFlow, readme: string, spec: string | null, pl
       "",
       item.body || "(no description)",
       "",
-      `### How it is verified (code runs this)`,
-      item.verify === null ? "(not set)" : isReview(item.verify) ? "REVIEW: no command can check this item; the user will judge the diff." : `\`${item.verify}\``,
+      `### How it will be verified (agreed with the user)`,
+      item.verify === null ? "(not set — the user will judge the result on its merits)" : item.verify,
     );
   } else out.push("### Current work item", "(none selected yet)");
   if (a.failure) out.push("", `### Last check result (failed; fix it)`, clip(a.failure, 3000));
@@ -87,7 +89,6 @@ export function planStageProblems(cwd: string, a: ActiveFlow): string[] {
     problems.push(...r.errors);
     if (!r.plan.items.length) problems.push("the plan has no work items");
     problems.push(...validatePlan(r.plan, spec));
-    for (const it of r.plan.items) if (it.status !== "done" && it.verify === null) problems.push(`${it.id} has no verify: set a check command (or "review") with plan_update`);
   }
   return problems;
 }
@@ -96,6 +97,6 @@ export function planStageProblems(cwd: string, a: ActiveFlow): string[] {
 export function approvalText(cwd: string, a: ActiveFlow, summary: string): string {
   const dir = join(cwd, a.dir);
   const { plan } = loadPlan(dir, taskTitle(dir, a.slug));
-  const lines = plan.items.map((i) => `${i.id} ${i.title}\n    verify: ${i.verify === null ? "NOT SET" : isReview(i.verify) ? "REVIEW (you judge the diff)" : i.verify}`);
+  const lines = plan.items.map((i) => `${i.id} ${i.title}\n    verify: ${i.verify === null ? "NOT SET (you judge the result)" : i.verify}`);
   return lines.length ? `${summary}\n\nWork items and how each is verified:\n${lines.join("\n")}` : summary;
 }

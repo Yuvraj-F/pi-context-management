@@ -145,12 +145,11 @@ test("tools: plan_add rejects bad deps, accepts good ones; stage_done enforces s
   assert.equal(a.isError, undefined, a.content[0].text);
   const b = await tool(h, "plan_add", { title: "second", deps: ["WI-1"] }, cwd);
   assert.match(b.content[0].text, /WI-2 \[todo\] second \(after WI-1\)/);
-  const lazy = await tool(h, "plan_add", { title: "lazy", verify: "echo ok" }, cwd);
-  assert.equal(lazy.isError, true); // a check that cannot fail is rejected
-  assert.match(lazy.content[0].text, /does not check anything/);
+  const free = await tool(h, "plan_add", { title: "lazy", verify: "the user eyeballs the output" }, cwd);
+  assert.equal(free.isError, undefined, free.content[0].text); // verify is free text; nothing is rejected
   const noVerify = await tool(h, "stage_done", { done: true, needs_user_input: false, summary: "x" }, cwd);
-  assert.match(noVerify.content[0].text, /WI-2 has no verify/); // enforced before the stage can end
-  await tool(h, "plan_update", { id: "WI-2", verify: "review" }, cwd);
+  assert.ok(!noVerify.isError, noVerify.content[0].text); // a missing verify no longer blocks the stage
+  await tool(h, "plan_update", { id: "WI-2", verify: "user compares with the mockup" }, cwd);
   assert.match(readFileSync(join(dir, "plan.md"), "utf8"), /^# Plan: Add a verbose flag to the CLI parser\n/); // title from the README
   const worse = await tool(h, "plan_add", { title: "third", deps: ["WI-9"] }, cwd);
   assert.equal(worse.isError, true);
@@ -229,11 +228,21 @@ test("settle: approval ends the stage; rejection sends feedback and continues", 
   const sec = (await sectionsOf(h, cwd)).flow ?? "";
   assert.match(sec, /implement stage/);
   assert.match(sec, /Current work item: WI-1 only item/);
-  assert.match(sec, /`node --test t\.test\.ts`/);
-  // the plan is fixed while implementing
-  const blocked = await tool(h, "plan_update", { id: "WI-1", status: "done" }, cwd);
-  assert.equal(blocked.isError, true);
-  assert.match(blocked.content[0].text, /only work in the plan stage/);
+  assert.match(sec, /How it will be verified[\s\S]*node --test t\.test\.ts/);
+  // the plan stays flexible while implementing: a reasoned change becomes a proposal the user approves
+  const prop = await tool(h, "plan_update", { id: "WI-1", status: "done", reason: "the change was trivial and complete" }, cwd);
+  assert.equal(prop.isError, undefined, prop.content[0].text);
+  assert.equal(prop.terminate, true);
+  assert.equal(readState(cwd).active?.pendingOp?.tool, "plan_update");
+  const verdict = await h.fire("agent_before_settle", { entries: [] }, ctxOf(cwd, { input: async () => "ok" }));
+  assert.equal(verdict.continue, true);
+  assert.match(verdict.entries.at(-1).content, /approved the plan change/);
+  assert.equal(readState(cwd).active?.pendingOp, null);
+  assert.match(readFileSync(join(dir, "plan.md"), "utf8"), /## WI-1 only item\nstatus: done/);
+  // without a reason it is refused outright
+  const noReason = await tool(h, "plan_update", { id: "WI-1", status: "todo" }, cwd);
+  assert.equal(noReason.isError, true);
+  assert.match(noReason.content[0].text, /reason/);
 });
 
 test("settle: a run that ends without stage_done is re-prompted, then paused after MAX_RETRIES", async () => {

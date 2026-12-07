@@ -64,12 +64,14 @@ export type Action =
   | { kind: "ask"; question: string }
   | { kind: "approve"; summary: string }
   | { kind: "verify" }
+  | { kind: "plan_change"; op: NonNullable<ActiveFlow["pendingOp"]> }
   | { kind: "continue"; message: string }
   | { kind: "pause"; reason: string };
 
 /** What to do when a run has settled. */
 export function nextAction(a: ActiveFlow): Action {
   if (a.phase === "approved" || a.phase === "paused" || a.phase === "complete" || a.phase === "awaiting_reply") return { kind: "none" };
+  if (a.pendingOp) return { kind: "plan_change", op: a.pendingOp };
   if (a.pendingQuestion) return { kind: "ask", question: a.pendingQuestion };
   if (a.phase === "verifying") return { kind: "verify" };
   if (a.phase === "awaiting_approval") return { kind: "approve", summary: a.summary ?? "(no summary)" };
@@ -89,6 +91,11 @@ export const toConversation = (a: ActiveFlow): ActiveFlow => (a.phase === "appro
 /** The user's typed reply to the agent's question (questions never block the editor: the next normal message is the answer). */
 export function recordAnswer(a: ActiveFlow, answer: string): ActiveFlow {
   return { ...a, answers: [...a.answers, { q: a.pendingQuestion ?? "", a: answer }], pendingQuestion: null, mode: "auto", retries: 0 };
+}
+
+/** The user's verdict on a proposed plan change: approved (applied elsewhere) or rejected with free-text feedback. */
+export function recordPlanVerdict(a: ActiveFlow, applied: boolean, feedback?: string): ActiveFlow {
+  return { ...a, pendingOp: null, mode: "auto", retries: 0, feedback: applied || !feedback?.trim() ? a.feedback : [...a.feedback, feedback.trim()] };
 }
 
 /** Wait for the user's typed feedback (a rejected result, or an item that failed its check MAX_ROUNDS times). `prompt` is shown to them. */

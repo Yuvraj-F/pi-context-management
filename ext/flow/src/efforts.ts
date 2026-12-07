@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { beginImplement, start } from "./engine.ts";
 import { branchExists, branchFor, checkout, commitAll, createBranch, currentBranch, dirtyFiles, ensureRepo, repoState } from "./git.ts";
 import type { LoopUi } from "./loop.ts";
-import { verifyProblems, type Plan } from "./plan.ts";
+import type { Plan } from "./plan.ts";
 import { applyPlanOp, loadPlan, taskTitle } from "./planfile.ts";
 import { readState, writeState, type ActiveFlow } from "./state.ts";
 import { WORK_DIR } from "./task.ts";
@@ -61,22 +61,14 @@ export const listText = (cwd: string): string => {
 
 export type Opened = { ok: true; flow: ActiveFlow; message: string } | { ok: false; message: string };
 
-/** Ask for a check for every unfinished item that has none. Blank = `review` (the user judges the diff). null = gave up. */
+/** Ask how each unfinished item without one will be verified (free text, user-approved later). Blank = leave unset: the user judges the result on its merits. null = gave up. */
 async function collectVerifies(plan: Plan, ui: LoopUi): Promise<Record<string, string> | null> {
   const got: Record<string, string> = {};
   for (const it of plan.items) {
     if (it.status === "done" || it.verify) continue;
-    let v: string | null = null;
-    for (let tries = 0; tries < 3 && v === null; tries++) {
-      const typed = (await ui.input(`How is ${it.id} "${it.title}" verified? (shell command, one line; blank = review: you judge the diff)`, "e.g. node --test test/x.test.ts"))?.trim();
-      if (typed === undefined) return null; // dialog dismissed
-      const cand = typed === "" ? "review" : typed;
-      const bad = verifyProblems(cand);
-      if (bad.length) ui.notify(`flow: ${bad.join("; ")}`, "warning");
-      else v = cand;
-    }
-    if (v === null) return null;
-    got[it.id] = v;
+    const typed = (await ui.input(`How will it be known ${it.id} "${it.title}" is done? (free text: a check command, what you will test, "none because ..."; blank = leave unset)`, "e.g. node --test test/x.test.ts passes"))?.trim();
+    if (typed === undefined) return null; // dialog dismissed
+    if (typed) got[it.id] = typed;
   }
   return got;
 }
@@ -127,7 +119,7 @@ export async function openEffort(cwd: string, slug: string, ui: LoopUi): Promise
     const approved = exists && plan.items.length > 0 && (await ui.confirm(`Adopt ${slug}: treat its plan as approved?`, `${plan.items.length} items (${plan.items.length - todo} done, ${todo} to do). Yes = implement the remaining items (the loop picks them in order). No = reopen the plan stage to keep refining.`));
     if (approved) {
       const got = await collectVerifies(plan, ui);
-      if (got === null) return { ok: false, message: `flow: not adopting ${slug}: every unfinished item needs a verify check.` };
+      if (got === null) return { ok: false, message: `flow: not adopting ${slug}: the verify questions were dismissed.` };
       verifies = got;
       const g = resolveGit(cwd, slug);
       if ("error" in g) return { ok: false, message: g.error };

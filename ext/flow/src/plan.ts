@@ -9,7 +9,7 @@
  *   status: todo            todo | active | done | blocked
  *   deps: WI-0, WI-2        or "-"
  *   spec: spec.md#heading   or "-"
- *   verify: <shell command> or "review" or "-"
+ *   verify: <free text: how it will be known the item is done> or "-"
  *
  *   <body: what to do, acceptance criteria>
  *
@@ -26,7 +26,7 @@ export interface Item {
   status: Status;
   deps: string[];
   spec: string | null;
-  /** how the item is verified: a shell command (code runs it; exit code decides), "review" (the user judges the diff), or null (not set yet) */
+  /** how it will be known this item is done: free text the user approved (a command, a description of what the user will check, "none because ...", ...), or null (not set yet). Changed only with the user's approval. */
   verify: string | null;
   body: string;
 }
@@ -101,31 +101,18 @@ export function renderPlan(plan: Plan): string {
   return out.join("\n").replace(/\n+$/, "\n");
 }
 
-export const REVIEW = "review";
-export const isReview = (v: string | null) => v !== null && v.trim().toLowerCase() === REVIEW;
-
-const NOOP_WORDS = new Set(["ls", "true", ":", "echo", "pwd", "cat", "printf", "cd", "date", "sleep", "whoami", "clear", "exit"]);
-
 /**
- * Problems with a verify value. A check must be able to fail: empty and no-op commands (ls, true, echo, exit 0, ...)
- * and failure-masking tails (`|| true`) are rejected. Cannot prove a command is meaningful; the user sees every
- * check at plan approval, and a baseline run (before the item starts) shows whether it can fail.
+ * Problems with a verify value. Verification is free text — a command, a description of what the user will
+ * check, a reasoned "not needed" — so there is nothing semantic to lint. Only file-format limits apply:
+ * empty, multi-line and over-long values are rejected. The user approves every verify (at plan approval,
+ * and again on every later change), so meaningfulness is their call, not code's.
  */
 export function verifyProblems(v: string | null): string[] {
   if (v === null) return [];
   const cmd = v.trim();
   if (!cmd) return ["verify is empty"];
-  if (/[\r\n]/.test(v)) return ["verify must be one line (chain commands with &&)"];
-  if (cmd.length > 300) return ["verify is longer than 300 chars: put the check in a script and call it"];
-  if (isReview(cmd)) return [];
-  if (/(\|\||;)\s*(true|:|exit\s+0|echo\b[^&|]*)\s*$/.test(cmd) || /\|\|\s*(true|:|exit\s+0)\b/.test(cmd)) return ["verify masks failure (`|| true`, `; exit 0`, ...): the command must be able to fail"];
-  const segs = cmd.split(/&&/).map((x) => x.trim()).filter(Boolean);
-  const noop = (seg: string) => {
-    const w = seg.split(/\s+/);
-    if (w[0] === "exit") return w[1] === undefined || w[1] === "0";
-    return NOOP_WORDS.has(w[0]);
-  };
-  if (segs.every(noop)) return [`verify "${cmd.slice(0, 40)}" does not check anything (ls/echo/true/exit 0 always pass): use a test or a command that can fail, or "review" if only the user can judge it`];
+  if (/[\r\n]/.test(v)) return ["verify must be one line"];
+  if (cmd.length > 300) return ["verify is longer than 300 chars: put the details in the item body or the spec and reference them"];
   return [];
 }
 

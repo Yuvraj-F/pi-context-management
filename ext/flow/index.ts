@@ -19,7 +19,7 @@ import { branchExists, branchFor, commitAll, createBranch, currentBranch, dirtyF
 import { flowCompletions } from "./src/complete.ts";
 import { completeEffort } from "./src/done.ts";
 import { listText, openEffort } from "./src/efforts.ts";
-import { startNextItem, verifyItem, type LoopUi, type Step } from "./src/loop.ts";
+import { startNextItem, resolveProposal, verifyItem, type LoopUi, type Step } from "./src/loop.ts";
 import { flowBashReason, flowPathReason } from "./src/lockdown.ts";
 import { approvalText, flowSection } from "./src/stages.ts";
 import { flowDirExists, readState, setActive, type ActiveFlow } from "./src/state.ts";
@@ -121,6 +121,7 @@ export default function (pi: ExtensionAPI) {
     try {
       const act = nextAction(a);
       const say = (content: string) => ({ type: "custom_message" as const, customType: "flow", content, display: true });
+      if (act.kind === "plan_change") return await advance(cwd, a, ctx, event.entries, (f, u) => resolveProposal(cwd, f, u));
       if (act.kind === "ask") {
         // Not a dialog: the question is posted and the run ends; the user's next normal message is the answer (the input hook).
         return { entries: [...event.entries, say(`Question from the agent (${a.dir}):\n\n${act.question}\n\n${replyHint}`)] };
@@ -164,7 +165,7 @@ export default function (pi: ExtensionAPI) {
     save(ctx.cwd, resume(a));
     syncTools(true);
     if (a.stage === "implement") {
-      const r = await startNextItem(ctx.cwd, resume(a), ctx.ui as LoopUi);
+      const r = a.pendingOp ? await resolveProposal(ctx.cwd, resume(a), ctx.ui as LoopUi) : await startNextItem(ctx.cwd, resume(a), ctx.ui as LoopUi);
       save(ctx.cwd, r.flow);
       if (r.end === null) return void pi.sendUserMessage(r.message!);
       syncTools(false);

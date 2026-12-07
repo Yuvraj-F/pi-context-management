@@ -106,15 +106,12 @@ test("planfile: valid ops are written atomically and audited; invalid ones chang
 // ---- verify field ----
 import { addItem as _addItem, updateItem as _updateItem, verifyProblems } from "../src/plan.ts";
 
-test("verify: lint rejects empty, no-op and failure-masking commands; accepts real checks and review", () => {
-  for (const bad of ["", "ls", "true", ":", "echo ok", "exit 0", "ls && echo done", "npm test || true", "npm test; exit 0", "npm test || echo failed", "pwd && cat x"]) {
-    assert.ok(verifyProblems(bad).length > 0, `should reject: "${bad}"`);
-  }
-  for (const good of ["node --test test/a.test.ts", "grep -q foo src/x.ts && npm test", "ls src/x.ts && node --test", "review", "Review", null]) {
+test("verify: free text — only format is linted (empty, multi-line, over-long); any description is fine", () => {
+  for (const bad of ["", "   ", "a\nb"]) assert.ok(verifyProblems(bad).length > 0, `should reject: "${bad}"`);
+  assert.ok(verifyProblems("x".repeat(301)).length > 0);
+  for (const good of ["node --test test/a.test.ts", "npm test || true", "echo ok", "the user reads notes.md and confirms the tone", "review: compare with the mockup", "none needed: docs-only change, spelling checked by grep", null]) {
     assert.deepEqual(verifyProblems(good as string | null), [], `should accept: ${good}`);
   }
-  assert.ok(verifyProblems("a\nb").length > 0);
-  assert.ok(verifyProblems("x".repeat(301)).length > 0);
 });
 
 test("verify: round-trips through plan.md, add/update, and is validated on every change", () => {
@@ -126,8 +123,9 @@ test("verify: round-trips through plan.md, add/update, and is validated on every
   assert.deepEqual(again.errors, []);
   assert.equal(again.plan.items[0].verify, "node --test a.test.ts");
   assert.equal(_updateItem(p, "WI-1", { verify: "-" }) && ((_updateItem(p, "WI-1", { verify: "-" }) as any).plan.items[0].verify), null);
-  const bad = _updateItem(p, "WI-1", { verify: "echo hi" }) as any;
-  assert.ok(validatePlan(bad.plan, null).some((x) => /WI-1: verify/.test(x)));
+  const free = _updateItem(p, "WI-1", { verify: "the user will test it manually" }) as any;
+  assert.ok("plan" in free && free.plan.items[0].verify === "the user will test it manually");
+  assert.deepEqual(validatePlan(free.plan, null).filter((x) => /verify/.test(x)), []); // free text passes validation
   // old plan files without a verify line still parse
   assert.equal(parsePlan("# Plan: t\n\n## WI-1 x\nstatus: todo\ndeps: -\nspec: -\n\nbody\n").plan.items[0].verify, null);
 });
