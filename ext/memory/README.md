@@ -16,7 +16,8 @@ composes it with `ext/think`. Never load both at once (double registration).
 - **Lift the lock-down:** `/memory unlock` (this session only; a new session starts locked), `/memory lock` restores it.
 - **Old-layout stores are paused** with a notice until `/memory migrate [dry]` converts them (backup first).
 - **Tools** (code adds dates and `[user]`/`[inferred]` tags): `memory_search`, `memory_add` (decision/pitfall/finding),
-  `memory_fact` (replace by key), `memory_task` (create/update task state), `memory_edit` (replace one section).
+  `memory_fact` (replace by key), `memory_task` (create/update task state), `memory_edit` (replace one section — including
+  a task's own `overview.md` Goal/State/Next steps via `file="overview.md"` + `task`; status stays a `memory_task` affair).
 - **Read before replace:** `memory_edit`, `memory_fact` on an existing key and `memory_task` on an existing task do not
   write on the first call: they return the stored text (`NOT saved: …`) and the agent re-sends. The write goes through
   only if the target is unchanged since it was shown in the current run (`src/gate.ts`; "shown" resets at every run
