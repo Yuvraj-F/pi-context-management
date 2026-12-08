@@ -3,8 +3,7 @@
  * inside a stage and ends it with a tool call that code validates.
  *
  *   /flow plan <goal>    start an effort: work/<slug>/ + README, memory task, effort branch, plan stage; after approval the implement loop
- *   /flow list | open    list efforts · switch to / adopt one (the running effort is parked with its position; src/efforts.ts)
- *   /flow done           complete a finished effort: memory task done, state cleared, merge offered
+ *   /flow continue | off resume the paused effort · stop it (files in work/ stay)
  *   input                a user message during a stage goes to that stage (conversation mode); while a question or feedback prompt is open it IS the reply
  *                        (questions never block the editor; slash commands still work)
  *   before_agent_start   stage context (instructions, README, spec, plan, answers) → system prompt; tools on/off
@@ -17,8 +16,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { askReply, beginImplement, bumpRetry, nextAction, pause, recordAnswer, recordReply, resume, start, toConversation } from "./src/engine.ts";
 import { branchExists, branchFor, commitAll, createBranch, currentBranch, dirtyFiles, ensureRepo } from "./src/git.ts";
 import { flowCompletions } from "./src/complete.ts";
-import { completeEffort } from "./src/done.ts";
-import { listText, openEffort } from "./src/efforts.ts";
 import { startNextItem, resolveProposal, verifyItem, type LoopUi, type Step } from "./src/loop.ts";
 import { flowBashReason, flowPathReason } from "./src/lockdown.ts";
 import { approvalText, flowSection } from "./src/stages.ts";
@@ -176,7 +173,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerCommand("flow", {
     getArgumentCompletions: (prefix: string) => flowCompletions(prefix, cwdNow),
-    description: "Flow: `/flow` status · `plan <goal>` start a planned effort (then implements it item by item) · `list` efforts · `open <slug>` switch to or adopt an effort (the current one is parked) · `continue` resume · `done` complete a finished effort · `off` stop the flow (files stay).",
+    description: "Flow: `/flow` status · `plan <goal>` start a planned effort (then implements it item by item) · `continue` resume · `off` stop the flow (files stay). Effort management (list/open/done) moved to the flow-graphs extension.",
     handler: async (args, ctx) => {
       const [sub = "", ...rest] = (args ?? "").trim().split(/\s+/);
       const goal = rest.join(" ").trim();
@@ -210,25 +207,6 @@ export default function (pi: ExtensionAPI) {
       } else if (sub === "continue") {
         if (!inProgress(a)) return void ctx.ui.notify("flow: nothing to continue.", "info");
         await resumeActive(ctx, a);
-      } else if (sub === "list") {
-        ctx.ui.notify(listText(ctx.cwd), "info");
-      } else if (sub === "open") {
-        if (!goal) return void ctx.ui.notify(`${listText(ctx.cwd)}\nUsage: /flow open <slug>`, "info");
-        const r = await openEffort(ctx.cwd, goal, ctx.ui as LoopUi);
-        ctx.ui.notify(r.message, r.ok ? "info" : "warning");
-        if (!r.ok) return;
-        if (r.flow.phase === "complete") {
-          syncTools(false);
-          return void ctx.ui.notify(`flow: ${r.flow.dir} has every item done. \`/flow done\` completes it.`, "info");
-        }
-        await resumeActive(ctx, r.flow);
-      } else if (sub === "done") {
-        if (!a) return void ctx.ui.notify("flow: no effort to complete.", "info");
-        if (a.phase !== "complete") return void ctx.ui.notify(`flow: ${a.dir} is not finished (${a.stage} stage, ${a.phase}). Every work item must be done first; \`/flow off\` abandons it.`, "warning");
-        const r = await completeEffort(ctx.cwd, a, ctx.ui as LoopUi);
-        save(ctx.cwd, null);
-        syncTools(false);
-        ctx.ui.notify(`flow: ${a.dir} complete.\n- ${r.report.join("\n- ")}`, "info");
       } else if (sub === "off") {
         save(ctx.cwd, null);
         syncTools(false);
@@ -238,7 +216,7 @@ export default function (pi: ExtensionAPI) {
           a ? `flow: ${a.dir} — ${a.stage} stage${a.item ? ` (${a.item}, round ${a.round})` : ""}, ${a.phase}, ${a.mode} mode${a.git ? `, branch ${a.git.branch}` : ""}${a.pendingQuestion ? `, waiting for your reply: ${a.pendingQuestion}` : ""}` : "flow: no effort in progress. `/flow plan <goal>` starts one.",
           "info",
         );
-      } else ctx.ui.notify("Usage: /flow [status | plan <goal> | list | open <slug> | continue | done | off]", "warning");
+      } else ctx.ui.notify("Usage: /flow [status | plan <goal> | continue | off]", "warning");
     },
   });
 }

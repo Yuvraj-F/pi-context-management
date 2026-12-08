@@ -11,9 +11,7 @@ efforts as memory tasks); `/cm flow ...` forwards here. No model calls of its ow
 | `/flow plan <goal>` | Start an effort: creates `work/<slug>/` with a README, registers a memory task (if memory is on), runs `git init` if the project has no repo, creates the branch `effort/<slug>`, starts the **plan stage**. After you approve the plan, the **implement loop** starts by itself |
 | `/flow` | Status |
 | `/flow continue` | Resume a paused flow (in the implement stage: resumes the active item, or picks the next one) |
-| `/flow list` | The efforts in this project (`work/*`): items done/total, stage, active / parked / idle |
-| `/flow open <slug>` | Switch to an effort. The running one is **parked** (item, round and branch are kept in `state.json`); a parked one resumes where it stopped; one with no state (e.g. started before slice 2a) is **adopted**: you confirm its plan counts as approved (else it reopens in the plan stage), are asked for each missing `verify:` (free text; blank = leave unset), and its `effort/<slug>` branch is created or checked out (`git init` first if there is no repo). Needs a clean git tree (commit or stash first) |
-| `/flow done` | Complete a finished effort (every item done): memory task set to done, state cleared, a prompt offers to merge `effort/<slug>` into the branch it started from (nothing is merged unless you say yes) |
+| `/flow off` moved below; effort management (`list` / `open` / `done`) moved to the `flow-graphs` extension |
 | `/flow off` | Stop the flow (files in `work/`, the effort branch and the memory task are untouched) |
 
 Opt-in: nothing happens until `/flow plan`. Small asks never go through it. `FLOW_UNLOCK=1` lifts the lock-down.
@@ -39,7 +37,7 @@ pick item (code: the active one, else the first todo whose deps are done)
   └ verify (you):
        ok ─▶ item done ─▶ commit "WI-n: title (approved by user)" ─▶ next item
        what should change ─▶ your words go back to the agent (3 rejected rounds, then the flow waits for your typed guidance)
-all items done ─▶ phase complete ─▶ `/flow done`
+all items done ─▶ phase complete (finishing/merging is manual now)
 ```
 
 - **Verification is free text, judged by you.** Each item's `verify` is whatever you approved — usually a command (which
@@ -52,12 +50,10 @@ all items done ─▶ phase complete ─▶ `/flow done`
   it, anything else (your amendment or rejection) goes back to the agent as feedback. `plan.md` stays locked to direct
   edits; every change is audited in `plan-audit.jsonl`.
 - **The agent's claim never counts.** "done" is what you say at the verify dialog; "committed" is code running git.
-- **Git.** Flow needs a repo, so it makes one: a project with none gets `git init` (at `/flow plan`, or when `/flow open` adopts an
-  older effort), a first commit of the existing files (not `node_modules/`, `.env`, `*.log`, `.pi/`, `tmp/`: written to a new
+- **Git.** Flow needs a repo, so it makes one: a project with none gets `git init` (at `/flow plan`), a first commit of the existing files (not `node_modules/`, `.env`, `*.log`, `.pi/`, `tmp/`: written to a new
   `.gitignore`, or to `.git/info/exclude` when a `.gitignore` exists), and a repo-local identity `pi-flow` if none is configured.
   A project nested inside another repo is left alone: no branches, no commits, no diffs (the notice says so). Then `/flow plan` refuses a dirty tree or a detached HEAD, creates `effort/<slug>`, commits the approved
-  plan, then one commit per approved item. Local only: no remotes, no forge issues. `main`/the base branch is untouched until you
-  answer yes at `/flow done`.
+  plan, then one commit per approved item. Local only: no remotes, no forge issues. `main`/the base branch is untouched.
 - **Stage ≠ turn.** A stage is one or more runs; it ends only when `stage_done` passes validation *and* you approve.
 - **Conversation inside a stage:** a message you type during a stage goes to that stage (the engine stops forcing
   continuation until you `/flow continue`). Stage context (instructions, README, spec, plan, your answers) is rebuilt
@@ -69,7 +65,7 @@ all items done ─▶ phase complete ─▶ `/flow done`
   The flow posts the prompt as a message and waits (`phase: awaiting_reply`, or `pendingQuestion` set); you can run slash
   commands, unlock the sandbox or do other work, and your next normal message (multi-line is fine) is the reply and
   restarts the stage with it. Slash commands and extension-sent messages are never taken as the reply. `/flow continue`
-  (or `/flow open`) re-shows an open prompt; `/flow off` drops it.
+  re-shows an open prompt; `/flow off` drops it.
 - **Two gates, deliberately separate:** *needs user input* is agent-driven (it asks, you answer in the normal input, the stage resumes);
   *approval* is a mandatory checkpoint defined by the graph.
 
@@ -119,10 +115,10 @@ Direct `write`/`edit`/bash on `plan.md`, `plan-audit.jsonl` and `.pi/flow/` are 
 
 `index.ts` hooks (input, before_agent_start, tool_call, agent_before_settle, `/flow`) · `src/engine.ts` pure state
 transitions · `src/loop.ts` the implement loop (item picking, plan-change proposals, user-judged verify, commit; user I/O through an interface) ·
-`src/git.ts` repo creation, effort branch, commits, clean-tree check · `src/done.ts` `/flow done` · `src/efforts.ts` `/flow list` / `open` (park, resume, adopt) ·
+`src/git.ts` repo creation, effort branch, commits, clean-tree check ·
 `src/stages.ts` stage prompts + context + completion checks · `src/plan.ts` / `graph.ts` / `planfile.ts` plan
 model, graph checks, validated file I/O · `src/state.ts` · `src/task.ts` (creates `work/<slug>/`, registers the memory task) ·
-`src/tools.ts` · `src/lockdown.ts` · `src/complete.ts` argument completion for `/flow` (subcommands, `open` slugs).
+`src/tools.ts` · `src/lockdown.ts` · `src/complete.ts` argument completion for `/flow`.
 
 ## Tests
 

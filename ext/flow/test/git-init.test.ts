@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fakePi, put, tmpProject } from "../../memory/test/helpers.ts";
 import flow from "../index.ts";
-import { openEffort } from "../src/efforts.ts";
 import { ensureRepo, repoState } from "../src/git.ts";
 import { type LoopUi } from "../src/loop.ts";
 import { newPlan, renderPlan } from "../src/plan.ts";
@@ -96,19 +95,6 @@ test("/flow plan in a project with no repo: runs git init, then works on effort/
   assert.match(notes.at(-1)!, /ran git init.*branch effort\/add-a-verbose-flag/);
   assert.equal(readState(cwd).active!.git!.branch, "effort/add-a-verbose-flag-to-the-cli-parser");
   assert.equal(sh(cwd, "branch", "--show-current"), "effort/add-a-verbose-flag-to-the-cli-parser");
-});
-
-test("/flow open on an effort from before the git integration: gets a repo and its branch", async () => {
-  const cwd = bare();
-  const p = newPlan("T");
-  p.items = [{ id: "WI-1", title: "t", status: "todo", deps: [], spec: null, verify: "test -f a", body: "" }];
-  put(cwd, { "work/n/README.md": "# n\n", "work/n/plan.md": renderPlan(p) });
-  const r = await openEffort(cwd, "n", ui());
-  assert.equal(r.ok, true, r.message);
-  assert.match(r.message, /Git: ran git init/);
-  assert.equal(readState(cwd).active!.git!.branch, "effort/n");
-  assert.equal(sh(cwd, "branch", "--show-current"), "effort/n");
-  assert.ok(sh(cwd, "ls-files").includes("work/n/plan.md"));
 });
 
 test("verify without git: no git command runs, and the enclosing repo's index is untouched", async () => {
