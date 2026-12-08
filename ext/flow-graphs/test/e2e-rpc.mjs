@@ -232,7 +232,7 @@ async function finish(why) {
   log(`FINISH: ${why} (ui requests: ${uiCount}, node_done calls: ${nodeDones}, run state: ${r ? `node=${r.node} steps=${r.steps} lastLabel=${r.lastLabel}` : "none"})`);
   pi.kill();
   if (existsSync(join(cwd, ".pi/graph/records"))) {
-    for (const f of ["run-state.json", "pending-exit.json", "approved-hashes.json"]) {
+    for (const f of ["run-state.json", "pending-exit.json", "approved-hashes.json", "version.json", "runs.jsonl"]) {
       const p = join(cwd, ".pi/graph/records", f);
       if (existsSync(p)) console.log(`records/${f}: ${readFileSync(p, "utf8").slice(0, 300)}`);
     }
