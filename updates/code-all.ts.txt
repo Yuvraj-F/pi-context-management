@@ -14,8 +14,31 @@ export interface NodeDef {
   outputs: string[];
   /** llm nodes: standing instructions injected with the node message (what this node's work is) */
   prompt?: string;
+  /** artifacts this node CONSUMES: dotted names ("plan.items"). Must be produced upstream on every path. */
+  inputs?: string[];
+  /** artifacts consumed when present; resolved to null at runtime. Warning if actually always produced. */
+  inputsOptional?: string[];
+  /** artifact names this node produces (its own namespace is implied, e.g. produces: ["item"] → "pick-item.item") */
+  produces?: string[];
+  /** context policy — Phase B; recorded in the schema but any non-default value is a validation ERROR until then */
+  context?: NodeContext;
   /** per-node model override (deferred feature, kept in the schema from day one) */
   model?: string;
+}
+
+/** Per-node context policy (Phase B — not yet enforced, so non-default values are rejected at validation). */
+export interface NodeContext {
+  thread?: "shared" | "own" | "fresh";
+  system?: "pi" | "custom";
+  tools?: string[];
+}
+
+/** One artifact value plus its provenance: which step produced it and which visit of the producing node,
+ * so consumers can tell "the review from this cycle" from "the review from two cycles ago". */
+export interface Artifact {
+  value: unknown;
+  step: number;
+  visit: number;
 }
 
 export interface Edge {
@@ -109,8 +132,8 @@ export interface NodeTrace {
   exitedAt?: string;
   /** the label the node left by */
   output?: string;
-  /** llm: injected message + session file + entry range + hash of the referenced content */
-  session?: { file: string; entryFrom: number; entryTo: number; hash: string };
+  /** llm: the session entries the node spanned — file, exclusive start id, last id, count, and a content hash */
+  session?: { file: string; fromId: string | null; toId: string | null; entries: number; hash: string };
   /** llm: the injected instruction (small; the full context lives in the session file) */
   message?: string;
   /** llm: the node_done summary */
@@ -119,6 +142,9 @@ export interface NodeTrace {
   code?: { input?: unknown; result?: unknown };
   /** approval/user: the label the human chose */
   human?: { prompt: string; chosen: string };
+  /** artifacts snapshot: what the node saw on entry and what it produced (backfill data) */
+  artifactsIn?: Record<string, Artifact>;
+  artifactsOut?: Record<string, Artifact>;
 }
 
 /** One edit's evaluation when its window closes — the SIM attempt (deferred phase; schema from day one). */
@@ -289,7 +315,10 @@ export async function importApprovedNode(dir: string, rel: string): Promise<Code
  * A node whose chosen output has no outgoing edge ends the run (sink; outputs-match-edges flags a
  * missing edge only as a warning, so this is a legal way to finish).
  */
-import type { GraphFile, NodeDef } from "./types.ts";
+import type { Artifact, GraphFile, NodeDef } from "./types.ts";
+import { renderInputs } from "./artifacts.ts";
+
+export { renderInputs };
 
 /** Persisted by the adapter (records dir, run-state.json). node = null → not running. */
 export interface RunState {
@@ -300,6 +329,12 @@ export interface RunState {
   /** captured by the adapter at run start; finishRun attributes the run to these */
   version?: number;
   graphHash?: string;
+  /** run-level artifact store: dotted name ("pick-item.item") → value + provenance; persisted so it survives the settle boundary */
+  artifacts?: Record<string, Artifact>;
+  /** per-node visit counts (which visit of a node produced an artifact) */
+  visits?: Record<string, number>;
+  /** llm node: the session's leaf entry id when the node started (entries after it = the node's span); null = session start */
+  nodeStartLeaf?: string | null;
 }
 
 export const startRun = (graph: GraphFile, date = new Date().toISOString()): RunState => ({
@@ -357,6 +392,7 @@ export function planNode(graph: GraphFile, state: RunState): { ok: true; action:
   switch (node.type) {
     case "llm": {
       const outs = node.outputs.map((o) => `"${o}"`).join(" | ");
+      const inputs = renderInputs(node, state);
       return {
         ok: true,
         action: {
@@ -366,6 +402,8 @@ export function planNode(graph: GraphFile, state: RunState): { ok: true; action:
             `You are executing node "${node.name}" of graph "${graph.name}". Do the work this node describes, ` +
             `then call the node_done tool exactly once with output = one of ${outs} and a one-line summary.` +
             (node.prompt ? `\nNode instructions: ${node.prompt}` : "") +
+            (inputs ? `\nNode inputs (artifacts from earlier nodes, with when they were produced):\n${inputs}` : "") +
+            (node.produces?.length ? `\nThis node produces artifact${node.produces.length === 1 ? "" : "s"} ${node.produces.map((p) => `"${node.name}.${p}"`).join(", ")} — set them via node_done's artifacts parameter.` : "") +
             `\nReserved escapes, always available: exit with output "ask" to ask the user a question (put the question in summary); exit with output "choose" to give the user a pick-one dialog (put the question in summary and the options in options).`,
         },
       };
@@ -378,6 +416,159 @@ export function planNode(graph: GraphFile, state: RunState): { ok: true; action:
       if (!node.file) return { ok: false, error: `code node ${node.name} has no file` };
       return { ok: true, action: { kind: "code", node, file: node.file } };
   }
+}
+
+/* ==================== FILE: src/artifacts.ts ==================== */
+
+/** Artifacts: the data nodes pass to each other. Pure module (no pi imports, no I/O), tested with fakes.
+ *
+ * A node writes named artifacts under its OWN namespace ("pick-item.item"); consumers declare which they read
+ * (NodeDef.inputs / inputsOptional). Every artifact carries provenance (step + visit of the producing node), so a
+ * consumer can tell this cycle's artifact from a stale one. llm and user nodes implicitly produce "response"
+ * (their natural output: the agent's last answer, or what the user typed). */
+import type { Artifact, GraphFile, NodeDef } from "./types.ts";
+
+/** Minimal slice of RunState this module needs (engine.ts owns the full type). */
+export interface ArtifactState {
+  node: string | null;
+  steps: number;
+  artifacts?: Record<string, Artifact>;
+  visits?: Record<string, number>;
+}
+
+export const ARTIFACT_CAP = 2000; // characters of JSON per artifact injected into an LLM message
+export const MAX_ARTIFACT_BYTES = 64 * 1024; // refuse to store more per artifact (write a file and pass the path instead)
+
+/** Artifact names a node produces without declaring them. */
+export const implicitProduces = (node: NodeDef): string[] => (node.type === "llm" || node.type === "user" ? ["response"] : []);
+
+/** Every bare artifact name a node may write: declared produces plus implicit ones. */
+export const producibleNames = (node: NodeDef): string[] => [...new Set([...(node.produces ?? []), ...implicitProduces(node)])];
+
+/** Fully qualified names ("node.name") a node produces, for the validator's path analysis. */
+export const qualifiedProduces = (node: NodeDef): string[] => producibleNames(node).map((p) => `${node.name}.${p}`);
+
+/** Mark entry to a node: bumps its visit count (which visit produced an artifact). Pure. */
+export function enterNode<S extends ArtifactState>(state: S): S {
+  if (!state.node) return state;
+  const visits = { ...(state.visits ?? {}) };
+  visits[state.node] = (visits[state.node] ?? 0) + 1;
+  return { ...state, visits };
+}
+
+export type RecordResult<S> = { ok: true; state: S; written: Record<string, Artifact> } | { ok: false; error: string };
+
+/** Record artifacts a node produced. Names must be bare and producible by the node; each value is size-capped. */
+export function recordArtifacts<S extends ArtifactState>(state: S, node: NodeDef, values: Record<string, unknown> | undefined): RecordResult<S> {
+  const allowed = new Set(producibleNames(node));
+  const written: Record<string, Artifact> = {};
+  for (const [name, value] of Object.entries(values ?? {})) {
+    if (!allowed.has(name)) return { ok: false, error: `node ${node.name} cannot produce artifact "${name}" (declared: ${[...allowed].join(", ") || "none"})` };
+    const json = JSON.stringify(value) ?? "null";
+    if (json.length > MAX_ARTIFACT_BYTES) return { ok: false, error: `artifact ${node.name}.${name} is ${json.length} bytes, over the ${MAX_ARTIFACT_BYTES} limit — write it to a file in the project and pass the path instead` };
+    written[`${node.name}.${name}`] = { value, step: state.steps, visit: state.visits?.[node.name] ?? 1 };
+  }
+  return { ok: true, state: { ...state, artifacts: { ...(state.artifacts ?? {}), ...written } }, written };
+}
+
+/** The node's declared inputs resolved against the store: Artifact, or null when absent. */
+export function resolveInputs(node: NodeDef, state: ArtifactState): Record<string, Artifact | null> {
+  const out: Record<string, Artifact | null> = {};
+  for (const name of [...(node.inputs ?? []), ...(node.inputsOptional ?? [])]) out[name] = state.artifacts?.[name] ?? null;
+  return out;
+}
+
+/** Required inputs of the node reached by `label` from `from` that the store (after this node's writes) still lacks.
+ * Empty when the label has no edge (run ends) or the target needs nothing missing. */
+export function missingRequiredFor(graph: GraphFile, from: string, label: string, state: ArtifactState): string[] {
+  const edge = graph.edges.find((e) => e.from === from && e.label === label);
+  const target = edge && graph.nodes.find((n) => n.name === edge.to);
+  if (!target) return [];
+  return (target.inputs ?? []).filter((name) => !state.artifacts?.[name]);
+}
+
+/** Render a node's declared inputs (current values + provenance) for an LLM message. Capped per artifact. */
+export function renderInputs(node: NodeDef, state: ArtifactState): string | null {
+  const names = [...(node.inputs ?? []), ...(node.inputsOptional ?? [])];
+  if (!names.length) return null;
+  const lines: string[] = [];
+  for (const name of names) {
+    const a = state.artifacts?.[name];
+    if (!a) {
+      lines.push(`- ${name}: (not present${(node.inputsOptional ?? []).includes(name) ? " — optional" : ""})`);
+      continue;
+    }
+    const json = JSON.stringify(a.value) ?? "null";
+    const shown = json.length > ARTIFACT_CAP ? json.slice(0, ARTIFACT_CAP) + `…(truncated, ${json.length} chars)` : json;
+    lines.push(`- ${name} = ${shown} (produced at step ${a.step}, visit ${a.visit})`);
+  }
+  return lines.join("\n");
+}
+
+/* ==================== FILE: src/capture.ts ==================== */
+
+/** Capture an LLM node's natural output and trace reference from the pi session entries. Pure (entries in, data out),
+ * tested with fake entries. The adapter records the session's leaf entry id when a node starts; at node_done the
+ * node's entries are everything after that id. */
+import { createHash } from "node:crypto";
+
+/** The slice of a pi session entry this module reads (see pi docs: session-format.md). */
+export interface EntryLike {
+  id: string;
+  type: string;
+  message?: { role?: string; content?: unknown };
+}
+
+/** Entries recorded after `afterId` (exclusive), in order. afterId null → all entries. Unknown id → none (never guess). */
+export function entriesSince(entries: EntryLike[], afterId: string | null): EntryLike[] {
+  if (afterId === null) return entries;
+  const i = entries.findIndex((e) => e.id === afterId);
+  return i < 0 ? [] : entries.slice(i + 1);
+}
+
+/** Text of one message's content: plain string, or the concatenated text blocks (tool calls and others ignored). */
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((b): b is { type: string; text: string } => !!b && typeof b === "object" && (b as { type?: unknown }).type === "text" && typeof (b as { text?: unknown }).text === "string")
+    .map((b) => b.text)
+    .join("\n")
+    .trim();
+}
+
+/** The last assistant message that has real text — skipping tool-call-only messages, which carry no answer. */
+export function lastAssistantText(entries: EntryLike[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.type !== "message" || e.message?.role !== "assistant") continue;
+    const t = textOf(e.message.content);
+    if (t) return t;
+  }
+  return null;
+}
+
+export interface SessionRef {
+  file: string;
+  /** leaf entry id when the node started (exclusive); null = from the beginning of the session */
+  fromId: string | null;
+  /** last entry id included */
+  toId: string | null;
+  entries: number;
+  /** sha256 over the JSON of the included entries — a later edit or deletion of the session is detectable */
+  hash: string;
+}
+
+/** Trace reference for the entries a node spanned. */
+export function sessionRef(file: string, entries: EntryLike[], fromId: string | null): SessionRef {
+  const span = entriesSince(entries, fromId);
+  return {
+    file,
+    fromId,
+    toId: span.length ? span[span.length - 1].id : fromId,
+    entries: span.length,
+    hash: createHash("sha256").update(JSON.stringify(span)).digest("hex"),
+  };
 }
 
 /* ==================== FILE: src/records.ts ==================== */
@@ -452,34 +643,52 @@ export function approve(graphDir: string, recordsDir: string, graph: GraphFile):
 
 /* ==================== FILE: src/scan.ts ==================== */
 
-/** Import allowlist for node code: node code computes and returns labels; it does not touch the world.
- * Any import/export-from/require — bare, relative, or absolute — is an error unless the module is
- * allowlisted here (currently: none). This closes the old blocklist's gaps (os, http/https, vm,
- * worker_threads, module/createRequire, …) by construction instead of enumeration. */
-const ALLOWED: Array<[RegExp, string]> = [
-  // intentionally empty: add a line like [/\bnode:util\b/, "node:util"] when a node has a case for it
-];
+/** Static scan of node code. Node code computes and returns labels; it does not touch the world.
+ *
+ * Two kinds of finding, both errors:
+ *  1. MODULE LOADING (import / export-from / require / dynamic import): allowed only for specifiers in
+ *     ALLOWED_MODULES — currently empty, so any module reference fails (relative paths included: code nodes are
+ *     imported from a data: URL and cannot resolve siblings anyway). An allowlist closes the old blocklist's gaps
+ *     (os, http/https, vm, worker_threads, module/createRequire, …) by construction.
+ *  2. ESCAPE HATCHES that are not imports: eval, new Function, globalThis, process.cwd/env/exit/binding. */
 import { existsSync, readFileSync } from "node:fs";
-const IMPORT_PATTERNS: Array<[RegExp, string]> = [
-  [/\brequire\s*\(/, "require(...)"],
-  [/\bimport\s*\(/, "dynamic import(...)"],
-  [/\bimport\s+(?:type\s+)?[^;]*\bfrom\s*["']/, "static import"],
-  [/\bimport\s*["']/, "side-effect import"],
-  [/\bexport\s+[^;]*\bfrom\s*["']/, "re-export"],
+
+/** Module specifiers node code may load. Empty on purpose; add an exact specifier (e.g. "node:util") when a node has a case. */
+const ALLOWED_MODULES = new Set<string>();
+
+const SPECIFIER_PATTERNS: Array<[RegExp, string]> = [
+  [/\bimport\s+(?:type\s+)?[^;'"]*?\bfrom\s*["']([^"']+)["']/g, "import"],
+  [/\bimport\s*["']([^"']+)["']/g, "side-effect import"],
+  [/\bexport\s+[^;'"]*?\bfrom\s*["']([^"']+)["']/g, "re-export"],
+  [/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g, "require"],
+  [/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g, "dynamic import"],
 ];
+
+/** A computed specifier can't be checked against the allowlist, so it is never allowed. */
+const NON_LITERAL: Array<[RegExp, string]> = [
+  [/\brequire\s*\(\s*[^"'\s)]/, "require(...) with a computed argument"],
+  [/\bimport\s*\(\s*[^"'\s)]/, "dynamic import(...) with a computed argument"],
+];
+
+const ESCAPE_HATCHES: Array<[RegExp, string]> = [
+  [/\beval\s*\(/, "eval(...)"],
+  [/\bnew\s+Function\s*\(/, "new Function(...)"],
+  [/\bglobalThis\s*[.[]/, "globalThis access"],
+  [/\bprocess\s*\.\s*(cwd|env|exit|binding)/, "process access"],
+];
+
+const WHY = "node code may not import modules (allowlist is empty; a code node only computes and returns a label)";
 
 /** Returns one message per hit, or [] if the file is clean (or absent — the file-exists validator reports that). */
 export function scanNodeFile(path: string): string[] {
   if (!existsSync(path)) return [];
   const src = readFileSync(path, "utf8");
   const out: string[] = [];
-  for (const [re, what] of IMPORT_PATTERNS) {
-    const m = src.match(re);
-    if (m) {
-      const allowed = ALLOWED.find(([are]) => are.test(src));
-      if (!allowed) out.push(`${what} — node code may not import modules (allowlist is empty; a code node only computes and returns a label)`);
-    }
+  for (const [re, what] of SPECIFIER_PATTERNS) {
+    for (const m of src.matchAll(re)) if (!ALLOWED_MODULES.has(m[1])) out.push(`${what} of "${m[1]}" — ${WHY}`);
   }
+  for (const [re, what] of NON_LITERAL) if (re.test(src)) out.push(`${what} — ${WHY}`);
+  for (const [re, what] of ESCAPE_HATCHES) if (re.test(src)) out.push(what);
   return out;
 }
 
@@ -792,10 +1001,10 @@ export const seedGraph = (name = "flow"): GraphFile => ({
   name,
   start: "plan",
   nodes: [
-    { name: "plan", type: "llm", outputs: ["done", "question"], prompt: "Derive a short task plan from the user's goal (or the session context if a goal was given). If no goal is known, exit with \"question\" to ask the user what to work on." },
-    { name: "plan-approval", type: "approval", outputs: ["approved", "rejected"] },
+    { name: "plan", type: "llm", outputs: ["done", "question"], produces: ["items"], prompt: "Derive a short task plan from the user's goal (or the session context if a goal was given) and pass its work items as the `items` artifact (a list of short strings) when you exit \"done\". If no goal is known, exit with \"question\" to ask the user what to work on." },
+    { name: "plan-approval", type: "approval", outputs: ["approved", "rejected"], inputs: ["plan.items"] },
     { name: "answer", type: "user", outputs: ["answered"] },
-    { name: "pick-item", type: "code", file: "pick-item.js", outputs: ["item", "complete"] },
+    { name: "pick-item", type: "code", file: "pick-item.js", outputs: ["item", "complete"], inputs: ["plan.items"] },
     { name: "implement", type: "llm", outputs: ["done", "question"], prompt: "Implement the current item from the plan. If something is genuinely blocking, exit with \"question\" to ask the user." },
     { name: "user-answer", type: "user", outputs: ["answered"] },
     { name: "verify", type: "approval", outputs: ["ok", "rework", "stop"] },
@@ -862,7 +1071,7 @@ export function runEditValidators(record: EditRecord, ctx: ValidationCtx): Issue
   });
 }
 
-/* ==================== FILE: src/index.ts ==================== */
+/* ==================== FILE: index.ts (the pi adapter) ==================== */
 
 /**
  * flow-graphs — the workflow as a validated, agent-editable graph (replaces flow's hardcoded topology).
@@ -880,11 +1089,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { advance, checkOutput, nodeOf, planNode, startRun, type RunState } from "./src/engine.ts";
+import { advance, checkOutput, nodeOf, planNode, renderInputs, startRun, type RunState } from "./src/engine.ts";
 import { graphDir, recordsDir, loadGraph, hashFile, importApprovedNode } from "./src/loader.ts";
 import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes } from "./src/editFlow.ts";
 import { runEditValidators } from "./src/validators.ts";
 import { installSeed } from "./src/init.ts";
+import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./src/artifacts.ts";
+import { entriesSince, lastAssistantText, sessionRef, type EntryLike } from "./src/capture.ts";
 import { appendRunRecord, readVersion } from "./src/records.ts";
 import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
@@ -1161,6 +1372,7 @@ export default function (pi: ExtensionAPI) {
     let state = readRunState(project);
     if (!state) return void ctx.ui.notify("graph: no run in progress.", "info");
     for (;;) {
+      state = enterNode(state); // bump the visit count: which visit of a node produced an artifact
       const planned = planNode(graph, state);
       if (!planned.ok) return void ctx.ui.notify(`graph: ${planned.error}`, "error");
       const a = planned.action;
@@ -1168,14 +1380,22 @@ export default function (pi: ExtensionAPI) {
       const enteredAt = new Date().toISOString();
       let label: string | null = null;
       const t: NodeTrace = { node: a.node.name, type: a.node.type, enteredAt };
+      let produced: Record<string, unknown> | undefined; // artifacts a non-llm node wrote this visit
+      const inputsNow = resolveInputs(a.node, state);
+      const seen = Object.fromEntries(Object.entries(inputsNow).filter(([, v]) => v != null));
+      if (Object.keys(seen).length) t.artifactsIn = seen as NodeTrace["artifactsIn"];
       if (a.kind === "llm") {
+        // entries after this leaf id are the node's span (response capture + trace session reference)
+        state = { ...state, nodeStartLeaf: ctx.sessionManager?.getLeafId?.() ?? null };
+        writeRunState(project, state);
         t.message = a.message;
         run.trace.push(t);
         run.nodesExecuted.push(a.node.name);
         pi.sendUserMessage(a.message, { deliverAs: "followUp" }); // agent is mid-settle: queue, don't send inline (inline throws "already processing")
         return;
       } else if (a.kind === "approval") {
-        label = await ctx.ui.select(a.prompt, a.node.outputs);
+        const shownInputs = renderInputs(a.node, state);
+        label = await ctx.ui.select(shownInputs ? `${a.prompt}\n${shownInputs}` : a.prompt, a.node.outputs);
         if (label == null) return void ctx.ui.notify("graph: paused — approval dismissed.", "warning");
         t.human = { prompt: a.prompt, chosen: label };
       } else if (a.kind === "user") {
@@ -1184,6 +1404,7 @@ export default function (pi: ExtensionAPI) {
         label = a.node.outputs.length === 1 ? a.node.outputs[0] : await ctx.ui.select(`Node "${a.node.name}" — which exit?`, a.node.outputs);
         if (label == null) return void ctx.ui.notify("graph: paused.", "warning");
         t.human = { prompt: a.prompt, chosen: label };
+        produced = { response: reply };
       } else {
         // code node: import its module, run(), expect { output, note? }. importApprovedNode reads the file once,
         // checks those exact bytes against the approved hash, and imports them — no check-then-reread gap
@@ -1197,7 +1418,7 @@ export default function (pi: ExtensionAPI) {
           let userAnswer: string | undefined;
           let out: { output?: unknown; note?: unknown } | undefined;
           for (let asks = 0; ; asks++) {
-            out = (await imp.mod.run({ project, graph, state, userAnswer })) as { output?: unknown; note?: unknown; options?: unknown } | undefined;
+            out = (await imp.mod.run({ project, graph, state, userAnswer, inputs: inputsNow })) as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
             const kind = String(out?.output ?? "");
             if ((kind !== "ask" && kind !== "choose") || asks >= 3) break;
             const q = String(out?.note ?? "(no question given)");
@@ -1223,6 +1444,10 @@ export default function (pi: ExtensionAPI) {
           }
           t.code = { result: out, userAnswer };
           label = String(out?.output ?? "");
+          if (out?.artifacts != null) {
+            if (typeof out.artifacts !== "object" || Array.isArray(out.artifacts)) return void ctx.ui.notify(`graph: code node ${a.node.name} returned \`artifacts\` that is not an object; run paused.`, "error");
+            produced = out.artifacts as Record<string, unknown>;
+          }
           if (label === "ask") {
             return void ctx.ui.notify(`graph: code node ${a.node.name} still returned "ask" after 3 asks; run paused.`, "error");
           }
@@ -1232,6 +1457,12 @@ export default function (pi: ExtensionAPI) {
         }
       }
       const from = state.node!;
+      const rec = recordArtifacts(state, a.node, produced);
+      if (!rec.ok) return void ctx.ui.notify(`graph: ${rec.error}; run paused at "${state.node}".`, "error");
+      const lacking = missingRequiredFor(graph, from, label, rec.state);
+      if (lacking.length) return void ctx.ui.notify(`graph: node "${from}" exited "${label}" but the next node needs missing artifact(s) ${lacking.join(", ")}; run paused.`, "error");
+      if (Object.keys(rec.written).length) t.artifactsOut = rec.written;
+      state = rec.state;
       const r = advance(graph, state, label);
       if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
       t.output = label;
@@ -1294,6 +1525,7 @@ export default function (pi: ExtensionAPI) {
         output: { type: "string", description: "Which of the node's declared outputs you leave by (or the reserved escapes \"ask\" / \"choose\")." },
         summary: { type: "string", description: "What the node produced, 1-3 lines. For \"ask\"/\"choose\": the question." },
         options: { type: "array", items: { type: "string" }, description: "choose only: the options the user picks from." },
+        artifacts: { type: "object", description: "Artifacts this node produces, by bare name (e.g. {\"items\": [...]}) — only names the node declares in `produces`, plus `response` (defaults to your last answer text). Needed when your instructions list produced artifacts." },
       },
       required: ["output", "summary"],
     },
@@ -1313,6 +1545,23 @@ export default function (pi: ExtensionAPI) {
         const bad = checkOutput(node, output);
         if (bad) return text(`Not recorded: ${bad}. Call node_done again with a declared output (or "ask"/"choose" to involve the user).`, { isError: true });
       }
+      const rawArtifacts = params?.artifacts;
+      if (rawArtifacts != null && (typeof rawArtifacts !== "object" || Array.isArray(rawArtifacts))) return text("Not recorded: `artifacts` must be an object of name → value.", { isError: true });
+      let nextState: RunState = state;
+      let written: NonNullable<NodeTrace["artifactsOut"]> = {};
+      const sm = (ctx as any).sessionManager;
+      const entries: EntryLike[] = output === "ask" || output === "choose" ? [] : (sm?.getEntries?.() ?? []);
+      const startLeaf = state.nodeStartLeaf; // undefined = not recorded (e.g. pi reloaded mid-run): never guess a span
+      if (output !== "ask" && output !== "choose") {
+        const span = startLeaf === undefined ? [] : entriesSince(entries, startLeaf);
+        const values: Record<string, unknown> = { response: lastAssistantText(span) ?? summary, ...(rawArtifacts as Record<string, unknown> | undefined) };
+        const rec = recordArtifacts(state, node, values);
+        if (!rec.ok) return text(`Not recorded: ${rec.error}. Call node_done again with valid artifacts.`, { isError: true });
+        const lacking = missingRequiredFor(loaded.graph, node.name, output, rec.state);
+        if (lacking.length) return text(`Not recorded: exiting "${output}" leads to a node that needs missing artifact(s): ${lacking.join(", ")}. Provide them via node_done's artifacts parameter (bare names, e.g. "items" for "plan.items"), or exit another way.`, { isError: true });
+        nextState = rec.state;
+        written = rec.written;
+      }
       const options = Array.isArray(params?.options) ? (params.options as unknown[]).map((o) => String(o)).filter((o) => o.trim()) : [];
       // stash the chosen exit; agent_before_settle applies it (the run ends after this tool call)
       const run = openRun(ctx.cwd);
@@ -1321,8 +1570,10 @@ export default function (pi: ExtensionAPI) {
         t.output = String(params.output);
         t.exitedAt = new Date().toISOString();
         t.summary = summary.slice(0, 500);
+        if (Object.keys(written).length) t.artifactsOut = written;
+        if (output !== "ask" && output !== "choose" && startLeaf !== undefined) t.session = sessionRef(sm?.getSessionFile?.() ?? "", entries, startLeaf);
       }
-      writeRunState(ctx.cwd, { ...state, lastLabel: `pending:${params.output}` } as RunState);
+      writeRunState(ctx.cwd, { ...nextState, lastLabel: `pending:${params.output}` } as RunState);
       writePending(ctx.cwd, { output: String(params.output), summary: summary.slice(0, 500), options });
       return text("Recorded. The run ends now; the graph advances on its own.", { terminate: true });
     },
@@ -1386,7 +1637,7 @@ export default function (pi: ExtensionAPI) {
   });
 }
 
-/* ==================== FILE: src/validators/ (12 files, concatenated below) ==================== */
+/* ==================== FILE: src/validators/ (13 files, concatenated below) ==================== */
 
 /* ---------- validators/util.ts ---------- */
 
@@ -1395,47 +1646,118 @@ import type { GraphFile, Issue } from "../types.ts";
 /** Look up a node by name. */
 export const node = (g: GraphFile, name: string) => g.nodes.find((n) => n.name === name);
 
-/* ---------- validators/structural.ts ---------- */
+/* ---------- validators/artifacts.ts ---------- */
 
+import { qualifiedProduces } from "../artifacts.ts";
 import type { GraphFile, GraphValidator, Issue } from "../types.ts";
 
-export const structural: GraphValidator = (g: GraphFile): Issue[] => {
-  const out: Issue[] = [];
-  const names = new Set(g.nodes.map((n) => n.name));
-  if (!names.size) out.push({ validator: "structure", severity: "error", message: "graph has no nodes" });
-  if (!g.start || !names.has(g.start)) out.push({ validator: "structure", severity: "error", message: `start "${g.start}" is not a node` });
-  const seen = new Set<string>();
+/** Artifact declarations: dotted names, required inputs produced on every path, optional-input
+ * hints, and context policies (non-default values rejected until Phase B implements them). */
+export const artifacts: GraphValidator = (g: GraphFile): Issue[] => {
+  const issues: Issue[] = [];
+  const err = (message: string) => issues.push({ validator: "artifacts", severity: "error", message });
+  const warn = (message: string) => issues.push({ validator: "artifacts", severity: "warning", message });
+  const dotted = /^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$/;
+  const nodeNames = new Set(g.nodes.map((n) => n.name));
+
+  // names, self-namespace, context policy
   for (const n of g.nodes) {
-    if (seen.has(n.name)) out.push({ validator: "structure", severity: "error", message: `duplicate node ${n.name}` });
-    seen.add(n.name);
-    const known = new Set(["llm", "code", "approval", "user"]);
-    if (!known.has(n.type)) out.push({ validator: "structure", severity: "error", message: `${n.name}: unknown type "${n.type}"` });
-    if (!Array.isArray(n.outputs)) out.push({ validator: "structure", severity: "error", message: `${n.name}: outputs must be a list` });
+    for (const io of [...(n.inputs ?? []), ...(n.inputsOptional ?? [])]) {
+      if (!dotted.test(io)) err(`${n.name}: input "${io}" must be a dotted artifact name (<node>.<name>)`);
+      else if (!nodeNames.has(io.split(".")[0])) err(`${n.name}: input "${io}" references unknown node "${io.split(".")[0]}"`);
+    }
+    for (const io of n.inputs ?? []) {
+      if ((n.inputsOptional ?? []).includes(io)) err(`${n.name}: input "${io}" declared both required and optional`);
+    }
+    for (const p of n.produces ?? []) {
+      if (p.includes(".")) err(`${n.name}: produces "${p}" should be a bare name — the node's own namespace is implied ("${n.name}.<name>")`);
+    }
+    const c = n.context;
+    if (c && ((c.thread !== undefined && c.thread !== "shared") || (c.system !== undefined && c.system !== "pi") || c.tools !== undefined)) {
+      err(`${n.name}: context policy is not supported yet (Phase B) — remove the context field or use the defaults (thread shared, system pi)`);
+    }
   }
-  const seenEdges = new Set<string>();
-  for (const [i, e] of g.edges.entries()) {
-    if (!names.has(e.from) || !names.has(e.to)) out.push({ validator: "structure", severity: "error", message: `edge ${i}: ${e.from} → ${e.to} references an unknown node` });
-    const key = `${e.from}\u0000${e.label}`;
-    if (seenEdges.has(key)) out.push({ validator: "structure", severity: "error", message: `edge ${i}: duplicate edge ${e.from} —"${e.label}"→ ${e.to} (only the first would ever fire)` });
-    else seenEdges.add(key);
+
+  // Must-analysis. avail(n) = artifacts guaranteed to exist when n is entered, on EVERY path from start:
+  //   avail(start) = ∅ (the first entry comes from nowhere)
+  //   avail(n)     = ⋂ over predecessors p of ( avail(p) ∪ produced(p) )
+  // Start from the universe and shrink to a fixpoint. Unreachable nodes are reachability's concern.
+  const produced = new Map(g.nodes.map((n) => [n.name, new Set(qualifiedProduces(n))]));
+  const preds = new Map(g.nodes.map((n) => [n.name, g.edges.filter((e) => e.to === n.name).map((e) => e.from)]));
+  const universe = new Set<string>();
+  for (const s of produced.values()) for (const a of s) universe.add(a);
+  const avail = new Map<string, Set<string>>(g.nodes.map((n) => [n.name, n.name === g.start ? new Set<string>() : new Set(universe)]));
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const n of g.nodes) {
+      if (n.name === g.start) continue;
+      let inter: Set<string> | null = null;
+      for (const p of preds.get(n.name) ?? []) {
+        const s = new Set([...(avail.get(p) ?? []), ...(produced.get(p) ?? [])]);
+        inter = inter === null ? s : new Set([...inter].filter((x) => s.has(x)));
+      }
+      const next = inter ?? new Set<string>(); // no predecessors → nothing guaranteed
+      if (next.size !== (avail.get(n.name) as Set<string>).size) {
+        avail.set(n.name, next);
+        changed = true;
+      }
+    }
   }
-  return out;
+
+  for (const n of g.nodes) {
+    for (const io of n.inputs ?? []) {
+      if (!avail.get(n.name)?.has(io)) err(`${n.name}: required input "${io}" is not produced on every path from start — make it optional (inputsOptional) or fix the graph`);
+    }
+    for (const io of n.inputsOptional ?? []) {
+      if (avail.get(n.name)?.has(io)) warn(`${n.name}: input "${io}" is optional but produced on every path — consider making it required`);
+    }
+  }
+  return issues;
 };
 
-/* ---------- validators/reachability.ts ---------- */
+/* ---------- validators/edit-predictions.ts ---------- */
 
-import type { GraphFile, GraphValidator, Issue } from "../types.ts";
-import { node } from "./util.ts";
+import type { EditRecord, EditValidator, Issue } from "../types.ts";
 
-export const reachability: GraphValidator = (g: GraphFile): Issue[] => {
-  if (!node(g, g.start)) return [];
-  const seen = new Set([g.start]);
-  const queue = [g.start];
-  while (queue.length) {
-    const cur = queue.shift()!;
-    for (const e of g.edges.filter((e) => e.from === cur)) if (!seen.has(e.to)) (seen.add(e.to), queue.push(e.to));
-  }
-  return g.nodes.filter((n) => !seen.has(n.name)).map((n) => ({ validator: "reachability", severity: "error", message: `${n.name} is unreachable from ${g.start}` }));
+/** Structured predictions must be complete and well-formed; malformed entries are errors, never silently dropped or coerced. */
+export const editPredictions: EditValidator = (r: EditRecord): Issue[] => {
+  const issues: Issue[] = [];
+  (r.predictions ?? []).forEach((p, i) => {
+    const where = `prediction ${i + 1}${p?.metric ? ` (${p.metric})` : ""}`;
+    if (!String(p?.metric ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing metric id` });
+    if (p?.direction !== "up" && p?.direction !== "down")
+      issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: direction must be "up" or "down" (got ${JSON.stringify(p?.direction)})` });
+    if (!String(p?.size ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing expected size` });
+    if (!String(p?.window ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing window (closing rule)` });
+  });
+  return issues;
+};
+
+/* ---------- validators/edit-prediction.ts ---------- */
+
+import type { EditRecord, EditValidator, Issue } from "../types.ts";
+
+export const editPrediction: EditValidator = (r: EditRecord): Issue[] =>
+  r.prediction.trim() ? [] : [{ validator: "edit-prediction", severity: "error", message: "an edit record needs a falsifiable prediction" }];
+
+/* ---------- validators/edit-rationale.ts ---------- */
+
+import type { EditRecord, EditValidator, Issue } from "../types.ts";
+
+export const editRationale: EditValidator = (r: EditRecord): Issue[] =>
+  r.rationale.trim() ? [] : [{ validator: "edit-rationale", severity: "error", message: "an edit record needs a rationale" }];
+
+/* ---------- validators/edit-root-cause-id.ts ---------- */
+
+import type { EditRecord, EditValidator, Issue } from "../types.ts";
+
+/** Root-cause ids group repeated attempts at the same defect; a blank or malformed id silently breaks the grouping. */
+export const editRootCauseId: EditValidator = (r: EditRecord): Issue[] => {
+  const id = (r.rootCauseId ?? "").trim();
+  if (!id) return [{ validator: "edit-root-cause-id", severity: "error", message: "an edit record needs a root-cause id (cite an existing one or mint a new kebab-case id)" }];
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id))
+    return [{ validator: "edit-root-cause-id", severity: "error", message: `root-cause id "${id}" must be kebab-case (lowercase letters, digits, hyphens)` }];
+  return [];
 };
 
 /* ---------- validators/loop-through-approval.ts ---------- */
@@ -1521,6 +1843,37 @@ export const loopThroughApproval: GraphValidator = (g: GraphFile): Issue[] => {
   return issues;
 };
 
+/* ---------- validators/node-file-path.ts ---------- */
+
+import { isAbsolute, resolve, sep } from "node:path";
+import type { GraphFile, GraphValidator, Issue, ValidationCtx } from "../types.ts";
+
+/** Node file paths must stay inside the editable layer: an escaping path would run unguarded,
+ * unhashed code from outside `.pi/graph/nodes/`. Absolute paths and `..` escapes are errors. */
+export const nodeFilePath: GraphValidator = (g: GraphFile, ctx: ValidationCtx): Issue[] => {
+  return g.nodes
+    .filter((n) => n.type === "code" && n.file)
+    .filter((n) => {
+      if (isAbsolute(n.file!)) return true;
+      const p = resolve(ctx.dir, n.file!);
+      return !p.startsWith(ctx.dir + sep);
+    })
+    .map((n) => ({ validator: "node-file-path", severity: "error", message: `code node ${n.name}: file path "${n.file}" escapes the editable layer — relative paths inside .pi/graph/nodes/ only` }));
+};
+
+/* ---------- validators/node-files-exist.ts ---------- */
+
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { GraphFile, GraphValidator, Issue, ValidationCtx } from "../types.ts";
+
+export const nodeFilesExist: GraphValidator = (g: GraphFile, ctx: ValidationCtx): Issue[] => {
+  return g.nodes
+    .filter((n) => n.type === "code")
+    .filter((n) => n.file && !existsSync(join(ctx.dir, n.file)))
+    .map((n) => ({ validator: "node-file", severity: "error", message: `code node ${n.name}: file ${n.file} is missing` }));
+};
+
 /* ---------- validators/outputs-match-edges.ts ---------- */
 
 import type { GraphFile, GraphValidator, Issue } from "../types.ts";
@@ -1540,80 +1893,47 @@ export const outputsMatchEdges: GraphValidator = (g: GraphFile): Issue[] => {
   return issues;
 };
 
-/* ---------- validators/node-files-exist.ts ---------- */
+/* ---------- validators/reachability.ts ---------- */
 
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import type { GraphFile, GraphValidator, Issue, ValidationCtx } from "../types.ts";
+import type { GraphFile, GraphValidator, Issue } from "../types.ts";
+import { node } from "./util.ts";
 
-export const nodeFilesExist: GraphValidator = (g: GraphFile, ctx: ValidationCtx): Issue[] => {
-  return g.nodes
-    .filter((n) => n.type === "code")
-    .filter((n) => n.file && !existsSync(join(ctx.dir, n.file)))
-    .map((n) => ({ validator: "node-file", severity: "error", message: `code node ${n.name}: file ${n.file} is missing` }));
+export const reachability: GraphValidator = (g: GraphFile): Issue[] => {
+  if (!node(g, g.start)) return [];
+  const seen = new Set([g.start]);
+  const queue = [g.start];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    for (const e of g.edges.filter((e) => e.from === cur)) if (!seen.has(e.to)) (seen.add(e.to), queue.push(e.to));
+  }
+  return g.nodes.filter((n) => !seen.has(n.name)).map((n) => ({ validator: "reachability", severity: "error", message: `${n.name} is unreachable from ${g.start}` }));
 };
 
-/* ---------- validators/node-file-path.ts ---------- */
+/* ---------- validators/structural.ts ---------- */
 
-import { isAbsolute, resolve, sep } from "node:path";
-import type { GraphFile, GraphValidator, Issue, ValidationCtx } from "../types.ts";
+import type { GraphFile, GraphValidator, Issue } from "../types.ts";
 
-/** Node file paths must stay inside the editable layer: an escaping path would run unguarded,
- * unhashed code from outside `.pi/graph/nodes/`. Absolute paths and `..` escapes are errors. */
-export const nodeFilePath: GraphValidator = (g: GraphFile, ctx: ValidationCtx): Issue[] => {
-  return g.nodes
-    .filter((n) => n.type === "code" && n.file)
-    .filter((n) => {
-      if (isAbsolute(n.file!)) return true;
-      const p = resolve(ctx.dir, n.file!);
-      return !p.startsWith(ctx.dir + sep);
-    })
-    .map((n) => ({ validator: "node-file-path", severity: "error", message: `code node ${n.name}: file path "${n.file}" escapes the editable layer — relative paths inside .pi/graph/nodes/ only` }));
-};
-
-/* ---------- validators/edit-prediction.ts ---------- */
-
-import type { EditRecord, EditValidator, Issue } from "../types.ts";
-
-export const editPrediction: EditValidator = (r: EditRecord): Issue[] =>
-  r.prediction.trim() ? [] : [{ validator: "edit-prediction", severity: "error", message: "an edit record needs a falsifiable prediction" }];
-
-/* ---------- validators/edit-rationale.ts ---------- */
-
-import type { EditRecord, EditValidator, Issue } from "../types.ts";
-
-export const editRationale: EditValidator = (r: EditRecord): Issue[] =>
-  r.rationale.trim() ? [] : [{ validator: "edit-rationale", severity: "error", message: "an edit record needs a rationale" }];
-
-/* ---------- validators/edit-root-cause-id.ts ---------- */
-
-import type { EditRecord, EditValidator, Issue } from "../types.ts";
-
-/** Root-cause ids group repeated attempts at the same defect; a blank or malformed id silently breaks the grouping. */
-export const editRootCauseId: EditValidator = (r: EditRecord): Issue[] => {
-  const id = (r.rootCauseId ?? "").trim();
-  if (!id) return [{ validator: "edit-root-cause-id", severity: "error", message: "an edit record needs a root-cause id (cite an existing one or mint a new kebab-case id)" }];
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id))
-    return [{ validator: "edit-root-cause-id", severity: "error", message: `root-cause id "${id}" must be kebab-case (lowercase letters, digits, hyphens)` }];
-  return [];
-};
-
-/* ---------- validators/edit-predictions.ts ---------- */
-
-import type { EditRecord, EditValidator, Issue } from "../types.ts";
-
-/** Structured predictions must be complete and well-formed; malformed entries are errors, never silently dropped or coerced. */
-export const editPredictions: EditValidator = (r: EditRecord): Issue[] => {
-  const issues: Issue[] = [];
-  (r.predictions ?? []).forEach((p, i) => {
-    const where = `prediction ${i + 1}${p?.metric ? ` (${p.metric})` : ""}`;
-    if (!String(p?.metric ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing metric id` });
-    if (p?.direction !== "up" && p?.direction !== "down")
-      issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: direction must be "up" or "down" (got ${JSON.stringify(p?.direction)})` });
-    if (!String(p?.size ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing expected size` });
-    if (!String(p?.window ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing window (closing rule)` });
-  });
-  return issues;
+export const structural: GraphValidator = (g: GraphFile): Issue[] => {
+  const out: Issue[] = [];
+  const names = new Set(g.nodes.map((n) => n.name));
+  if (!names.size) out.push({ validator: "structure", severity: "error", message: "graph has no nodes" });
+  if (!g.start || !names.has(g.start)) out.push({ validator: "structure", severity: "error", message: `start "${g.start}" is not a node` });
+  const seen = new Set<string>();
+  for (const n of g.nodes) {
+    if (seen.has(n.name)) out.push({ validator: "structure", severity: "error", message: `duplicate node ${n.name}` });
+    seen.add(n.name);
+    const known = new Set(["llm", "code", "approval", "user"]);
+    if (!known.has(n.type)) out.push({ validator: "structure", severity: "error", message: `${n.name}: unknown type "${n.type}"` });
+    if (!Array.isArray(n.outputs)) out.push({ validator: "structure", severity: "error", message: `${n.name}: outputs must be a list` });
+  }
+  const seenEdges = new Set<string>();
+  for (const [i, e] of g.edges.entries()) {
+    if (!names.has(e.from) || !names.has(e.to)) out.push({ validator: "structure", severity: "error", message: `edge ${i}: ${e.from} → ${e.to} references an unknown node` });
+    const key = `${e.from}\u0000${e.label}`;
+    if (seenEdges.has(key)) out.push({ validator: "structure", severity: "error", message: `edge ${i}: duplicate edge ${e.from} —"${e.label}"→ ${e.to} (only the first would ever fire)` });
+    else seenEdges.add(key);
+  }
+  return out;
 };
 
 /* ---------- validators/index.ts ---------- */
@@ -1627,6 +1947,7 @@ import { loopThroughApproval } from "./loop-through-approval.ts";
 import { outputsMatchEdges } from "./outputs-match-edges.ts";
 import { nodeFilesExist } from "./node-files-exist.ts";
 import { nodeFilePath } from "./node-file-path.ts";
+import { artifacts } from "./artifacts.ts";
 import { editPrediction } from "./edit-prediction.ts";
 import { editRationale } from "./edit-rationale.ts";
 import { editRootCauseId } from "./edit-root-cause-id.ts";
@@ -1639,6 +1960,7 @@ export const graphValidators: GraphValidator[] = [
   outputsMatchEdges,
   nodeFilesExist,
   nodeFilePath,
+  artifacts,
 ];
 
 export const editValidators: EditValidator[] = [

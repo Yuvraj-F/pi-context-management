@@ -63,7 +63,7 @@ holds shared helpers.
 The runner in `src/validators.ts` never changes; a registry-identity test fails if a validator file is added but not
 registered.
 
-## Artifacts — node data (Phase A, partly landed)
+## Artifacts — node data (Phase A, landed)
 
 Design (decisions in `.pi/memory/tasks/self-modifying-flow-graphs/`): a node has CONTROL (the label), ARTIFACTS (its
 natural output other nodes consume) and CONTEXT (what the model sees while it runs). Each node writes named artifacts
@@ -74,11 +74,23 @@ nodes implicitly produce `response` (the agent's last answer / what the user typ
 refused above 64 KB.
 
 **Landed:** the schema (`inputs`, `inputsOptional`, `produces`, `context`), the `artifacts` validator (path analysis,
-naming, optional-warning; any non-default `context` is an ERROR until Phase B), pure `src/artifacts.ts` (record,
-resolve, `missingRequiredFor`, `renderInputs`) and `src/capture.ts` (last assistant text, session reference), plus
-`renderInputs` in `planNode` messages. **Not wired yet:** the adapter does not record or inject artifacts at runtime
-and the seed graph declares none, so nodes do not exchange data in a real run today. **Phase B** (context policies:
-thread shared/own/fresh, custom system prompt, tool allowlist, one save/restore mechanism) is designed, not built.
+naming, optional-warning; any non-default `context` is an ERROR until Phase B), pure `src/artifacts.ts` and
+`src/capture.ts`, and the adapter wiring (`index.ts`, tested against a fake pi in `test/adapter.test.ts`):
+- Entering a node bumps its visit count. An llm node also records the session's leaf entry id (`nodeStartLeaf` in
+  `run-state.json`); the entries after it are the node's span.
+- `node_done` takes an optional `artifacts` object (bare names the node declares, plus `response`). `response` defaults to
+  the agent's last assistant text in the span, falling back to the summary. A refused exit (undeclared artifact, or the
+  target node of the label taken needs an input still missing) is a normal tool error: the agent corrects it and retries.
+  Only the edge actually taken is checked. `ask`/`choose` record nothing.
+- Code nodes get `inputs` in `run({...})` and may return `artifacts`; user nodes write `response`; approval dialogs show the
+  node's declared inputs. The store persists in `run-state.json`.
+- Trace entries carry `artifactsIn`/`artifactsOut`, and llm entries a `session` reference (file, fromId, toId, entries,
+  hash). Without a recorded start leaf (pi reloaded mid-run) no span is guessed.
+- The seed declares `plan.items`: `plan` produces it, `plan-approval` and `pick-item` require it. The `pick-item.js` stub
+  still returns `complete`; a real item walk is a normal edit proposal.
+
+**Phase B** (context policies: thread shared/own/fresh, custom system prompt, tool allowlist, one save/restore mechanism)
+is designed, not built.
 
 ## Status
 

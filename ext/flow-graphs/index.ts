@@ -14,11 +14,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { advance, checkOutput, nodeOf, planNode, startRun, type RunState } from "./src/engine.ts";
+import { advance, checkOutput, nodeOf, planNode, renderInputs, startRun, type RunState } from "./src/engine.ts";
 import { graphDir, recordsDir, loadGraph, hashFile, importApprovedNode } from "./src/loader.ts";
 import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes } from "./src/editFlow.ts";
 import { runEditValidators } from "./src/validators.ts";
 import { installSeed } from "./src/init.ts";
+import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./src/artifacts.ts";
+import { entriesSince, lastAssistantText, sessionRef, type EntryLike } from "./src/capture.ts";
 import { appendRunRecord, readVersion } from "./src/records.ts";
 import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
@@ -295,6 +297,7 @@ export default function (pi: ExtensionAPI) {
     let state = readRunState(project);
     if (!state) return void ctx.ui.notify("graph: no run in progress.", "info");
     for (;;) {
+      state = enterNode(state); // bump the visit count: which visit of a node produced an artifact
       const planned = planNode(graph, state);
       if (!planned.ok) return void ctx.ui.notify(`graph: ${planned.error}`, "error");
       const a = planned.action;
@@ -302,14 +305,22 @@ export default function (pi: ExtensionAPI) {
       const enteredAt = new Date().toISOString();
       let label: string | null = null;
       const t: NodeTrace = { node: a.node.name, type: a.node.type, enteredAt };
+      let produced: Record<string, unknown> | undefined; // artifacts a non-llm node wrote this visit
+      const inputsNow = resolveInputs(a.node, state);
+      const seen = Object.fromEntries(Object.entries(inputsNow).filter(([, v]) => v != null));
+      if (Object.keys(seen).length) t.artifactsIn = seen as NodeTrace["artifactsIn"];
       if (a.kind === "llm") {
+        // entries after this leaf id are the node's span (response capture + trace session reference)
+        state = { ...state, nodeStartLeaf: ctx.sessionManager?.getLeafId?.() ?? null };
+        writeRunState(project, state);
         t.message = a.message;
         run.trace.push(t);
         run.nodesExecuted.push(a.node.name);
         pi.sendUserMessage(a.message, { deliverAs: "followUp" }); // agent is mid-settle: queue, don't send inline (inline throws "already processing")
         return;
       } else if (a.kind === "approval") {
-        label = await ctx.ui.select(a.prompt, a.node.outputs);
+        const shownInputs = renderInputs(a.node, state);
+        label = await ctx.ui.select(shownInputs ? `${a.prompt}\n${shownInputs}` : a.prompt, a.node.outputs);
         if (label == null) return void ctx.ui.notify("graph: paused — approval dismissed.", "warning");
         t.human = { prompt: a.prompt, chosen: label };
       } else if (a.kind === "user") {
@@ -318,6 +329,7 @@ export default function (pi: ExtensionAPI) {
         label = a.node.outputs.length === 1 ? a.node.outputs[0] : await ctx.ui.select(`Node "${a.node.name}" — which exit?`, a.node.outputs);
         if (label == null) return void ctx.ui.notify("graph: paused.", "warning");
         t.human = { prompt: a.prompt, chosen: label };
+        produced = { response: reply };
       } else {
         // code node: import its module, run(), expect { output, note? }. importApprovedNode reads the file once,
         // checks those exact bytes against the approved hash, and imports them — no check-then-reread gap
@@ -331,7 +343,7 @@ export default function (pi: ExtensionAPI) {
           let userAnswer: string | undefined;
           let out: { output?: unknown; note?: unknown } | undefined;
           for (let asks = 0; ; asks++) {
-            out = (await imp.mod.run({ project, graph, state, userAnswer })) as { output?: unknown; note?: unknown; options?: unknown } | undefined;
+            out = (await imp.mod.run({ project, graph, state, userAnswer, inputs: inputsNow })) as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
             const kind = String(out?.output ?? "");
             if ((kind !== "ask" && kind !== "choose") || asks >= 3) break;
             const q = String(out?.note ?? "(no question given)");
@@ -357,6 +369,10 @@ export default function (pi: ExtensionAPI) {
           }
           t.code = { result: out, userAnswer };
           label = String(out?.output ?? "");
+          if (out?.artifacts != null) {
+            if (typeof out.artifacts !== "object" || Array.isArray(out.artifacts)) return void ctx.ui.notify(`graph: code node ${a.node.name} returned \`artifacts\` that is not an object; run paused.`, "error");
+            produced = out.artifacts as Record<string, unknown>;
+          }
           if (label === "ask") {
             return void ctx.ui.notify(`graph: code node ${a.node.name} still returned "ask" after 3 asks; run paused.`, "error");
           }
@@ -366,6 +382,12 @@ export default function (pi: ExtensionAPI) {
         }
       }
       const from = state.node!;
+      const rec = recordArtifacts(state, a.node, produced);
+      if (!rec.ok) return void ctx.ui.notify(`graph: ${rec.error}; run paused at "${state.node}".`, "error");
+      const lacking = missingRequiredFor(graph, from, label, rec.state);
+      if (lacking.length) return void ctx.ui.notify(`graph: node "${from}" exited "${label}" but the next node needs missing artifact(s) ${lacking.join(", ")}; run paused.`, "error");
+      if (Object.keys(rec.written).length) t.artifactsOut = rec.written;
+      state = rec.state;
       const r = advance(graph, state, label);
       if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
       t.output = label;
@@ -428,6 +450,7 @@ export default function (pi: ExtensionAPI) {
         output: { type: "string", description: "Which of the node's declared outputs you leave by (or the reserved escapes \"ask\" / \"choose\")." },
         summary: { type: "string", description: "What the node produced, 1-3 lines. For \"ask\"/\"choose\": the question." },
         options: { type: "array", items: { type: "string" }, description: "choose only: the options the user picks from." },
+        artifacts: { type: "object", description: "Artifacts this node produces, by bare name (e.g. {\"items\": [...]}) — only names the node declares in `produces`, plus `response` (defaults to your last answer text). Needed when your instructions list produced artifacts." },
       },
       required: ["output", "summary"],
     },
@@ -447,6 +470,23 @@ export default function (pi: ExtensionAPI) {
         const bad = checkOutput(node, output);
         if (bad) return text(`Not recorded: ${bad}. Call node_done again with a declared output (or "ask"/"choose" to involve the user).`, { isError: true });
       }
+      const rawArtifacts = params?.artifacts;
+      if (rawArtifacts != null && (typeof rawArtifacts !== "object" || Array.isArray(rawArtifacts))) return text("Not recorded: `artifacts` must be an object of name → value.", { isError: true });
+      let nextState: RunState = state;
+      let written: NonNullable<NodeTrace["artifactsOut"]> = {};
+      const sm = (ctx as any).sessionManager;
+      const entries: EntryLike[] = output === "ask" || output === "choose" ? [] : (sm?.getEntries?.() ?? []);
+      const startLeaf = state.nodeStartLeaf; // undefined = not recorded (e.g. pi reloaded mid-run): never guess a span
+      if (output !== "ask" && output !== "choose") {
+        const span = startLeaf === undefined ? [] : entriesSince(entries, startLeaf);
+        const values: Record<string, unknown> = { response: lastAssistantText(span) ?? summary, ...(rawArtifacts as Record<string, unknown> | undefined) };
+        const rec = recordArtifacts(state, node, values);
+        if (!rec.ok) return text(`Not recorded: ${rec.error}. Call node_done again with valid artifacts.`, { isError: true });
+        const lacking = missingRequiredFor(loaded.graph, node.name, output, rec.state);
+        if (lacking.length) return text(`Not recorded: exiting "${output}" leads to a node that needs missing artifact(s): ${lacking.join(", ")}. Provide them via node_done's artifacts parameter (bare names, e.g. "items" for "plan.items"), or exit another way.`, { isError: true });
+        nextState = rec.state;
+        written = rec.written;
+      }
       const options = Array.isArray(params?.options) ? (params.options as unknown[]).map((o) => String(o)).filter((o) => o.trim()) : [];
       // stash the chosen exit; agent_before_settle applies it (the run ends after this tool call)
       const run = openRun(ctx.cwd);
@@ -455,8 +495,10 @@ export default function (pi: ExtensionAPI) {
         t.output = String(params.output);
         t.exitedAt = new Date().toISOString();
         t.summary = summary.slice(0, 500);
+        if (Object.keys(written).length) t.artifactsOut = written;
+        if (output !== "ask" && output !== "choose" && startLeaf !== undefined) t.session = sessionRef(sm?.getSessionFile?.() ?? "", entries, startLeaf);
       }
-      writeRunState(ctx.cwd, { ...state, lastLabel: `pending:${params.output}` } as RunState);
+      writeRunState(ctx.cwd, { ...nextState, lastLabel: `pending:${params.output}` } as RunState);
       writePending(ctx.cwd, { output: String(params.output), summary: summary.slice(0, 500), options });
       return text("Recorded. The run ends now; the graph advances on its own.", { terminate: true });
     },

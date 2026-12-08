@@ -5,10 +5,10 @@ export const seedGraph = (name = "flow"): GraphFile => ({
   name,
   start: "plan",
   nodes: [
-    { name: "plan", type: "llm", outputs: ["done", "question"], prompt: "Derive a short task plan from the user's goal (or the session context if a goal was given). If no goal is known, exit with \"question\" to ask the user what to work on." },
-    { name: "plan-approval", type: "approval", outputs: ["approved", "rejected"] },
+    { name: "plan", type: "llm", outputs: ["done", "question"], produces: ["items"], prompt: "Derive a short task plan from the user's goal (or the session context if a goal was given) and pass its work items as the `items` artifact (a list of short strings) when you exit \"done\". If no goal is known, exit with \"question\" to ask the user what to work on." },
+    { name: "plan-approval", type: "approval", outputs: ["approved", "rejected"], inputs: ["plan.items"] },
     { name: "answer", type: "user", outputs: ["answered"] },
-    { name: "pick-item", type: "code", file: "pick-item.js", outputs: ["item", "complete"] },
+    { name: "pick-item", type: "code", file: "pick-item.js", outputs: ["item", "complete"], inputs: ["plan.items"] },
     { name: "implement", type: "llm", outputs: ["done", "question"], prompt: "Implement the current item from the plan. If something is genuinely blocking, exit with \"question\" to ask the user." },
     { name: "user-answer", type: "user", outputs: ["answered"] },
     { name: "verify", type: "approval", outputs: ["ok", "rework", "stop"] },

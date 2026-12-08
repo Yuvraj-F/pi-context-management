@@ -32,6 +32,8 @@ export interface RunState {
   artifacts?: Record<string, Artifact>;
   /** per-node visit counts (which visit of a node produced an artifact) */
   visits?: Record<string, number>;
+  /** llm node: the session's leaf entry id when the node started (entries after it = the node's span); null = session start */
+  nodeStartLeaf?: string | null;
 }
 
 export const startRun = (graph: GraphFile, date = new Date().toISOString()): RunState => ({
