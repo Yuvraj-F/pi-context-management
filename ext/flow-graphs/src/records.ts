@@ -10,8 +10,7 @@ export function recordsPath(recordsDir: string) {
 
 export function appendRecord(recordsDir: string, r: AttemptRecord) {
   mkdirSync(recordsDir, { recursive: true });
-  const p = recordsPath(recordsDir);
-  return { ok: writeFileSync(p, `${JSON.stringify(r)}\n`, { flag: "a" }) as unknown as boolean, path: p };
+  writeFileSync(recordsPath(recordsDir), `${JSON.stringify(r)}\n`, { flag: "a" });
 }
 
 export function readRecords(recordsDir: string): AttemptRecord[] {
