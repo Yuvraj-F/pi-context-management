@@ -84,6 +84,9 @@ naming, optional-warning; any non-default `context` is an ERROR until Phase B), 
   Only the edge actually taken is checked. `ask`/`choose` record nothing.
 - Code nodes get `inputs` in `run({...})` and may return `artifacts`; user nodes write `response`; approval dialogs show the
   node's declared inputs. The store persists in `run-state.json`.
+- A user node's reply reaches the llm node it leads to automatically ("The user replied (node X): …", from the run's
+  `prevNode`), declared input or not; a user dialog shows the most recent llm node's answer, so the question being
+  answered is visible. Declaring `<user-node>.response` as an input is still how a node sees an EARLIER reply.
 - Trace entries carry `artifactsIn`/`artifactsOut`, and llm entries a `session` reference (file, fromId, toId, entries,
   hash). Without a recorded start leaf (pi reloaded mid-run) no span is guessed.
 - The seed is a complete loop: `plan` (produces `items`) → `plan-approval` (shows the items; rejection goes through a

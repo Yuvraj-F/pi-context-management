@@ -8,9 +8,9 @@ export const seedGraph = (name = "flow"): GraphFile => ({
   start: "plan",
   nodes: [
     {
-      name: "plan", type: "llm", outputs: ["done"], produces: ["items"],
+      name: "plan", type: "llm", outputs: ["done"], produces: ["items"], inputsOptional: ["plan-feedback.response"],
       prompt:
-        "Read the user's goal (or the session context) and explore the project as needed. Break the work into a short list of SMALL work items, each independently buildable, checkable and committable, in a sensible order (foundations first). " +
+        "If plan-feedback.response is present, it is the user's reason for rejecting your last plan: revise accordingly. Read the user's goal (or the session context) and explore the project as needed. Break the work into a short list of SMALL work items, each independently buildable, checkable and committable, in a sensible order (foundations first). " +
         "Pass them as the `items` artifact: a list of strings, each one self-contained (what to build and how to tell it works). Keep it to what the goal needs. " +
         'If the goal is unclear, use the reserved "ask" exit to ask the user before planning.',
     },

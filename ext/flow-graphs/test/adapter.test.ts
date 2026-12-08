@@ -25,13 +25,14 @@ const pi: any = {
 const entries: any[] = [{ id: "e0", type: "message", message: { role: "user", content: "hi" } }];
 const notes: string[] = [];
 const selects: string[] = [];
+const inputs: string[] = [];
 const answers: string[] = []; // scripted dialog choices; empty → first option
 const ctx: any = {
   cwd: project,
   ui: {
     notify: (m: string) => notes.push(m),
     select: async (p: string, opts: string[]) => (selects.push(p), answers.shift() ?? opts[0]),
-    input: async () => "typed",
+    input: async (p: string) => (inputs.push(p), "typed"),
     confirm: async () => true,
   },
   sessionManager: { getLeafId: () => entries[entries.length - 1].id, getEntries: () => entries, getSessionFile: () => "/s/session.jsonl" },
@@ -66,11 +67,21 @@ test("seed walk: artifacts, response capture, refused exit, session ref, run rec
   assert.equal(readState().artifacts["plan.items"].value[0], "A");
   assert.equal(readState().artifacts["plan.response"].value, "Plan: do A."); // captured, not the summary
 
-  // settle: approval shows the plan; pick-item hands out "A"; implement is prompted with it
+  // the user rejects the plan: the plan-feedback dialog shows what the agent said, and the typed reply reaches plan
+  answers.push("rejected");
   await settle();
   assert.match(selects[0], /plan\.items = \["A","B"\]/);
+  assert.match(inputs[0], /plan said: Plan: do A\./);
+  assert.equal(readState().node, "plan");
+  assert.match(sent[1], /The user replied \(node "plan-feedback"\): typed/);
+  entries.push({ id: "e5", type: "message", message: { role: "assistant", content: "Plan v2." } });
+  assert.notEqual((await nodeDone({ output: "done", summary: "planned again", artifacts: { items: ["A", "B"] } })).isError, true);
+
+  // settle: approval shows the plan; pick-item hands out "A"; implement is prompted with it
+  await settle();
+  assert.match(selects[1], /plan\.items = \["A","B"\]/);
   assert.equal(readState().node, "implement");
-  assert.match(sent[1], /pick-item\.item = "A"/);
+  assert.match(sent[2], /pick-item\.item = "A"/);
   const doStep = async (reply: string, params: any) => {
     entries.push({ id: `e${entries.length}`, type: "message", message: { role: "assistant", content: reply } });
     const r = await nodeDone(params);
@@ -81,10 +92,11 @@ test("seed walk: artifacts, response capture, refused exit, session ref, run rec
   // implement → verify: the user sees the agent's report and asks for rework → feedback → implement again
   answers.push("rework");
   await doStep("Built A in a.ts; tests pass.", { output: "done", summary: "impl A" });
-  assert.match(selects[1], /implement\.response = "Built A in a\.ts/);
+  assert.match(selects[2], /implement\.response = "Built A in a\.ts/);
   assert.equal(readState().node, "implement");
   assert.equal(readState().artifacts["feedback.response"].value, "typed");
-  assert.match(sent[2], /feedback\.response = "typed"/);
+  assert.match(sent[3], /feedback\.response = "typed"/);
+  assert.match(sent[3], /The user replied \(node "feedback"\): typed/);
   assert.equal(readState().visits.implement, 2);
 
   // second attempt ok → commit → pick-item hands out "B"
