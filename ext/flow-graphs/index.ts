@@ -12,8 +12,52 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { graphDir, recordsDir, loadGraph } from "./src/loader.ts";
+import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
 
 export default function (pi: ExtensionAPI) {
+  // Effects-based guard on the editable layer (see src/guard.ts): direct write/edit blocked,
+  // bash mutations snapshot-and-restored. Active only once .pi/graph-nodes/ exists.
+  const pendingSnaps = new Map<string, Snap[]>(); // toolCallId -> snapshot of the guarded dirs
+  pi.on("tool_call", async (event: any, ctx: any) => {
+    if (!guardActive(ctx.cwd)) return undefined;
+    if (event.toolName === "write" || event.toolName === "edit") {
+      const reason = graphPathReason(ctx.cwd, String(event.input.path ?? ""));
+      if (reason) return { block: true, reason };
+    }
+    return undefined;
+  });
+  pi.on("tool_execution_start", async (event: any, ctx: any) => {
+    if (event.toolName !== "bash" || !guardActive(ctx.cwd)) return;
+    pendingSnaps.set(event.toolCallId, guardDirs(ctx.cwd).map(snap));
+  });
+  pi.on("tool_result", async (event: any, ctx: any) => {
+    const before = pendingSnaps.get(event.toolCallId);
+    if (!before || event.toolName !== "bash" || !guardActive(ctx.cwd)) return undefined;
+    pendingSnaps.delete(event.toolCallId);
+    const dirs = guardDirs(ctx.cwd);
+    const notes: string[] = [];
+    for (let i = 0; i < dirs.length; i++) {
+      const b = before[i],
+        now = snap(dirs[i]);
+      if (b === null && now === null) continue;
+      if (b !== null && now !== null && !changed(b, now)) continue;
+      notes.push(...restore(dirs[i], b));
+    }
+    if (!notes.length) return undefined;
+    return {
+      content: [
+        ...(event.content ?? []),
+        {
+          type: "text" as const,
+          text: `flow-graphs: a bash command changed the graph layer outside the graph edit tools; the changes were reverted:\n- ${notes.join("\n- ")}`,
+        },
+      ],
+      isError: true,
+    };
+  });
+  pi.on("tool_execution_end", async (event: any) => {
+    pendingSnaps.delete(event.toolCallId);
+  }); // aborted calls skip tool_result
   pi.registerCommand("graph", {
     description: "Graph: `/graph` status — the loaded graph, validation issues, approval-hash state.",
     handler: async (_args, ctx) => {
