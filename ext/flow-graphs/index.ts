@@ -11,8 +11,29 @@
  * loader refuses files whose content hash differs from the hashes recorded at approval time.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { advance, checkOutput, nodeOf, planNode, startRun, type RunState } from "./src/engine.ts";
 import { graphDir, recordsDir, loadGraph } from "./src/loader.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
+
+/** Run state lives in the records dir: run-state.json. Absent or node=null → not running. */
+const runStatePath = (project: string) => join(recordsDir(project), "run-state.json");
+const readRunState = (project: string): RunState | null => {
+  try {
+    const s = JSON.parse(readFileSync(runStatePath(project), "utf8")) as RunState;
+    return s.node ? s : null;
+  } catch {
+    return null;
+  }
+};
+const writeRunState = (project: string, s: RunState | null) => {
+  if (!existsSync(recordsDir(project))) return;
+  writeFileSync(runStatePath(project), JSON.stringify(s ?? { node: null, startedAt: "", steps: 0, lastLabel: null }, null, 2));
+};
+
+const text = (t: string, extra: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text: t }], details: {}, ...extra });
 
 export default function (pi: ExtensionAPI) {
   // Effects-based guard on the editable layer (see src/guard.ts): direct write/edit blocked,
@@ -59,20 +80,142 @@ export default function (pi: ExtensionAPI) {
     pendingSnaps.delete(event.toolCallId);
   }); // aborted calls skip tool_result
   pi.registerCommand("graph", {
-    description: "Graph: `/graph` status — the loaded graph, validation issues, approval-hash state.",
-    handler: async (_args, ctx) => {
-      const r = loadGraph(graphDir(ctx.cwd));
+    description: "Graph: `/graph` status, `/graph run` (approved graphs only), `/graph stop`.",
+    handler: async (args, ctx) => {
+      const sub = args.trim();
+      const project = ctx.cwd;
+      if (sub === "run") return void runGraph(pi, project, ctx);
+      if (sub === "stop") {
+        if (!readRunState(project)) return void ctx.ui.notify("graph: no run in progress.", "info");
+        writeRunState(project, null);
+        return void ctx.ui.notify("graph: run stopped (state kept; `/graph run` starts over).", "info");
+      }
+      const r = loadGraph(graphDir(project));
       if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}`, "warning");
       const errs = r.issues.filter((i) => i.severity === "error");
+      const run = readRunState(project);
       ctx.ui.notify(
         [
           `graph: ${r.graph.name} — start=${r.graph.start}, ${r.graph.nodes.length} nodes, ${r.graph.edges.length} edges`,
           errs.length ? `INVALID (${errs.length} errors): ${errs.map((i) => i.message).join("; ")}` : "valid",
           r.hashState === "approved" ? "hashes match the approved record" : r.hashState === "unapproved" ? "CHANGES SINCE APPROVAL — nodes will not run until re-approved" : "no approval recorded yet",
-          `(editable layer: ${graphDir(ctx.cwd)}, records: ${recordsDir(ctx.cwd)})`,
+          run ? `run in progress: at "${run.node}" (step ${run.steps}, last label ${run.lastLabel ?? "—"})` : "no run in progress (`/graph run`)",
+          `(editable layer: ${graphDir(project)}, records: ${recordsDir(project)})`,
         ].join("\n"),
         errs.length || r.hashState !== "approved" ? "warning" : "info",
       );
     },
+  });
+
+  /** Drive the graph: perform the current node's action; loop over non-LLM nodes, pause on LLM (waits for node_done). */
+  async function drive(project: string, ctx: any) {
+    const loaded = loadGraph(graphDir(project));
+    if (!loaded.ok || loaded.hashState !== "approved") return void ctx.ui.notify(`graph: cannot run (${loaded.ok ? "changes since approval — re-approve first" : loaded.error})`, "warning");
+    const { graph } = loaded;
+    let state = readRunState(project);
+    if (!state) return void ctx.ui.notify("graph: no run in progress.", "info");
+    for (;;) {
+      const planned = planNode(graph, state);
+      if (!planned.ok) return void ctx.ui.notify(`graph: ${planned.error}`, "error");
+      const a = planned.action;
+      let label: string | null = null;
+      if (a.kind === "llm") {
+        pi.sendUserMessage(a.message); // the agent exits via node_done; the run continues at agent_before_settle
+        return;
+      } else if (a.kind === "approval") {
+        label = await ctx.ui.select(a.prompt, a.node.outputs);
+        if (label == null) return void ctx.ui.notify("graph: paused — approval dismissed.", "warning");
+      } else if (a.kind === "user") {
+        const reply = await ctx.ui.input(a.prompt, "");
+        if (reply == null) return void ctx.ui.notify("graph: paused — user input dismissed.", "warning");
+        label = a.node.outputs.length === 1 ? a.node.outputs[0] : await ctx.ui.select(`Node "${a.node.name}" — which exit?`, a.node.outputs);
+        if (label == null) return void ctx.ui.notify("graph: paused.", "warning");
+      } else {
+        // code node: import its module, run(), expect { output, note? }
+        try {
+          const mod = await import(pathToFileURL(join(graphDir(project), a.file)).href);
+          const out = await mod.run({ project, graph, state });
+          label = String(out?.output ?? "");
+          if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${out.note}`, "info");
+        } catch (e) {
+          return void ctx.ui.notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
+        }
+      }
+      const r = advance(graph, state, label);
+      if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
+      state = r.state;
+      writeRunState(project, state);
+      if (r.done) return void ctx.ui.notify(`graph: ${r.note} (${state.steps} steps).`, "info");
+    }
+  }
+
+  /** `/graph run`: approved graph + fresh run state, then drive. */
+  function runGraph(pi: ExtensionAPI, project: string, ctx: any) {
+    const loaded = loadGraph(graphDir(project));
+    if (!loaded.ok) return void ctx.ui.notify(`graph: ${loaded.error}`, "warning");
+    if (loaded.hashState === "none") return void ctx.ui.notify("graph: not approved yet — approve the graph before running it.", "warning");
+    if (loaded.hashState === "unapproved") return void ctx.ui.notify("graph: changes since approval — re-approve before running.", "warning");
+    if (readRunState(project)) return void ctx.ui.notify("graph: a run is already in progress (`/graph` for state, `/graph stop` to cancel).", "warning");
+    writeRunState(project, startRun(loaded.graph));
+    void drive(project, ctx);
+  }
+
+  /** LLM nodes exit through node_done: validated here, applied at the settle boundary (flow's stage_done pattern). */
+  pi.registerTool({
+    name: "node_done",
+    label: "Node Done",
+    description:
+      "Report the current graph node complete. output must be one of the node's declared outputs (named in your instructions); summary is 1-3 lines on what the node produced.",
+    parameters: {
+      type: "object",
+      properties: {
+        output: { type: "string", description: "Which of the node's declared outputs you leave by." },
+        summary: { type: "string", description: "What the node produced, 1-3 lines." },
+      },
+      required: ["output", "summary"],
+    },
+    executionMode: "sequential",
+    async execute(_id: string, params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
+      const loaded = loadGraph(graphDir(ctx.cwd));
+      const state = readRunState(ctx.cwd);
+      if (!loaded.ok || !state) return text("No graph run is in progress.", { isError: true });
+      const node = nodeOf(loaded.graph, state.node);
+      if (!node || node.type !== "llm") return text("node_done is only valid while an LLM node of the graph is current.", { isError: true });
+      const summary = String(params?.summary ?? "").trim();
+      if (!summary) return text("node_done requires a non-empty `summary`.", { isError: true });
+      const bad = checkOutput(node, String(params?.output ?? ""));
+      if (bad) return text(`Not recorded: ${bad}. Call node_done again with a declared output.`, { isError: true });
+      // stash the chosen exit; agent_before_settle applies it (the run ends after this tool call)
+      writeRunState(ctx.cwd, { ...state, lastLabel: `pending:${params.output}` } as RunState);
+      writePending(ctx.cwd, { output: String(params.output), summary: summary.slice(0, 500) });
+      return text("Recorded. The run ends now; the graph advances on its own.", { terminate: true });
+    },
+  } as any);
+
+  const pendingPath = (project: string) => join(recordsDir(project), "pending-exit.json");
+  const writePending = (project: string, v: { output: string; summary: string } | null) => {
+    if (!existsSync(recordsDir(project))) return;
+    if (v) writeFileSync(pendingPath(project), JSON.stringify(v));
+    else if (existsSync(pendingPath(project))) writeFileSync(pendingPath(project), "");
+  };
+
+  pi.on("agent_before_settle", async (_event, ctx) => {
+    const project = ctx.cwd;
+    const state = readRunState(project);
+    let pending: { output: string; summary: string } | null = null;
+    try {
+      pending = JSON.parse(readFileSync(pendingPath(project), "utf8"));
+    } catch {
+      pending = null;
+    }
+    if (!state || !pending) return;
+    writePending(project, null);
+    const loaded = loadGraph(graphDir(project));
+    if (!loaded.ok) return void ctx.ui.notify(`graph: ${loaded.error}`, "error");
+    const r = advance(loaded.graph, { ...state, lastLabel: null }, pending.output);
+    if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
+    writeRunState(project, r.state);
+    if (r.done) return void ctx.ui.notify(`graph: ${r.note} (${r.state.steps} steps).`, "info");
+    await drive(project, ctx);
   });
 }

@@ -48,8 +48,9 @@ registered.
 ## Status / slices
 
 Built: types, loader + validators + scan + hash gate, seed graph (flow's plan→approval→implement loop, also the test
-fixture), records module, `/graph` status. Next: node wrapper + engine (run the graph through the live session), edit
-proposal/validation/approval flow, first full improvement cycle (run→record→propose→validate→approve→measure→record).
+fixture), records module, `/graph` status, pure walk engine (`src/engine.ts`: advance/planNode, sink completion) + adapter
+(`/graph run|stop`, `node_done` tool for LLM-node exits, settle-boundary advance). Next: edit proposal/validation/approval
+flow, first full improvement cycle (run→record→propose→validate→approve→measure→record).
 
 Keep-forever interfaces: node contract, trace schema, edits-as-data (`EditRecord`), evaluator interface. Decisions and
 open questions: `.pi/memory/tasks/self-modifying-flow-graphs/`.
