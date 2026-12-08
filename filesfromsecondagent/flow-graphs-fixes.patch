@@ -1,0 +1,492 @@
+diff --git a/index.ts b/index.ts
+index 9f94bbc..0d00e16 100644
+--- a/index.ts
++++ b/index.ts
+@@ -14,10 +14,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+ import { execSync } from "node:child_process";
+ import { existsSync, readFileSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+-import { pathToFileURL } from "node:url";
+ import { advance, checkOutput, nodeOf, planNode, startRun, type RunState } from "./src/engine.ts";
+-import { graphDir, recordsDir, loadGraph, hashFile } from "./src/loader.ts";
+-import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges } from "./src/editFlow.ts";
++import { graphDir, recordsDir, loadGraph, hashFile, importApprovedNode } from "./src/loader.ts";
++import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes } from "./src/editFlow.ts";
++import { runEditValidators } from "./src/validators.ts";
+ import { installSeed } from "./src/init.ts";
+ import { appendRunRecord, readVersion } from "./src/records.ts";
+ import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
+@@ -43,7 +43,7 @@ const text = (t: string, extra: Record<string, unknown> = {}) => ({ content: [{
+ export default function (pi: ExtensionAPI) {
+   // Effects-based guard on the editable layer (see src/guard.ts): direct write/edit blocked,
+   // bash mutations snapshot-and-restored. Active only once .pi/graph/nodes/ exists.
+-  const pendingSnaps = new Map<string, Snap[]>(); // toolCallId -> snapshot of the guarded dirs
++  const pendingSnaps = new Map<string, Array<Snap | null>>(); // toolCallId -> snapshot of the guarded dirs
+   pi.on("tool_call", async (event: any, ctx: any) => {
+     if (!guardActive(ctx.cwd)) return undefined;
+     if (event.toolName === "write" || event.toolName === "edit") {
+@@ -119,7 +119,7 @@ export default function (pi: ExtensionAPI) {
+     executionMode: "sequential",
+     async execute(_id: string, params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
+       if (!existsSync(graphDir(ctx.cwd))) return text("No graph to edit — /graph init first.", { isError: true });
+-      stagedEdit = {
++      const edit: EditRecord = {
+         id: `edit-${Date.now()}`,
+         date: new Date().toISOString(),
+         version: 0, // stamped by applyStaged at approval
+@@ -128,17 +128,21 @@ export default function (pi: ExtensionAPI) {
+         change: String(params.change ?? "").trim(),
+         rationale: String(params.rationale ?? "").trim(),
+         prediction: String(params.prediction ?? "").trim(),
++        // kept as given: malformed entries are reported by the edit validators, not silently dropped or coerced
+         predictions: Array.isArray(params.predictions)
+-          ? (params.predictions as any[])
+-              .map((p) => ({
+-                metric: String(p?.metric ?? "").trim(),
+-                direction: p?.direction === "down" ? ("down" as const) : ("up" as const),
+-                size: String(p?.size ?? "").trim(),
+-                window: String(p?.window ?? "").trim(),
+-              }))
+-              .filter((p) => p.metric && p.size && p.window)
++          ? (params.predictions as any[]).map((p) => ({
++              metric: String(p?.metric ?? "").trim(),
++              direction: p?.direction as Prediction["direction"],
++              size: String(p?.size ?? "").trim(),
++              window: String(p?.window ?? "").trim(),
++            }))
+           : [],
+       };
++      // Validate the record BEFORE staging: a re-propose re-stages (wiping staged work), so record errors
++      // must surface here, while nothing has been staged yet — not at submit time.
++      const recErrs = runEditValidators(edit, { dir: graphDir(ctx.cwd) }).filter((i) => i.severity === "error");
++      if (recErrs.length) return text(`Proposal not staged — fix these and call graph_edit_propose again:\n- ${recErrs.map((i) => i.message).join("\n- ")}`, { isError: true });
++      stagedEdit = edit;
+       stageCopy(ctx.cwd);
+       return text(`Staged a copy at ${stagingDir(ctx.cwd)}. Make your graph changes there (graph.json and node files), then call graph_edit_submit. The user will be asked to approve; nothing goes live without approval.`);
+     },
+@@ -150,7 +154,7 @@ export default function (pi: ExtensionAPI) {
+     description: "Submit your staged graph edit for validation and user approval. Validates the staged copy; on approval it replaces the live graph layer and records approval hashes. Do not call until your staging changes are complete.",
+     parameters: { type: "object", properties: {}, required: [] },
+     executionMode: "sequential",
+-    async execute(_id: string, _params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
++    async execute(_id: string, _params: any, _s: unknown, _u: unknown, ctx: { cwd: string; ui: any }) {
+       if (!stagedEdit) return text("No proposal in progress — call graph_edit_propose first.", { isError: true });
+       if (!existsSync(stagingDir(ctx.cwd))) return text("No staging copy — call graph_edit_propose first.", { isError: true });
+       const v = validateStaged(ctx.cwd);
+@@ -158,6 +162,8 @@ export default function (pi: ExtensionAPI) {
+       const changes = stagedChanges(ctx.cwd);
+       if (!changes.length) return text("Staged copy is identical to the live graph — nothing to approve. Make your changes in the staging dir first.", { isError: true });
+       const e = stagedEdit;
++      const recErrs = runEditValidators(e, { dir: graphDir(ctx.cwd) }).filter((i) => i.severity === "error");
++      if (recErrs.length) return text(`Edit record invalid: ${recErrs.map((i) => i.message).join("; ")}`, { isError: true });
+       const diff = graphDiff(ctx.cwd);
+       const ops: string[] = [
+         ...diff.addedNodes.map((n) => `added node ${n}`),
+@@ -177,9 +183,14 @@ export default function (pi: ExtensionAPI) {
+         ...e.predictions.map((p) => `  - metric ${p.metric}: expect ${p.direction} — ${p.size} (window: ${p.window})`),
+         ...(v.issues.length ? [`Warnings: ${v.issues.map((i) => i.message).join("; ")}`] : []),
+       ].join("\n");
++      const shown = stagingHashes(ctx.cwd); // what the dialog describes; applyStaged refuses if staging drifts from this
+       const yes = await ctx.ui.confirm("Apply this graph edit?", desc);
+       if (!yes) return text("User declined the edit. The staging copy remains at .pi/graph/staging/ — revise and resubmit, or graph_edit_propose again.");
+-      applyStaged(ctx.cwd, e);
++      try {
++        applyStaged(ctx.cwd, e, shown);
++      } catch (err) {
++        return text(`Edit NOT applied: ${(err as Error).message}`, { isError: true });
++      }
+       stagedEdit = null;
+       return text(`Edit applied and approved: the live graph now matches the staged copy (${changes.length} change${changes.length === 1 ? "" : "s"}); approval hashes recorded. Run /graph run to test the prediction.`);
+     },
+@@ -296,15 +307,17 @@ export default function (pi: ExtensionAPI) {
+         if (label == null) return void ctx.ui.notify("graph: paused.", "warning");
+         t.human = { prompt: a.prompt, chosen: label };
+       } else {
+-        // code node: import its module, run(), expect { output, note? }. Cache-bust by content hash so an
+-        // approved edit takes effect immediately even within the same session (import() caches by URL).
++        // code node: import its module, run(), expect { output, note? }. importApprovedNode reads the file once,
++        // checks those exact bytes against the approved hash, and imports them — no check-then-reread gap
++        // (dialogs earlier in this loop can be open for minutes). Content-unique URL, so no stale import cache.
++        const imp = await importApprovedNode(graphDir(project), a.file);
++        if (!imp.ok) return void ctx.ui.notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
++        if (typeof imp.mod.run !== "function") return void ctx.ui.notify(`graph: code node ${a.node.name} exports no run(); run paused.`, "error");
+         try {
+-          const path = join(graphDir(project), a.file);
+-          const mod = await import(`${pathToFileURL(path).href}?v=${hashFile(path)}`);
+-          const out = await mod.run({ project, graph, state });
++          const out = (await imp.mod.run({ project, graph, state })) as { output?: unknown; note?: unknown } | undefined;
+           t.code = { result: out };
+           label = String(out?.output ?? "");
+-          if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${out.note}`, "info");
++          if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${String(out.note)}`, "info");
+         } catch (e) {
+           return void ctx.ui.notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
+         }
+diff --git a/src/editFlow.ts b/src/editFlow.ts
+index e866510..611dd60 100644
+--- a/src/editFlow.ts
++++ b/src/editFlow.ts
+@@ -35,10 +35,17 @@ export function validateStaged(project: string): { ok: boolean; error?: string;
+ /** Stage 4: swap the validated staging copy in. Caller must have validated and gotten user approval.
+  * Records approval hashes (from the loader), bumps the graph version, and appends the EditRecord (version-stamped).
+  * Also derives coverage ops from the live↔staged graph.json diff (see graphDiff) — kept on the record. */
+-export function applyStaged(project: string, edit: EditRecord): void {
++export function applyStaged(project: string, edit: EditRecord, shown?: Record<string, string>): void {
+   const live = graphDir(project);
+   const staged = stagingDir(project);
+   if (!existsSync(staged)) throw new Error("no staging copy — call graph_edit_propose first");
++  // Apply exactly what the user saw: staging is agent-writable, and the approval dialog can stay open
++  // for a long time. If anything in staging differs from the snapshot taken when the dialog opened,
++  // refuse rather than apply content nobody approved.
++  if (shown) {
++    const drift = diffHashes(shown, stagingHashes(project));
++    if (drift.length) throw new Error(`staging changed after the approval dialog opened (${drift.join(", ")}) — nothing applied; resubmit`);
++  }
+   const r = loadGraph(staged);
+   if (!r.ok) throw new Error(`staged graph invalid: ${r.error}`);
+   rmSync(live, { recursive: true, force: true });
+@@ -119,3 +126,19 @@ const list = (dir: string): string[] => {
+   walk(dir, "");
+   return out;
+ };
++
++/** Content hash of every file in the staging copy (all files, not only those graph.json references). */
++export function stagingHashes(project: string): Record<string, string> {
++  const dir = stagingDir(project);
++  const out: Record<string, string> = {};
++  for (const rel of list(dir)) out[rel] = hashFile(join(dir, rel));
++  return out;
++}
++
++/** Files added, removed or modified between two hash maps. */
++const diffHashes = (a: Record<string, string>, b: Record<string, string>): string[] => {
++  const out: string[] = [];
++  for (const k of new Set([...Object.keys(a), ...Object.keys(b)]))
++    if (a[k] !== b[k]) out.push(k in a ? (k in b ? `modified ${k}` : `deleted ${k}`) : `added ${k}`);
++  return out.sort();
++};
+diff --git a/src/loader.ts b/src/loader.ts
+index 499fae1..26053e4 100644
+--- a/src/loader.ts
++++ b/src/loader.ts
+@@ -64,3 +64,51 @@ export function hashState(dir: string): "approved" | "unapproved" | "none" {
+   }
+   return "approved";
+ }
++
++/** The approved content hash for one file of the editable layer, or null if it was never approved. */
++export function approvedHash(dir: string, rel: string): string | null {
++  try {
++    const rec = JSON.parse(readFileSync(hashesPath(dir), "utf8")) as Hashes;
++    return rec.files?.[rel] ?? null;
++  } catch {
++    return null;
++  }
++}
++
++export type CodeNodeImport = { ok: true; mod: { run?: (...a: unknown[]) => unknown }; hash: string } | { ok: false; error: string };
++
++/**
++ * Import a code node's module, guaranteeing that the bytes executed are the bytes that were approved.
++ *
++ * The file is read ONCE; those bytes are hashed, compared with the approval record, and then imported
++ * from a data: URL built from the same buffer. There is no second read, so nothing can change the file
++ * between the check and the import (the old path checked hashes at drive() start, then re-read the file
++ * at import time — with approval/user dialogs, possibly minutes later).
++ *
++ * Side effect, intended: a module imported from a data: URL cannot resolve relative specifiers
++ * ("./helper.js"), so a node cannot pull in unhashed sibling files. Node builtins still resolve, which is
++ * what the import scan (scan.ts) is for. Plain JavaScript only (.js/.mjs): type stripping does not apply
++ * to data: URLs.
++ */
++export async function importApprovedNode(dir: string, rel: string): Promise<CodeNodeImport> {
++  if (!/\.(m?js)$/.test(rel)) return { ok: false, error: `code node file ${rel} must be .js or .mjs` };
++  let buf: Buffer;
++  try {
++    buf = readFileSync(join(dir, rel));
++  } catch (e) {
++    return { ok: false, error: `cannot read ${rel} (${(e as Error).message})` };
++  }
++  const hash = createHash("sha256").update(buf).digest("hex");
++  const want = approvedHash(dir, rel);
++  if (want === null) return { ok: false, error: `${rel} has no approval record` };
++  if (want !== hash) return { ok: false, error: `${rel} changed since approval (hash mismatch) — refusing to run it` };
++  try {
++    // The hash in a comment makes the URL unique per content, so an approved edit is never served from the import cache.
++    const src = `${buf.toString("utf8")}\n//# flow-graphs-node=${rel}@${hash}\n`;
++    const mod = await import(`data:text/javascript;base64,${Buffer.from(src).toString("base64")}`);
++    return { ok: true, mod, hash };
++  } catch (e) {
++    const msg = (e as Error).message.replace(/data:text\/javascript;base64,[A-Za-z0-9+/=]+/g, rel);
++    return { ok: false, error: `import of ${rel} failed (${msg})` };
++  }
++}
+diff --git a/src/validators.ts b/src/validators.ts
+index 6ef6c1f..e01c405 100644
+--- a/src/validators.ts
++++ b/src/validators.ts
+@@ -14,5 +14,11 @@ export function runGraphValidators(graph: GraphFile, ctx: ValidationCtx): Issue[
+ }
+ 
+ export function runEditValidators(record: EditRecord, ctx: ValidationCtx): Issue[] {
+-  return editValidators.flatMap((v) => v(record, ctx));
++  return editValidators.flatMap((v) => {
++    try {
++      return v(record, ctx);
++    } catch (e) {
++      return [{ validator: "internal", severity: "error" as const, message: `edit validator crashed: ${(e as Error).message}` }];
++    }
++  });
+ }
+diff --git a/src/validators/edit-predictions.ts b/src/validators/edit-predictions.ts
+new file mode 100644
+index 0000000..28ade8a
+--- /dev/null
++++ b/src/validators/edit-predictions.ts
+@@ -0,0 +1,15 @@
++import type { EditRecord, EditValidator, Issue } from "../types.ts";
++
++/** Structured predictions must be complete and well-formed; malformed entries are errors, never silently dropped or coerced. */
++export const editPredictions: EditValidator = (r: EditRecord): Issue[] => {
++  const issues: Issue[] = [];
++  (r.predictions ?? []).forEach((p, i) => {
++    const where = `prediction ${i + 1}${p?.metric ? ` (${p.metric})` : ""}`;
++    if (!String(p?.metric ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing metric id` });
++    if (p?.direction !== "up" && p?.direction !== "down")
++      issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: direction must be "up" or "down" (got ${JSON.stringify(p?.direction)})` });
++    if (!String(p?.size ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing expected size` });
++    if (!String(p?.window ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing window (closing rule)` });
++  });
++  return issues;
++};
+diff --git a/src/validators/edit-root-cause-id.ts b/src/validators/edit-root-cause-id.ts
+new file mode 100644
+index 0000000..1833ac9
+--- /dev/null
++++ b/src/validators/edit-root-cause-id.ts
+@@ -0,0 +1,10 @@
++import type { EditRecord, EditValidator, Issue } from "../types.ts";
++
++/** Root-cause ids group repeated attempts at the same defect; a blank or malformed id silently breaks the grouping. */
++export const editRootCauseId: EditValidator = (r: EditRecord): Issue[] => {
++  const id = (r.rootCauseId ?? "").trim();
++  if (!id) return [{ validator: "edit-root-cause-id", severity: "error", message: "an edit record needs a root-cause id (cite an existing one or mint a new kebab-case id)" }];
++  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id))
++    return [{ validator: "edit-root-cause-id", severity: "error", message: `root-cause id "${id}" must be kebab-case (lowercase letters, digits, hyphens)` }];
++  return [];
++};
+diff --git a/src/validators/index.ts b/src/validators/index.ts
+index f64a1f7..23c2b63 100644
+--- a/src/validators/index.ts
++++ b/src/validators/index.ts
+@@ -8,6 +8,8 @@ import { outputsMatchEdges } from "./outputs-match-edges.ts";
+ import { nodeFilesExist } from "./node-files-exist.ts";
+ import { editPrediction } from "./edit-prediction.ts";
+ import { editRationale } from "./edit-rationale.ts";
++import { editRootCauseId } from "./edit-root-cause-id.ts";
++import { editPredictions } from "./edit-predictions.ts";
+ 
+ export const graphValidators: GraphValidator[] = [
+   structural,
+@@ -20,4 +22,6 @@ export const graphValidators: GraphValidator[] = [
+ export const editValidators: EditValidator[] = [
+   editPrediction,
+   editRationale,
++  editRootCauseId,
++  editPredictions,
+ ];
+diff --git a/src/validators/loop-through-approval.ts b/src/validators/loop-through-approval.ts
+index 06e1732..7fd8dd1 100644
+--- a/src/validators/loop-through-approval.ts
++++ b/src/validators/loop-through-approval.ts
+@@ -1,25 +1,80 @@
+ import type { GraphFile, GraphValidator, Issue } from "../types.ts";
+ 
+-/** Every cycle must pass through a human node (approval or user): no unattended loop. */
++/**
++ * Every cycle must pass through a human node (approval or user): no unattended loop.
++ *
++ * Method: delete every human node, then look for cycles in what is left. Any cycle that survives the
++ * deletion is, by construction, a loop with no human node on it — and every such loop survives it, so
++ * the check is complete. (The previous version only inspected cycles closed by DFS back edges and
++ * skipped edges into finished nodes, so a loop that re-entered an already-explored region was missed.)
++ *
++ * Cycles are reported per strongly connected component (Tarjan): one issue per unattended loop region,
++ * listing its nodes, rather than one issue per elementary cycle (which can be exponentially many).
++ */
+ export const loopThroughApproval: GraphValidator = (g: GraphFile): Issue[] => {
+-  const issues: Issue[] = [];
+-  const adj = new Map(g.nodes.map((n) => [n.name, g.edges.filter((e) => e.from === n.name).map((e) => e.to)]));
+-  const state = new Map<string, 0 | 1 | 2>(); // 0 unvisited, 1 on stack, 2 done
++  const human = new Set(g.nodes.filter((n) => n.type === "approval" || n.type === "user").map((n) => n.name));
++  const names = g.nodes.map((n) => n.name).filter((n) => !human.has(n));
++  const keep = new Set(names);
++  const adj = new Map<string, string[]>(names.map((n) => [n, []]));
++  for (const e of g.edges) if (keep.has(e.from) && keep.has(e.to)) adj.get(e.from)!.push(e.to);
++
++  // Tarjan's SCC, iterative so a long chain of nodes cannot overflow the call stack.
++  let counter = 0;
++  const index = new Map<string, number>();
++  const low = new Map<string, number>();
++  const onStack = new Set<string>();
+   const stack: string[] = [];
+-  const approval = new Set(g.nodes.filter((n) => n.type === "approval" || n.type === "user").map((n) => n.name));
+-  const check = (u: string) => {
+-    state.set(u, 1);
+-    stack.push(u);
+-    for (const v of adj.get(u) ?? []) {
+-      const s = state.get(v) ?? 0;
+-      if (s === 1) {
+-        const cyc = stack.slice(stack.indexOf(v));
+-        if (!cyc.some((n) => approval.has(n))) issues.push({ validator: "loop-approval", severity: "error", message: `loop ${cyc.join(" → ")} → ${v} passes no approval node` });
+-      } else if (s === 0) check(v);
++  const sccs: string[][] = [];
++  for (const root of names) {
++    if (index.has(root)) continue;
++    const work: Array<{ v: string; i: number }> = [{ v: root, i: 0 }];
++    index.set(root, counter);
++    low.set(root, counter++);
++    stack.push(root);
++    onStack.add(root);
++    while (work.length) {
++      const top = work[work.length - 1];
++      const succ = adj.get(top.v)!;
++      if (top.i < succ.length) {
++        const w = succ[top.i++];
++        if (!index.has(w)) {
++          index.set(w, counter);
++          low.set(w, counter++);
++          stack.push(w);
++          onStack.add(w);
++          work.push({ v: w, i: 0 });
++        } else if (onStack.has(w)) low.set(top.v, Math.min(low.get(top.v)!, index.get(w)!));
++        continue;
++      }
++      work.pop();
++      if (work.length) {
++        const parent = work[work.length - 1].v;
++        low.set(parent, Math.min(low.get(parent)!, low.get(top.v)!));
++      }
++      if (low.get(top.v) === index.get(top.v)) {
++        const comp: string[] = [];
++        let w: string;
++        do {
++          w = stack.pop()!;
++          onStack.delete(w);
++          comp.push(w);
++        } while (w !== top.v);
++        sccs.push(comp.reverse());
++      }
+     }
+-    stack.pop();
+-    state.set(u, 2);
+-  };
+-  for (const n of g.nodes) if ((state.get(n.name) ?? 0) === 0) check(n.name);
++  }
++
++  const issues: Issue[] = [];
++  for (const comp of sccs) {
++    const selfLoop = comp.length === 1 && adj.get(comp[0])!.includes(comp[0]);
++    if (comp.length > 1 || selfLoop)
++      issues.push({
++        validator: "loop-approval",
++        severity: "error",
++        message: selfLoop
++          ? `${comp[0]} loops to itself without passing an approval or user node`
++          : `nodes ${comp.join(", ")} form a loop that passes no approval or user node`,
++      });
++  }
+   return issues;
+ };
+diff --git a/test/patches.test.ts b/test/patches.test.ts
+new file mode 100644
+index 0000000..7c20597
+--- /dev/null
++++ b/test/patches.test.ts
+@@ -0,0 +1,86 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { loopThroughApproval } from "../src/validators/loop-through-approval.ts";
++import { importApprovedNode } from "../src/loader.ts";
++import { approve } from "../src/records.ts";
++import { applyStaged, stageCopy, stagingDir, stagingHashes } from "../src/editFlow.ts";
++import { runEditValidators } from "../src/validators.ts";
++import { seedGraph, seedNodeFiles } from "../src/seed.ts";
++import type { EditRecord, GraphFile, NodeType } from "../src/types.ts";
++
++const g = (nodes: Array<[string, NodeType]>, edges: Array<[string, string]>): GraphFile => ({
++  name: "t",
++  start: nodes[0][0],
++  nodes: nodes.map(([name, type]) => ({ name, type, outputs: ["x"] })),
++  edges: edges.map(([from, to]) => ({ from, to, label: "x" })),
++});
++
++test("loop validator: catches the loop the old DFS missed (re-entry into an explored region)", () => {
++  // S→A(approval)→B→S is attended; S→C→B→S is not. The old validator explored S→A→B first,
++  // marked B finished, then skipped C→B — and passed this graph.
++  const graph = g([["S", "llm"], ["A", "approval"], ["B", "llm"], ["C", "code"]], [["S", "A"], ["A", "B"], ["B", "S"], ["S", "C"], ["C", "B"]]);
++  const issues = loopThroughApproval(graph, { dir: "" });
++  assert.equal(issues.length, 1);
++  assert.match(issues[0].message, /S, C, B|S.*C.*B/);
++});
++
++test("loop validator: unattended self-loop is an error", () => {
++  assert.equal(loopThroughApproval(g([["A", "llm"]], [["A", "A"]]), { dir: "" }).length, 1);
++});
++
++test("loop validator: seed graph passes; human nodes break loops", () => {
++  assert.deepEqual(loopThroughApproval(seedGraph(), { dir: "" }), []);
++  assert.deepEqual(loopThroughApproval(g([["A", "llm"], ["U", "user"]], [["A", "U"], ["U", "A"]]), { dir: "" }), []);
++});
++
++const project = () => {
++  const p = mkdtempSync(join(tmpdir(), "fg-"));
++  const nodes = join(p, ".pi/graph/nodes");
++  mkdirSync(nodes, { recursive: true });
++  writeFileSync(join(nodes, "graph.json"), JSON.stringify(seedGraph()));
++  for (const [n, c] of Object.entries(seedNodeFiles)) writeFileSync(join(nodes, n), c);
++  approve(nodes, join(p, ".pi/graph/records"), seedGraph());
++  return { p, nodes };
++};
++
++test("importApprovedNode: runs approved bytes, refuses modified files and relative imports", async () => {
++  const { nodes } = project();
++  const ok = await importApprovedNode(nodes, "pick-item.js");
++  assert.ok(ok.ok && typeof ok.mod.run === "function");
++  writeFileSync(join(nodes, "pick-item.js"), `export function run(){ return { output: "item" } }`);
++  const bad = await importApprovedNode(nodes, "pick-item.js");
++  assert.ok(!bad.ok && /changed since approval/.test(bad.error));
++  // an approved file that imports a sibling cannot resolve it from a data: URL
++  writeFileSync(join(nodes, "pick-item.js"), `import h from "./helper.js"; export function run(){ return { output: "item" } }`);
++  writeFileSync(join(nodes, "helper.js"), `export default 1`);
++  approve(nodes, join(nodes, "..", "records"), seedGraph());
++  const rel = await importApprovedNode(nodes, "pick-item.js");
++  assert.ok(!rel.ok && /pick-item\.js failed/.test(rel.error) && !/base64/.test(rel.error));
++});
++
++const edit: EditRecord = {
++  id: "e1", date: "", version: 0, rootCauseId: "rc-test", rootCause: "r", change: "c", rationale: "why", prediction: "p",
++  predictions: [{ metric: "steps", direction: "down", size: "-1", window: "3 covering runs" }],
++};
++
++test("applyStaged: refuses when staging changed after the dialog snapshot", () => {
++  const { p } = project();
++  stageCopy(p);
++  writeFileSync(join(stagingDir(p), "commit.js"), `export function run(){ return { output: "committed", note: "v2" } }`);
++  const shown = stagingHashes(p);
++  writeFileSync(join(stagingDir(p), "commit.js"), `export function run(){ return { output: "committed", note: "v3 — not what was shown" } }`);
++  assert.throws(() => applyStaged(p, edit, shown), /staging changed after the approval dialog/);
++  // unchanged since the snapshot → applies
++  assert.doesNotThrow(() => applyStaged(p, edit, stagingHashes(p)));
++});
++
++test("edit validators: blank root-cause id and malformed predictions are errors", () => {
++  const errs = (r: EditRecord) => runEditValidators(r, { dir: "" }).filter((i) => i.severity === "error");
++  assert.deepEqual(errs(edit), []);
++  assert.equal(errs({ ...edit, rootCauseId: "" }).length, 1);
++  assert.equal(errs({ ...edit, rootCauseId: "Not Kebab" }).length, 1);
++  assert.equal(errs({ ...edit, predictions: [{ metric: "steps", direction: "sideways" as never, size: "", window: "w" }] }).length, 2);
++});

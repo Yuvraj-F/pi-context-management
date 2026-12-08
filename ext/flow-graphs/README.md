@@ -1,0 +1,121 @@
+# flow-graphs — the workflow as a validated, agent-editable graph
+
+Successor to [flow](../flow/): flow is graph v0 with the topology hardcoded in `src/loop.ts`/`src/stages.ts`. This extension
+makes the workflow a data file the agent can propose edits to, with code-validated loading and a human approval gate.
+
+## Layers
+
+| Layer | Where | What |
+|---|---|---|
+| framework | `src/*.ts` | Pure modules, no `ExtensionAPI` imports, tested with fakes: `types.ts`, `loader.ts` (parse + validate + hash gate, `importApprovedNode`), `engine.ts` (walk: advance/planNode), `artifacts.ts` + `capture.ts` (node data and session capture — see Artifacts), `validators.ts` + `validators/` (runner + one file per validator), `scan.ts` (node-code scan), `guard.ts` (effects-based guard), `records.ts` (run/edit records, versions, approval hashes), `editFlow.ts` (stage → validate → approve → apply), `init.ts` (`/graph init`), `seed.ts` (flow's loop as the first graph) |
+| adapter | `index.ts` | pi wiring: `/graph` status, `/graph init\|run\|stop`; tools `node_done`, `graph_edit_propose`, `graph_edit_submit`; guard hooks; settle-boundary advance; run-record accumulation |
+| editable layer | `<project>/.pi/graph/nodes/` | `graph.json` + node code. Agent-writable; pi never auto-loads it |
+| records | `<project>/.pi/graph/records/` | engine-only: `runs.jsonl` (one run record per completed run), `edits.jsonl` (approved edits), `version.json` (monotonic graph version), `approved-hashes.json`, `run-state.json` / `pending-exit.json` |
+
+## Safety model
+
+`.pi/graph/nodes/` is inside the project sandbox, so the agent can write it with any tool. Therefore:
+
+- **Validation runs on LOAD**, not only on edit: structure (unknown types, unknown edge ends, duplicate `(from, label)`
+  edges), reachability, every cycle passes a human node (remove all approval/user nodes — any cycle left is an
+  unattended loop), declared outputs match edge labels, code-node files exist and stay inside `nodes/`, artifact
+  declarations (see Artifacts), and the node-code scan (`src/scan.ts`).
+- **Node-code scan**: node code only computes and returns a label. Any module reference — `import`, `export … from`,
+  `require`, dynamic `import()`, relative paths included — is an error unless its specifier is in `ALLOWED_MODULES`
+  (empty on purpose); a computed specifier is never allowed. Also errors: `eval`, `new Function`, `globalThis`,
+  `process.cwd/env/exit/binding`.
+- **Hash gate**: approval records sha256 of `graph.json` and every file in `nodes/`; any mismatch, extra file or deleted
+  file refuses the run until a human re-approves (`/graph` shows the state).
+- **Code nodes run only approved bytes**: `importApprovedNode` reads the file once, compares that exact content to the
+  approved hash, and imports it from a `data:` URL — no check-then-reread gap, no stale import cache. A consequence:
+  code nodes are plain `.js`/`.mjs` and cannot import sibling files.
+- **Edit flow**: the agent stages a copy and edits it with normal tools; the live layer is write-protected (bash
+  mutations are snapshotted and rolled back). Staging hashes are recorded when the approval dialog opens and
+  `applyStaged` refuses if staging changed; the swap is copy-to-sibling then rename. Edits are refused while a run is active.
+- Two validator registries: **graph validators** `(graph, ctx) => Issue[]` (at load, and on the staging copy at submit);
+  **edit validators** `(editRecord, ctx) => Issue[]` (at `graph_edit_propose`, before staging, and again at submit):
+  rationale, falsifiable prediction, root-cause id, well-formed structured predictions.
+
+## Graph format (JSON for the MVP)
+
+```jsonc
+{
+  "name": "flow", "start": "plan",
+  "nodes": [{ "name": "plan", "type": "llm", "outputs": ["done", "question"], "model": "..." }],
+  "edges": [{ "from": "plan", "to": "plan-approval", "label": "done" }]
+}
+```
+
+Node types: `llm` (injected message into the live pi session), `code` (in-process JS file), `approval` (human confirm),
+`user` (free-text answer). A node exits by emitting one of its declared `outputs`; the label selects the edge, and labels
+are the only steering mechanism. llm nodes may carry `prompt` (standing instructions injected as "Node instructions").
+
+**Reserved escapes, valid from any node without drawn edges** (handled by the adapter above the graph, so a proposal
+cannot remove them): `ask` (free-text question) and `choose` (pick-one dialog; llm nodes pass `options[]` to `node_done`,
+code nodes return `options`). The user's answer is re-injected into the same node; code nodes re-run with `userAnswer`.
+
+## Adding a validator
+
+One file in `src/validators/` exporting a function (`(graph, ctx) => Issue[]` or `(editRecord, ctx) => Issue[]`), plus one
+import + one entry in the registry list in `src/validators/index.ts` — `graphValidators` for graph checks (run at load
+and on the staging copy), `editValidators` for edit checks (run at `graph_edit_propose` and again at submit). `util.ts`
+holds shared helpers.
+The runner in `src/validators.ts` never changes; a registry-identity test fails if a validator file is added but not
+registered.
+
+## Artifacts — node data (Phase A, landed)
+
+Design (decisions in `.pi/memory/tasks/self-modifying-flow-graphs/`): a node has CONTROL (the label), ARTIFACTS (its
+natural output other nodes consume) and CONTEXT (what the model sees while it runs). Each node writes named artifacts
+under its own namespace (`pick-item.item`); consumers declare `inputs` (must be produced on every path from start) and
+`inputsOptional` (resolve to null; a warning if actually always produced); `produces` lists bare names. llm and user
+nodes implicitly produce `response` (the agent's last answer / what the user typed). Every artifact carries
+`{value, step, visit}` so a consumer can tell this cycle's from a stale one; injected values are capped, stored values
+refused above 64 KB.
+
+**Landed:** the schema (`inputs`, `inputsOptional`, `produces`, `context`), the `artifacts` validator (path analysis,
+naming, optional-warning; any non-default `context` is an ERROR until Phase B), pure `src/artifacts.ts` and
+`src/capture.ts`, and the adapter wiring (`index.ts`, tested against a fake pi in `test/adapter.test.ts`):
+- Entering a node bumps its visit count. An llm node also records the session's leaf entry id (`nodeStartLeaf` in
+  `run-state.json`); the entries after it are the node's span.
+- `node_done` takes an optional `artifacts` object (bare names the node declares, plus `response`). `response` defaults to
+  the agent's last assistant text in the span, falling back to the summary. A refused exit (undeclared artifact, or the
+  target node of the label taken needs an input still missing) is a normal tool error: the agent corrects it and retries.
+  Only the edge actually taken is checked. `ask`/`choose` record nothing.
+- Code nodes get `inputs` in `run({...})` and may return `artifacts`; user nodes write `response`; approval dialogs show the
+  node's declared inputs. The store persists in `run-state.json`.
+- Trace entries carry `artifactsIn`/`artifactsOut`, and llm entries a `session` reference (file, fromId, toId, entries,
+  hash). Without a recorded start leaf (pi reloaded mid-run) no span is guessed.
+- The seed declares `plan.items`: `plan` produces it, `plan-approval` and `pick-item` require it. The `pick-item.js` stub
+  still returns `complete`; a real item walk is a normal edit proposal.
+
+**Phase B** (context policies: thread shared/own/fresh, custom system prompt, tool allowlist, one save/restore mechanism)
+is designed, not built.
+
+## Status
+
+Built: loader + validators + scan + hash gate, seed graph (flow's loop; also the test fixture), `/graph init|run|stop`,
+pure walk engine with sink completion, `node_done` for llm-node exits with a settle-boundary advance, the edit flow
+(`graph_edit_propose` / `graph_edit_submit`), reserved `ask`/`choose`, and the measurement now-phase: **run records**
+(`runs.jsonl`, written when a run completes; `partial: true` if pi reloaded mid-run; attributed to the version the run
+started on), **graph versions** (`version.json`, bumped at each approval), **edit records** with `rootCauseId` and
+structured `predictions` (`{metric, direction, size, window}`), and coverage ops derived from the live↔staged diff
+(`graphDiff`, shown in the approval dialog — not yet stored on the edit record).
+
+Planned: evaluation records (one per edit when its window closes — the SIM attempt), the one-unevaluated-edit gate,
+collectors (pure functions over traces), tolerance bands; wiring the trace's session reference (`capture.ts`) into
+the adapter. Design + phasing: `.pi/memory/tasks/self-modifying-flow-graphs/` (decisions).
+
+Keep-forever interfaces: node contract, trace schema, edits-as-data (`EditRecord`), evaluator interface. Decisions and
+open questions: `.pi/memory/tasks/self-modifying-flow-graphs/`.
+
+## Test
+
+```
+node --test ext/flow-graphs/test/*.test.ts
+pi -ne -e ext/flow-graphs/index.ts --list-models 2>&1 | grep -i 'failed to load'   # no output = pi can load it
+```
+
+`node --test` strips types before parsing, so it can pass code that pi's extension loader rejects (a duplicate import is
+a load-time ParseError in pi) — run the load check after changing the extension. Live end-to-end:
+`node ext/flow-graphs/test/e2e-rpc.mjs` (real pi over RPC; `EDIT=1` adds an improvement cycle, `POST=1` a hash-gate probe).

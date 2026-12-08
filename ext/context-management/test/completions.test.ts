@@ -20,22 +20,11 @@ test("every command defines argument completion", async () => {
 
 test("/flow: subcommands (values are the full argument text; arg-taking words end in a space), nothing after a finished word", async () => {
   const { values } = await setup();
-  assert.deepEqual(await values("flow", ""), ["plan ", "list", "open ", "continue", "done", "off"]);
-  assert.deepEqual(await values("flow", "o"), ["open ", "off"]);
+  assert.deepEqual(await values("flow", ""), ["plan ", "continue", "off"]);
+  assert.deepEqual(await values("flow", "o"), ["off"]);
   assert.equal(await values("flow", "zzz").then((v) => v.length), 0);
   assert.equal((await values("flow", "plan build a thing")).length, 0);
-  assert.equal((await values("flow", "list x")).length, 0);
-});
-
-test("/flow open <typed>: slugs from work/ with progress as the description", async () => {
-  const { cwd, h, values } = await setup();
-  put(cwd, { "work/alpha/README.md": "# a\n", "work/beta/README.md": "# b\n" });
-  assert.deepEqual(await values("flow", "open "), ["open alpha", "open beta"]);
-  assert.deepEqual(await values("flow", "open b"), ["open beta"]);
-  assert.equal((await values("flow", "open q")).length, 0);
-  const first = (await h.commands.get("flow").getArgumentCompletions("open "))[0];
-  assert.equal(first.label, "alpha");
-  assert.match(first.description, /0\/0 items · idle/);
+  assert.equal((await values("flow", "continue x")).length, 0);
 });
 
 test("/memory, /think, /workspace complete their words; /memory migrate completes dry", async () => {
@@ -57,11 +46,9 @@ test("/cm: its own words first, then the part's completions with the part name k
   const { cwd, values } = await setup();
   assert.deepEqual(await values("cm", ""), ["status", "init", "lock", "unlock", "memory ", "think ", "workspace ", "flow ", "backlog"]);
   assert.deepEqual(await values("cm", "fl"), ["flow "]);
-  assert.deepEqual(await values("cm", "flow "), ["flow plan ", "flow list", "flow open ", "flow continue", "flow done", "flow off"]);
+  assert.deepEqual(await values("cm", "flow "), ["flow plan ", "flow continue", "flow off"]);
   assert.deepEqual(await values("cm", "think o"), ["think on", "think off"]);
   assert.deepEqual(await values("cm", "memory migrate "), ["memory migrate dry"]);
-  put(cwd, { "work/alpha/README.md": "# a\n" });
-  assert.deepEqual(await values("cm", "flow open "), ["flow open alpha"]);
   assert.equal((await values("cm", "backlog ")).length, 0); // takes no argument
   assert.equal((await values("cm", "bogus ")).length, 0);
   assert.equal((await values("context-management", "th")).length, 1);

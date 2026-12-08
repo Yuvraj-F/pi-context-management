@@ -1,0 +1,1971 @@
+
+/* ==================== FILE: src/types.ts ==================== */
+
+/** Core types. JSON graph format for the MVP (YAML deferred; format is not a keep-forever interface). */
+
+export type NodeType = "llm" | "code" | "approval" | "user";
+
+export interface NodeDef {
+  name: string;
+  type: NodeType;
+  /** code nodes: file name relative to the graph dir (.pi/graph/nodes/) */
+  file?: string;
+  /** edge labels this node may leave by; every outgoing edge label must be declared here */
+  outputs: string[];
+  /** llm nodes: standing instructions injected with the node message (what this node's work is) */
+  prompt?: string;
+  /** artifacts this node CONSUMES: dotted names ("plan.items"). Must be produced upstream on every path. */
+  inputs?: string[];
+  /** artifacts consumed when present; resolved to null at runtime. Warning if actually always produced. */
+  inputsOptional?: string[];
+  /** artifact names this node produces (its own namespace is implied, e.g. produces: ["item"] → "pick-item.item") */
+  produces?: string[];
+  /** context policy — Phase B; recorded in the schema but any non-default value is a validation ERROR until then */
+  context?: NodeContext;
+  /** per-node model override (deferred feature, kept in the schema from day one) */
+  model?: string;
+}
+
+/** Per-node context policy (Phase B — not yet enforced, so non-default values are rejected at validation). */
+export interface NodeContext {
+  thread?: "shared" | "own" | "fresh";
+  system?: "pi" | "custom";
+  tools?: string[];
+}
+
+/** One artifact value plus its provenance: which step produced it and which visit of the producing node,
+ * so consumers can tell "the review from this cycle" from "the review from two cycles ago". */
+export interface Artifact {
+  value: unknown;
+  step: number;
+  visit: number;
+}
+
+export interface Edge {
+  from: string;
+  to: string;
+  /** which of from.outputs this edge is; the approval-style exit a node chose */
+  label: string;
+}
+
+export interface GraphFile {
+  name: string;
+  start: string;
+  nodes: NodeDef[];
+  edges: Edge[];
+}
+
+/** One validator finding. Errors block loading/running; warnings do not. */
+export interface Issue {
+  validator: string;
+  severity: "error" | "warning";
+  message: string;
+}
+
+export type GraphValidator = (graph: GraphFile, ctx: ValidationCtx) => Issue[];
+export type EditValidator = (record: EditRecord, ctx: ValidationCtx) => Issue[];
+
+export interface ValidationCtx {
+  /** absolute path of the editable layer (.pi/graph/nodes/) */
+  dir: string;
+}
+
+/** A measurable quantity a prediction names. Ids let later proposals reuse metrics. */
+export interface Prediction {
+  /** metric id (existing or introduced by this edit); collectors read run traces */
+  metric: string;
+  direction: "up" | "down";
+  /** expected size/threshold, free text for now (e.g. ">20% fewer rework exits") */
+  size: string;
+  /** closing rule: N covering runs, e.g. "5 covering runs" or "3 covering runs or 20 runs" */
+  window: string;
+}
+
+/** An agent-proposed graph edit, as data (keep-forever interface). */
+export interface EditRecord {
+  id: string;
+  date: string;
+  /** monotonic graph version this edit creates (== its approval number) */
+  version: number;
+  /** stable id grouping repeated attempts at the same defect */
+  rootCauseId: string;
+  /** the node (or graph defect) the edit responds to */
+  rootCause: string;
+  change: string;
+  rationale: string;
+  /** free-text before/after claim, shown in the approval dialog for the human */
+  prediction: string;
+  /** structured, mechanically judgeable predictions (the SIM measurement design) */
+  predictions: Prediction[];
+}
+
+/** One completed run, facts only — no judgment (the SIM measurement design). */
+export interface RunRecord {
+  id: string;
+  date: string;
+  /** graph version the run executed */
+  version: number;
+  /** hash of graph.json at run start (the loader's own hash, pins the exact graph) */
+  graphHash: string;
+  /** entry node (graph.start normally; run-from-node later) */
+  entry: string;
+  /** true when pi reloaded mid-run and the trace was rebuilt from the current node */
+  partial?: boolean;
+  exit: { node: string; label: string } | null;
+  steps: number;
+  /** nodes in execution order (names) */
+  nodesExecuted: string[];
+  /** edges crossed, in order */
+  edgesCrossed: Array<{ from: string; label: string; to: string }>;
+  /** git commit hash at run start and end (repo state the run worked in) */
+  gitStart?: string;
+  gitEnd?: string;
+  /** per-node trace detail, sufficient for later collector backfill */
+  trace: NodeTrace[];
+}
+
+/** Per-node execution detail. LLM nodes reference the pi session (no prompt duplication); code nodes keep before/after. */
+export interface NodeTrace {
+  node: string;
+  type: NodeType;
+  enteredAt: string;
+  exitedAt?: string;
+  /** the label the node left by */
+  output?: string;
+  /** llm: the session entries the node spanned — file, exclusive start id, last id, count, and a content hash */
+  session?: { file: string; fromId: string | null; toId: string | null; entries: number; hash: string };
+  /** llm: the injected instruction (small; the full context lives in the session file) */
+  message?: string;
+  /** llm: the node_done summary */
+  summary?: string;
+  /** code: compact before/after state (what run() saw and returned) */
+  code?: { input?: unknown; result?: unknown };
+  /** approval/user: the label the human chose */
+  human?: { prompt: string; chosen: string };
+  /** artifacts snapshot: what the node saw on entry and what it produced (backfill data) */
+  artifactsIn?: Record<string, Artifact>;
+  artifactsOut?: Record<string, Artifact>;
+}
+
+/** One edit's evaluation when its window closes — the SIM attempt (deferred phase; schema from day one). */
+export interface EvaluationRecord {
+  id: string;
+  date: string;
+  editId: string;
+  /** how the window closed: covering-run count reached, inconclusive cap, or user close/extend */
+  closedBy: "window" | "inconclusive" | "user";
+  /** covering runs compared (version N) vs these baseline runs (version N-1) */
+  runIds: string[];
+  baselineRunIds: string[];
+  /** verdict per structured prediction */
+  verdicts: Array<{ metric: string; verdict: "held" | "failed" | "inconclusive"; note?: string }>;
+}
+
+/* ==================== FILE: src/loader.ts ==================== */
+
+/** Loader: parse + validate + hash-check the editable layer (.pi/graph/nodes/). Runs on every load, not only on edit. */
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { runGraphValidators } from "./validators.ts";
+import { scanNodeFile } from "./scan.ts";
+import type { GraphFile, Issue } from "./types.ts";
+
+export const graphDir = (project: string) => join(project, ".pi/graph/nodes");
+export const recordsDir = (project: string) => join(project, ".pi/graph/records");
+export const hashFile = (p: string) => createHash("sha256").update(readFileSync(p)).digest("hex");
+
+export interface Hashes {
+  /** "graph.json" → sha256, node files likewise; recorded when the user approves */
+  files: Record<string, string>;
+}
+
+export const hashesPath = (dir: string) => join(recordsDir_of(dir), "approved-hashes.json");
+// recordsDir() takes the project root; the loader works from the graph dir, so derive it
+const recordsDir_of = (graphDirPath: string) => join(graphDirPath, "..", "records");
+
+export type LoadResult =
+  | { ok: false; error: string }
+  | { ok: true; graph: GraphFile; issues: Issue[]; hashState: "approved" | "unapproved" | "none" };
+
+/** Parse graph.json + run all graph validators (structure) and the node import scan. */
+export function loadGraph(dir: string): LoadResult {
+  const file = join(dir, "graph.json");
+  if (!existsSync(file)) return { ok: false, error: `no graph at ${file} (/graph init or copy the seed graph)` };
+  let graph: GraphFile;
+  try {
+    graph = JSON.parse(readFileSync(file, "utf8")) as GraphFile;
+  } catch (e) {
+    return { ok: false, error: `graph.json is not valid JSON (${(e as Error).message})` };
+  }
+  const issues = runGraphValidators(graph, { dir });
+  for (const n of graph.nodes) {
+    if (n.type === "code") {
+      if (!n.file) issues.push({ validator: "node-file", severity: "error", message: `code node ${n.name} has no file` });
+      else for (const i of scanNodeFile(join(dir, n.file))) issues.push({ validator: "import-scan", severity: "error", message: `${n.file}: ${i}` });
+    }
+  }
+  const errs = issues.filter((i) => i.severity === "error");
+  if (errs.length) return { ok: false, error: `graph invalid: ${errs.map((i) => i.message).join("; ")}` };
+  return { ok: true, graph, issues, hashState: hashState(dir) };
+}
+
+/** Compare current file hashes against the approval record. */
+export function hashState(dir: string): "approved" | "unapproved" | "none" {
+  const hp = hashesPath(dir);
+  if (!existsSync(hp)) return "none";
+  let recorded: Hashes;
+  try {
+    recorded = JSON.parse(readFileSync(hp, "utf8")) as Hashes;
+  } catch {
+    return "unapproved";
+  }
+  const want: Record<string, true> = { "graph.json": true };
+  const graph = JSON.parse(readFileSync(join(dir, "graph.json"), "utf8")) as GraphFile;
+  for (const n of graph.nodes) if (n.file) want[n.file] = true;
+  for (const rel of Object.keys(want)) {
+    const p = join(dir, rel);
+    if (!existsSync(p) || recorded.files[rel] !== hashFile(p)) return "unapproved";
+  }
+  // every OTHER file in the editable layer must also be approved — a helper file that slipped in
+  // unhashed (or a change to one) is unapproved content, even if no node references it
+  for (const rel of walkFiles(dir)) if (!want[rel]) return "unapproved";
+  return "approved";
+}
+
+function walkFiles(dir: string, base = ""): string[] {
+  const out: string[] = [];
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    const rel = base ? `${base}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...walkFiles(join(dir, e.name), rel));
+    else if (e.isFile()) out.push(rel);
+  }
+  return out;
+}
+
+/** The approved content hash for one file of the editable layer, or null if it was never approved. */
+export function approvedHash(dir: string, rel: string): string | null {
+  try {
+    const rec = JSON.parse(readFileSync(hashesPath(dir), "utf8")) as Hashes;
+    return rec.files?.[rel] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export type CodeNodeImport = { ok: true; mod: { run?: (...a: unknown[]) => unknown }; hash: string } | { ok: false; error: string };
+
+/**
+ * Import a code node's module, guaranteeing that the bytes executed are the bytes that were approved.
+ *
+ * The file is read ONCE; those bytes are hashed, compared with the approval record, and then imported
+ * from a data: URL built from the same buffer. There is no second read, so nothing can change the file
+ * between the check and the import (the old path checked hashes at drive() start, then re-read the file
+ * at import time — with approval/user dialogs, possibly minutes later).
+ *
+ * Side effect, intended: a module imported from a data: URL cannot resolve relative specifiers
+ * ("./helper.js"), so a node cannot pull in unhashed sibling files. Node builtins still resolve, which is
+ * what the import scan (scan.ts) is for. Plain JavaScript only (.js/.mjs): type stripping does not apply
+ * to data: URLs.
+ */
+export async function importApprovedNode(dir: string, rel: string): Promise<CodeNodeImport> {
+  if (!/\.(m?js)$/.test(rel)) return { ok: false, error: `code node file ${rel} must be .js or .mjs` };
+  let buf: Buffer;
+  try {
+    buf = readFileSync(join(dir, rel));
+  } catch (e) {
+    return { ok: false, error: `cannot read ${rel} (${(e as Error).message})` };
+  }
+  const hash = createHash("sha256").update(buf).digest("hex");
+  const want = approvedHash(dir, rel);
+  if (want === null) return { ok: false, error: `${rel} has no approval record` };
+  if (want !== hash) return { ok: false, error: `${rel} changed since approval (hash mismatch) — refusing to run it` };
+  try {
+    // The hash in a comment makes the URL unique per content, so an approved edit is never served from the import cache.
+    const src = `${buf.toString("utf8")}\n//# flow-graphs-node=${rel}@${hash}\n`;
+    const mod = await import(`data:text/javascript;base64,${Buffer.from(src).toString("base64")}`);
+    return { ok: true, mod, hash };
+  } catch (e) {
+    const msg = (e as Error).message.replace(/data:text\/javascript;base64,[A-Za-z0-9+/=]+/g, rel);
+    return { ok: false, error: `import of ${rel} failed (${msg})` };
+  }
+}
+
+/* ==================== FILE: src/engine.ts ==================== */
+
+/**
+ * Pure graph-walk engine: no pi imports, no I/O (tested with fakes, like flow's src/engine.ts).
+ * The adapter (index.ts) reads the run state, asks this module what to do for the current node,
+ * performs the action (send a message, confirm dialog, code module), and advances here.
+ *
+ * Node contract (keep-forever interface):
+ *   llm      — the adapter prompts the live session; the agent exits by calling the node_done tool
+ *              with { output, summary }; output must be one of the node's declared outputs.
+ *   code     — the adapter imports <graph-dir>/<node.file>; its default export `run()` returns
+ *              { output, note? } with output ∈ outputs.
+ *   approval — the adapter shows a Yes/No confirm; labels are the node's outputs (approved/rejected…).
+ *   user     — the adapter asks the user for free text; the reply advances via the node's output(s).
+ *
+ * A node whose chosen output has no outgoing edge ends the run (sink; outputs-match-edges flags a
+ * missing edge only as a warning, so this is a legal way to finish).
+ */
+import type { Artifact, GraphFile, NodeDef } from "./types.ts";
+import { renderInputs } from "./artifacts.ts";
+
+export { renderInputs };
+
+/** Persisted by the adapter (records dir, run-state.json). node = null → not running. */
+export interface RunState {
+  node: string | null;
+  startedAt: string;
+  steps: number;
+  lastLabel: string | null;
+  /** captured by the adapter at run start; finishRun attributes the run to these */
+  version?: number;
+  graphHash?: string;
+  /** run-level artifact store: dotted name ("pick-item.item") → value + provenance; persisted so it survives the settle boundary */
+  artifacts?: Record<string, Artifact>;
+  /** per-node visit counts (which visit of a node produced an artifact) */
+  visits?: Record<string, number>;
+  /** llm node: the session's leaf entry id when the node started (entries after it = the node's span); null = session start */
+  nodeStartLeaf?: string | null;
+}
+
+export const startRun = (graph: GraphFile, date = new Date().toISOString()): RunState => ({
+  node: graph.start,
+  startedAt: date,
+  steps: 0,
+  lastLabel: null,
+});
+
+export const nodeOf = (graph: GraphFile, name: string | null): NodeDef | null =>
+  name ? (graph.nodes.find((n) => n.name === name) ?? null) : null;
+
+/** `null` when the label is declared, else the error message. */
+export const checkOutput = (node: NodeDef, output: string): string | null =>
+  node.outputs.includes(output) ? null : `node ${node.name} cannot exit with "${output}" (declared: ${node.outputs.join(", ")})`;
+
+export type AdvanceResult =
+  | { ok: true; state: RunState; done: boolean; note: string }
+  | { ok: false; error: string };
+
+/** Take `label` from the current node; returns the new state, or run completion for a sink output. */
+export function advance(graph: GraphFile, state: RunState, label: string, date = new Date().toISOString()): AdvanceResult {
+  const cur = nodeOf(graph, state.node);
+  if (!cur) return { ok: false, error: "no current node — the run is not active" };
+  const bad = checkOutput(cur, label);
+  if (bad) return { ok: false, error: bad };
+  const edge = graph.edges.find((e) => e.from === cur.name && e.label === label);
+  if (!edge)
+    return {
+      ok: true,
+      done: true,
+      note: `${cur.name} exited with "${label}"; no outgoing edge — graph complete`,
+      state: { ...state, node: null, steps: state.steps + 1, lastLabel: label },
+    };
+  const next = nodeOf(graph, edge.to);
+  if (!next) return { ok: false, error: `edge ${cur.name} → ${edge.to} targets an unknown node` };
+  return {
+    ok: true,
+    done: false,
+    note: `${cur.name} —${label}→ ${next.name}`,
+    state: { ...state, node: next.name, steps: state.steps + 1, lastLabel: label },
+  };
+}
+
+export type NodeAction =
+  | { kind: "llm"; node: NodeDef; message: string }
+  | { kind: "approval"; node: NodeDef; prompt: string }
+  | { kind: "user"; node: NodeDef; prompt: string }
+  | { kind: "code"; node: NodeDef; file: string };
+
+/** What the adapter must do for the current node. */
+export function planNode(graph: GraphFile, state: RunState): { ok: true; action: NodeAction } | { ok: false; error: string } {
+  const node = nodeOf(graph, state.node);
+  if (!node) return { ok: false, error: "no current node — the run is not active" };
+  switch (node.type) {
+    case "llm": {
+      const outs = node.outputs.map((o) => `"${o}"`).join(" | ");
+      const inputs = renderInputs(node, state);
+      return {
+        ok: true,
+        action: {
+          kind: "llm",
+          node,
+          message:
+            `You are executing node "${node.name}" of graph "${graph.name}". Do the work this node describes, ` +
+            `then call the node_done tool exactly once with output = one of ${outs} and a one-line summary.` +
+            (node.prompt ? `\nNode instructions: ${node.prompt}` : "") +
+            (inputs ? `\nNode inputs (artifacts from earlier nodes, with when they were produced):\n${inputs}` : "") +
+            (node.produces?.length ? `\nThis node produces artifact${node.produces.length === 1 ? "" : "s"} ${node.produces.map((p) => `"${node.name}.${p}"`).join(", ")} — set them via node_done's artifacts parameter.` : "") +
+            `\nReserved escapes, always available: exit with output "ask" to ask the user a question (put the question in summary); exit with output "choose" to give the user a pick-one dialog (put the question in summary and the options in options).`,
+        },
+      };
+    }
+    case "approval":
+      return { ok: true, action: { kind: "approval", node, prompt: `Graph "${graph.name}", node "${node.name}": approve?` } };
+    case "user":
+      return { ok: true, action: { kind: "user", node, prompt: `Graph "${graph.name}", node "${node.name}" — your answer:` } };
+    case "code":
+      if (!node.file) return { ok: false, error: `code node ${node.name} has no file` };
+      return { ok: true, action: { kind: "code", node, file: node.file } };
+  }
+}
+
+/* ==================== FILE: src/artifacts.ts ==================== */
+
+/** Artifacts: the data nodes pass to each other. Pure module (no pi imports, no I/O), tested with fakes.
+ *
+ * A node writes named artifacts under its OWN namespace ("pick-item.item"); consumers declare which they read
+ * (NodeDef.inputs / inputsOptional). Every artifact carries provenance (step + visit of the producing node), so a
+ * consumer can tell this cycle's artifact from a stale one. llm and user nodes implicitly produce "response"
+ * (their natural output: the agent's last answer, or what the user typed). */
+import type { Artifact, GraphFile, NodeDef } from "./types.ts";
+
+/** Minimal slice of RunState this module needs (engine.ts owns the full type). */
+export interface ArtifactState {
+  node: string | null;
+  steps: number;
+  artifacts?: Record<string, Artifact>;
+  visits?: Record<string, number>;
+}
+
+export const ARTIFACT_CAP = 2000; // characters of JSON per artifact injected into an LLM message
+export const MAX_ARTIFACT_BYTES = 64 * 1024; // refuse to store more per artifact (write a file and pass the path instead)
+
+/** Artifact names a node produces without declaring them. */
+export const implicitProduces = (node: NodeDef): string[] => (node.type === "llm" || node.type === "user" ? ["response"] : []);
+
+/** Every bare artifact name a node may write: declared produces plus implicit ones. */
+export const producibleNames = (node: NodeDef): string[] => [...new Set([...(node.produces ?? []), ...implicitProduces(node)])];
+
+/** Fully qualified names ("node.name") a node produces, for the validator's path analysis. */
+export const qualifiedProduces = (node: NodeDef): string[] => producibleNames(node).map((p) => `${node.name}.${p}`);
+
+/** Mark entry to a node: bumps its visit count (which visit produced an artifact). Pure. */
+export function enterNode<S extends ArtifactState>(state: S): S {
+  if (!state.node) return state;
+  const visits = { ...(state.visits ?? {}) };
+  visits[state.node] = (visits[state.node] ?? 0) + 1;
+  return { ...state, visits };
+}
+
+export type RecordResult<S> = { ok: true; state: S; written: Record<string, Artifact> } | { ok: false; error: string };
+
+/** Record artifacts a node produced. Names must be bare and producible by the node; each value is size-capped. */
+export function recordArtifacts<S extends ArtifactState>(state: S, node: NodeDef, values: Record<string, unknown> | undefined): RecordResult<S> {
+  const allowed = new Set(producibleNames(node));
+  const written: Record<string, Artifact> = {};
+  for (const [name, value] of Object.entries(values ?? {})) {
+    if (!allowed.has(name)) return { ok: false, error: `node ${node.name} cannot produce artifact "${name}" (declared: ${[...allowed].join(", ") || "none"})` };
+    const json = JSON.stringify(value) ?? "null";
+    if (json.length > MAX_ARTIFACT_BYTES) return { ok: false, error: `artifact ${node.name}.${name} is ${json.length} bytes, over the ${MAX_ARTIFACT_BYTES} limit — write it to a file in the project and pass the path instead` };
+    written[`${node.name}.${name}`] = { value, step: state.steps, visit: state.visits?.[node.name] ?? 1 };
+  }
+  return { ok: true, state: { ...state, artifacts: { ...(state.artifacts ?? {}), ...written } }, written };
+}
+
+/** The node's declared inputs resolved against the store: Artifact, or null when absent. */
+export function resolveInputs(node: NodeDef, state: ArtifactState): Record<string, Artifact | null> {
+  const out: Record<string, Artifact | null> = {};
+  for (const name of [...(node.inputs ?? []), ...(node.inputsOptional ?? [])]) out[name] = state.artifacts?.[name] ?? null;
+  return out;
+}
+
+/** Required inputs of the node reached by `label` from `from` that the store (after this node's writes) still lacks.
+ * Empty when the label has no edge (run ends) or the target needs nothing missing. */
+export function missingRequiredFor(graph: GraphFile, from: string, label: string, state: ArtifactState): string[] {
+  const edge = graph.edges.find((e) => e.from === from && e.label === label);
+  const target = edge && graph.nodes.find((n) => n.name === edge.to);
+  if (!target) return [];
+  return (target.inputs ?? []).filter((name) => !state.artifacts?.[name]);
+}
+
+/** Render a node's declared inputs (current values + provenance) for an LLM message. Capped per artifact. */
+export function renderInputs(node: NodeDef, state: ArtifactState): string | null {
+  const names = [...(node.inputs ?? []), ...(node.inputsOptional ?? [])];
+  if (!names.length) return null;
+  const lines: string[] = [];
+  for (const name of names) {
+    const a = state.artifacts?.[name];
+    if (!a) {
+      lines.push(`- ${name}: (not present${(node.inputsOptional ?? []).includes(name) ? " — optional" : ""})`);
+      continue;
+    }
+    const json = JSON.stringify(a.value) ?? "null";
+    const shown = json.length > ARTIFACT_CAP ? json.slice(0, ARTIFACT_CAP) + `…(truncated, ${json.length} chars)` : json;
+    lines.push(`- ${name} = ${shown} (produced at step ${a.step}, visit ${a.visit})`);
+  }
+  return lines.join("\n");
+}
+
+/* ==================== FILE: src/capture.ts ==================== */
+
+/** Capture an LLM node's natural output and trace reference from the pi session entries. Pure (entries in, data out),
+ * tested with fake entries. The adapter records the session's leaf entry id when a node starts; at node_done the
+ * node's entries are everything after that id. */
+import { createHash } from "node:crypto";
+
+/** The slice of a pi session entry this module reads (see pi docs: session-format.md). */
+export interface EntryLike {
+  id: string;
+  type: string;
+  message?: { role?: string; content?: unknown };
+}
+
+/** Entries recorded after `afterId` (exclusive), in order. afterId null → all entries. Unknown id → none (never guess). */
+export function entriesSince(entries: EntryLike[], afterId: string | null): EntryLike[] {
+  if (afterId === null) return entries;
+  const i = entries.findIndex((e) => e.id === afterId);
+  return i < 0 ? [] : entries.slice(i + 1);
+}
+
+/** Text of one message's content: plain string, or the concatenated text blocks (tool calls and others ignored). */
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((b): b is { type: string; text: string } => !!b && typeof b === "object" && (b as { type?: unknown }).type === "text" && typeof (b as { text?: unknown }).text === "string")
+    .map((b) => b.text)
+    .join("\n")
+    .trim();
+}
+
+/** The last assistant message that has real text — skipping tool-call-only messages, which carry no answer. */
+export function lastAssistantText(entries: EntryLike[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.type !== "message" || e.message?.role !== "assistant") continue;
+    const t = textOf(e.message.content);
+    if (t) return t;
+  }
+  return null;
+}
+
+export interface SessionRef {
+  file: string;
+  /** leaf entry id when the node started (exclusive); null = from the beginning of the session */
+  fromId: string | null;
+  /** last entry id included */
+  toId: string | null;
+  entries: number;
+  /** sha256 over the JSON of the included entries — a later edit or deletion of the session is detectable */
+  hash: string;
+}
+
+/** Trace reference for the entries a node spanned. */
+export function sessionRef(file: string, entries: EntryLike[], fromId: string | null): SessionRef {
+  const span = entriesSince(entries, fromId);
+  return {
+    file,
+    fromId,
+    toId: span.length ? span[span.length - 1].id : fromId,
+    entries: span.length,
+    hash: createHash("sha256").update(JSON.stringify(span)).digest("hex"),
+  };
+}
+
+/* ==================== FILE: src/records.ts ==================== */
+
+/** Run records + edit records + approved-content hashes, stored in .pi/graph/records/ — sibling of the editable layer.
+ * Measurement design (README "Planned"): run records are facts only; the SIM "attempt" is the deferred evaluation record.
+ * The v1 per-run AttemptRecord was removed before anything was deployed live, so there is no migration. */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { hashFile } from "./loader.ts";
+import type { EditRecord, GraphFile, RunRecord } from "./types.ts";
+
+const runRecordsPath = (recordsDir: string) => join(recordsDir, "runs.jsonl");
+const editsPath = (dir: string) => join(dir, "edits.jsonl");
+
+const appendJsonl = (path: string, r: unknown) => {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(r)}\n`, { flag: "a" });
+};
+
+const readJsonl = <T>(path: string): T[] => {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as T);
+};
+
+export function appendRunRecord(recordsDir: string, r: RunRecord) {
+  appendJsonl(runRecordsPath(recordsDir), r);
+}
+
+export function readRunRecords(recordsDir: string): RunRecord[] {
+  return readJsonl<RunRecord>(runRecordsPath(recordsDir));
+}
+
+/** Append an approved edit proposal; one JSON object per line. */
+export function appendEdit(dir: string, e: EditRecord) {
+  appendJsonl(editsPath(dir), e);
+}
+
+export function readEdits(dir: string): EditRecord[] {
+  return readJsonl<EditRecord>(editsPath(dir));
+}
+
+/** Latest approved edit, or null when none exist yet (seed runs have no edit to test). */
+export function latestEdit(dir: string): EditRecord | null {
+  const all = readEdits(dir);
+  return all.length ? all[all.length - 1] : null;
+}
+
+const versionPath = (recordsDir: string) => join(recordsDir, "version.json");
+
+/** Current graph version. 0 = no approval recorded yet (i.e. nothing installable has happened);
+ * /graph init's seed install records version 1, each approved edit bumps by one. */
+export function readVersion(recordsDir: string): number {
+  try {
+    return (JSON.parse(readFileSync(versionPath(recordsDir), "utf8")) as { version: number }).version ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Record the approval: bumps the monotonic graph version and stores content hashes of the graph + every node file.
+ * The loader refuses mismatches; runs record the returned version. */
+export function approve(graphDir: string, recordsDir: string, graph: GraphFile): number {
+  mkdirSync(recordsDir, { recursive: true });
+  const files: Record<string, string> = { "graph.json": hashFile(join(graphDir, "graph.json")) };
+  for (const n of graph.nodes) if (n.file) files[n.file] = hashFile(join(graphDir, n.file));
+  const version = readVersion(recordsDir) + 1;
+  writeFileSync(versionPath(recordsDir), `${JSON.stringify({ version }, null, 2)}\n`);
+  writeFileSync(join(recordsDir, "approved-hashes.json"), `${JSON.stringify({ version, files }, null, 2)}\n`);
+  return version;
+}
+
+/* ==================== FILE: src/scan.ts ==================== */
+
+/** Static scan of node code. Node code computes and returns labels; it does not touch the world.
+ *
+ * Two kinds of finding, both errors:
+ *  1. MODULE LOADING (import / export-from / require / dynamic import): allowed only for specifiers in
+ *     ALLOWED_MODULES — currently empty, so any module reference fails (relative paths included: code nodes are
+ *     imported from a data: URL and cannot resolve siblings anyway). An allowlist closes the old blocklist's gaps
+ *     (os, http/https, vm, worker_threads, module/createRequire, …) by construction.
+ *  2. ESCAPE HATCHES that are not imports: eval, new Function, globalThis, process.cwd/env/exit/binding. */
+import { existsSync, readFileSync } from "node:fs";
+
+/** Module specifiers node code may load. Empty on purpose; add an exact specifier (e.g. "node:util") when a node has a case. */
+const ALLOWED_MODULES = new Set<string>();
+
+const SPECIFIER_PATTERNS: Array<[RegExp, string]> = [
+  [/\bimport\s+(?:type\s+)?[^;'"]*?\bfrom\s*["']([^"']+)["']/g, "import"],
+  [/\bimport\s*["']([^"']+)["']/g, "side-effect import"],
+  [/\bexport\s+[^;'"]*?\bfrom\s*["']([^"']+)["']/g, "re-export"],
+  [/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g, "require"],
+  [/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g, "dynamic import"],
+];
+
+/** A computed specifier can't be checked against the allowlist, so it is never allowed. */
+const NON_LITERAL: Array<[RegExp, string]> = [
+  [/\brequire\s*\(\s*[^"'\s)]/, "require(...) with a computed argument"],
+  [/\bimport\s*\(\s*[^"'\s)]/, "dynamic import(...) with a computed argument"],
+];
+
+const ESCAPE_HATCHES: Array<[RegExp, string]> = [
+  [/\beval\s*\(/, "eval(...)"],
+  [/\bnew\s+Function\s*\(/, "new Function(...)"],
+  [/\bglobalThis\s*[.[]/, "globalThis access"],
+  [/\bprocess\s*\.\s*(cwd|env|exit|binding)/, "process access"],
+];
+
+const WHY = "node code may not import modules (allowlist is empty; a code node only computes and returns a label)";
+
+/** Returns one message per hit, or [] if the file is clean (or absent — the file-exists validator reports that). */
+export function scanNodeFile(path: string): string[] {
+  if (!existsSync(path)) return [];
+  const src = readFileSync(path, "utf8");
+  const out: string[] = [];
+  for (const [re, what] of SPECIFIER_PATTERNS) {
+    for (const m of src.matchAll(re)) if (!ALLOWED_MODULES.has(m[1])) out.push(`${what} of "${m[1]}" — ${WHY}`);
+  }
+  for (const [re, what] of NON_LITERAL) if (re.test(src)) out.push(`${what} — ${WHY}`);
+  for (const [re, what] of ESCAPE_HATCHES) if (re.test(src)) out.push(what);
+  return out;
+}
+
+/* ==================== FILE: src/guard.ts ==================== */
+
+/**
+ * Effects-based guard for the editable layer: `.pi/graph/nodes/` and `.pi/graph/records/`.
+ *
+ * Regex guards over bash command text proved unreliable (false positives on grep/python/heredocs
+ * mentioning a path; bypasses via quoting, cd, for-loops — the same lesson comfyagent learned), so
+ * we do not try to judge bash at all: when a bash call starts we snapshot the guarded dirs, and
+ * after it finishes we restore anything it changed. Read-only commands are never blocked; any
+ * mutation, however made, is rolled back and reported in the tool result.
+ *
+ * Direct write/edit into the guarded dirs IS blocked (cheap, reliable — those tools carry a path).
+ * The graph layer is changed only through the graph edit tools, which validate and record
+ * approval hashes. Pure module: no ExtensionAPI imports, tested with fakes.
+ */
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+export const SNAP_CAP = 5 * 1024 * 1024; // files up to 5 MB are restored in full; larger only reported
+
+export type Snap = Map<string, { hash: string; content: Buffer | null }>;
+
+const walkFiles = (dir: string, base = ""): string[] => {
+  const out: string[] = [];
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    const rel = base ? `${base}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...walkFiles(join(dir, e.name), rel));
+    else if (e.isFile()) out.push(rel);
+  }
+  return out;
+};
+
+export const snap = (dir: string): Snap | null => {
+  if (!existsSync(dir)) return null;
+  const m: Snap = new Map();
+  for (const rel of walkFiles(dir)) {
+    const buf = readFileSync(join(dir, rel));
+    m.set(rel, { hash: createHash("sha256").update(buf).digest("hex"), content: buf.length <= SNAP_CAP ? buf : null });
+  }
+  return m;
+};
+
+export const changed = (before: Snap, after: Snap) =>
+  before.size !== after.size || [...before].some(([k, v]) => after.get(k)?.hash !== v.hash);
+
+/** restore(dir, before) reverts dir to the snapshot; returns human-readable notes. */
+export const restore = (dir: string, before: Snap | null): string[] => {
+  const notes: string[] = [];
+  const after = snap(dir);
+  if (before === null) {
+    if (after !== null) {
+      rmSync(dir, { recursive: true, force: true });
+      notes.push(`removed created directory ${dir}`);
+    }
+    return notes;
+  }
+  if (after === null) {
+    // whole dir deleted
+    for (const [rel, old] of before) {
+      if (old.content) {
+        mkdirSync(dirname(join(dir, rel)), { recursive: true });
+        writeFileSync(join(dir, rel), old.content);
+        notes.push(`restored deleted ${rel}`);
+      } else notes.push(`NOT restored (>${SNAP_CAP} bytes, deleted): ${rel}`);
+    }
+    return notes;
+  }
+  for (const [rel, cur] of after) {
+    const old = before.get(rel);
+    if (!old) {
+      rmSync(join(dir, rel));
+      notes.push(`removed added file ${rel}`);
+    } else if (old.hash !== cur.hash) {
+      if (old.content) {
+        writeFileSync(join(dir, rel), old.content);
+        notes.push(`restored modified ${rel}`);
+      } else notes.push(`NOT restored (>${SNAP_CAP} bytes, modified): ${rel}`);
+    }
+  }
+  for (const [rel, old] of before) {
+    if (!after.has(rel)) {
+      if (old.content) {
+        mkdirSync(dirname(join(dir, rel)), { recursive: true });
+        writeFileSync(join(dir, rel), old.content);
+        notes.push(`restored deleted ${rel}`);
+      } else notes.push(`NOT restored (>${SNAP_CAP} bytes, deleted): ${rel}`);
+    }
+  }
+  return notes;
+};
+
+/** Snapshot helper for a whole call: [before, after] of every guarded dir. */
+export const guardDirs = (project: string) => [join(project, ".pi/graph/nodes"), join(project, ".pi/graph/records")];
+
+/** True when the guard should run at all: only once the graph layer exists. */
+export const guardActive = (project: string) => existsSync(join(project, ".pi/graph/nodes"));
+
+/** Blocks direct write/edit into the guarded dirs; reads are free. */
+export const graphPathReason = (project: string, rawPath: string): string | null => {
+  const p = resolve(project, String(rawPath ?? "").replace(/^@/, ""));
+  return guardDirs(project).some((g) => p === g || p.startsWith(g + "/"))
+    ? "The graph layer is changed only through the graph edit tools (validated, approval hashes recorded); direct writes are blocked. Reading is fine."
+    : null;
+};
+
+/* ==================== FILE: src/editFlow.ts ==================== */
+
+/** Edit proposal flow, pure module (no ExtensionAPI imports): stage → validate → approve → apply.
+ *
+ * The agent never writes into .pi/graph/nodes/ (guarded). Instead:
+ *   1. propose    — stageCopy() copies the editable layer to .pi/graph/staging/ (unguarded, agent-writable)
+ *   2. edit       — the agent changes the staging copy with normal write/edit tools
+ *   3. validate   — validateStaged() runs the graph validators + import scan over the staging copy (loadGraph)
+ *   4. approve    — the user judges; applyStaged() swaps staging in atomically, records approval hashes and the EditRecord
+ */
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { loadGraph, graphDir, hashFile } from "./loader.ts";
+import { appendEdit, approve } from "./records.ts";
+import type { EditRecord, Issue } from "./types.ts";
+
+export const stagingDir = (project: string) => join(project, ".pi/graph/staging");
+
+/** Stage 1: replace the staging copy with a fresh copy of the editable layer. */
+export function stageCopy(project: string): void {
+  const src = graphDir(project);
+  const dst = stagingDir(project);
+  rmSync(dst, { recursive: true, force: true });
+  mkdirSync(join(dst, ".."), { recursive: true });
+  cpSync(src, dst, { recursive: true });
+}
+
+/** Stage 3: validate the staging copy. Errors block approval; warnings pass through. */
+export function validateStaged(project: string): { ok: boolean; error?: string; issues: Issue[] } {
+  const r = loadGraph(stagingDir(project));
+  if (!r.ok) return { ok: false, error: r.error, issues: [] };
+  const errs = r.issues.filter((i) => i.severity === "error");
+  if (errs.length) return { ok: false, error: errs.map((i) => i.message).join("; "), issues: r.issues };
+  return { ok: true, issues: r.issues };
+}
+
+/** Stage 4: swap the validated staging copy in. Caller must have validated and gotten user approval.
+ * Records approval hashes (from the loader), bumps the graph version, and appends the EditRecord (version-stamped).
+ * Also derives coverage ops from the live↔staged graph.json diff (see graphDiff) — kept on the record. */
+export function applyStaged(project: string, edit: EditRecord, shown?: Record<string, string>): void {
+  const live = graphDir(project);
+  const staged = stagingDir(project);
+  if (!existsSync(staged)) throw new Error("no staging copy — call graph_edit_propose first");
+  // Apply exactly what the user saw: staging is agent-writable, and the approval dialog can stay open
+  // for a long time. If anything in staging differs from the snapshot taken when the dialog opened,
+  // refuse rather than apply content nobody approved.
+  if (shown) {
+    const drift = diffHashes(shown, stagingHashes(project));
+    if (drift.length) throw new Error(`staging changed after the approval dialog opened (${drift.join(", ")}) — nothing applied; resubmit`);
+  }
+  const r = loadGraph(staged);
+  if (!r.ok) throw new Error(`staged graph invalid: ${r.error}`);
+  // copy to a sibling then rename-swap: the live layer is never absent for longer than one rename
+  // (delete-then-copy left a window where a failure meant no live graph at all)
+  const incoming = live + ".incoming";
+  const outgoing = live + ".outgoing";
+  rmSync(incoming, { recursive: true, force: true });
+  cpSync(staged, incoming, { recursive: true });
+  if (existsSync(live)) renamable(live, outgoing);
+  renamable(incoming, live);
+  rmSync(outgoing, { recursive: true, force: true });
+  rmSync(staged, { recursive: true, force: true });
+  const version = approve(live, join(live, "..", "records"), r.graph);
+  appendEdit(join(live, "..", "records"), { ...edit, version });
+}
+
+function renamable(from: string, to: string) {
+  try {
+    renameSync(from, to);
+  } catch (e) {
+    // cross-device or platform quirk: fall back to copy+rm (still safe, just not atomic)
+    if (existsSync(to)) rmSync(to, { recursive: true, force: true });
+    cpSync(from, to, { recursive: true });
+    rmSync(from, { recursive: true, force: true });
+    if (process.env.FLOW_GRAPHS_DEBUG) console.error(`[flow-graphs] rename fallback used: ${(e as Error).message}`);
+  }
+}
+
+/** Coverage ops derived from the live↔staged graph diff (+ node-file hash comparison): which nodes/edges the edit
+ * touches, so a run "covers" the edit if it executes a touched node or crosses an added edge. */
+export function graphDiff(project: string): {
+  addedNodes: string[];
+  removedNodes: string[];
+  changedNodes: string[];
+  addedEdges: Array<{ from: string; label: string; to: string }>;
+  removedEdges: Array<{ from: string; label: string; to: string }>;
+} {
+  const live = loadGraph(graphDir(project));
+  const staged = loadGraph(stagingDir(project));
+  const lg = live.ok ? live.graph : { nodes: [], edges: [] } as never;
+  const sg = staged.ok ? staged.graph : { nodes: [], edges: [] } as never;
+  const edgeKey = (e: { from: string; label: string; to: string }) => `${e.from}\u0000${e.label}\u0000${e.to}`;
+  const liveNodes = new Map(lg.nodes.map((n) => [n.name, n]));
+  const stagedNodes = new Map(sg.nodes.map((n) => [n.name, n]));
+  const liveEdges = new Map(lg.edges.map((e) => [edgeKey(e), e]));
+  const stagedEdges = new Map(sg.edges.map((e) => [edgeKey(e), e]));
+  const changedNodes = [...stagedNodes].filter(([name, sn]) => {
+    const ln = liveNodes.get(name);
+    if (!ln) return false;
+    if (JSON.stringify(ln) !== JSON.stringify(sn)) return true;
+    // same def but different node-file content counts as changed too
+    const lf = ln.file ? hashQuiet(graphDir(project), ln.file) : null;
+    const sf = sn.file ? hashQuiet(stagingDir(project), sn.file) : null;
+    return lf !== null && sf !== null && lf !== sf;
+  }).map(([name]) => name);
+  return {
+    addedNodes: [...stagedNodes.keys()].filter((n) => !liveNodes.has(n)),
+    removedNodes: [...liveNodes.keys()].filter((n) => !stagedNodes.has(n)),
+    changedNodes,
+    addedEdges: [...stagedEdges.values()].filter((e) => !liveEdges.has(edgeKey(e))),
+    removedEdges: [...liveEdges.values()].filter((e) => !stagedEdges.has(edgeKey(e))),
+  };
+}
+
+const hashQuiet = (dir: string, rel: string): string | null => {
+  try {
+    return hashFile(join(dir, rel));
+  } catch {
+    return null;
+  }
+};
+
+/** Diff helper for the approval dialog: files that differ (or exist on one side only), by content hash. */
+export function stagedChanges(project: string): string[] {
+  const live = graphDir(project);
+  const staged = stagingDir(project);
+  const names = new Set([...list(live), ...list(staged)]);
+  const out: string[] = [];
+  for (const rel of [...names].sort()) {
+    const a = existsSync(join(live, rel)) ? hashFile(join(live, rel)) : null;
+    const b = existsSync(join(staged, rel)) ? hashFile(join(staged, rel)) : null;
+    if (a !== b) out.push(a === null ? `added ${rel}` : b === null ? `deleted ${rel}` : `modified ${rel}`);
+  }
+  return out;
+}
+
+const list = (dir: string): string[] => {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  const walk = (d: string, base: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const rel = base ? `${base}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(join(d, e.name), rel);
+      else out.push(rel);
+    }
+  };
+  walk(dir, "");
+  return out;
+};
+
+/** Content hash of every file in the staging copy (all files, not only those graph.json references). */
+export function stagingHashes(project: string): Record<string, string> {
+  const dir = stagingDir(project);
+  const out: Record<string, string> = {};
+  for (const rel of list(dir)) out[rel] = hashFile(join(dir, rel));
+  return out;
+}
+
+/** Files added, removed or modified between two hash maps. */
+const diffHashes = (a: Record<string, string>, b: Record<string, string>): string[] => {
+  const out: string[] = [];
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)]))
+    if (a[k] !== b[k]) out.push(k in a ? (k in b ? `modified ${k}` : `deleted ${k}`) : `added ${k}`);
+  return out.sort();
+};
+
+/* ==================== FILE: src/init.ts ==================== */
+
+/** /graph init: install the seed graph as the first (approved) graph. Refuses to clobber an existing layer. */
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { graphDir, recordsDir } from "./loader.ts";
+import { approve } from "./records.ts";
+import { seedGraph, seedNodeFiles } from "./seed.ts";
+
+export type InitResult = { ok: true; files: string[] } | { ok: false; error: string };
+
+export function installSeed(project: string): InitResult {
+  const gdir = graphDir(project);
+  if (existsSync(gdir)) return { ok: false, error: `graph layer already exists at ${gdir} — /graph init refuses to overwrite it` };
+  const files = ["graph.json", ...Object.keys(seedNodeFiles)];
+  mkdirSync(gdir, { recursive: true });
+  writeFileSync(join(gdir, "graph.json"), `${JSON.stringify(seedGraph(), null, 2)}\n`);
+  for (const [name, content] of Object.entries(seedNodeFiles)) writeFileSync(join(gdir, name), content);
+  approve(gdir, recordsDir(project), seedGraph());
+  return { ok: true, files };
+}
+
+/* ==================== FILE: src/seed.ts ==================== */
+
+/** Seed graph: the flow plan→approval→implement loop, ported as the first graph (also the validator test fixture). */
+import type { GraphFile } from "./types.ts";
+
+export const seedGraph = (name = "flow"): GraphFile => ({
+  name,
+  start: "plan",
+  nodes: [
+    { name: "plan", type: "llm", outputs: ["done", "question"], produces: ["items"], prompt: "Derive a short task plan from the user's goal (or the session context if a goal was given) and pass its work items as the `items` artifact (a list of short strings) when you exit \"done\". If no goal is known, exit with \"question\" to ask the user what to work on." },
+    { name: "plan-approval", type: "approval", outputs: ["approved", "rejected"], inputs: ["plan.items"] },
+    { name: "answer", type: "user", outputs: ["answered"] },
+    { name: "pick-item", type: "code", file: "pick-item.js", outputs: ["item", "complete"], inputs: ["plan.items"] },
+    { name: "implement", type: "llm", outputs: ["done", "question"], prompt: "Implement the current item from the plan. If something is genuinely blocking, exit with \"question\" to ask the user." },
+    { name: "user-answer", type: "user", outputs: ["answered"] },
+    { name: "verify", type: "approval", outputs: ["ok", "rework", "stop"] },
+    { name: "commit", type: "code", file: "commit.js", outputs: ["committed"] },
+    { name: "finish", type: "llm", outputs: ["done"], prompt: "Write a one-line summary of what the run accomplished (this becomes the run's outcome in your node_done summary)." },
+  ],
+  edges: [
+    { from: "plan", to: "plan-approval", label: "done" },
+    { from: "plan", to: "answer", label: "question" },
+    { from: "answer", to: "plan", label: "answered" },
+    { from: "plan-approval", to: "pick-item", label: "approved" },
+    { from: "plan-approval", to: "plan", label: "rejected" },
+    { from: "pick-item", to: "implement", label: "item" },
+    { from: "pick-item", to: "finish", label: "complete" },
+    { from: "implement", to: "verify", label: "done" },
+    { from: "implement", to: "user-answer", label: "question" },
+    { from: "user-answer", to: "implement", label: "answered" },
+    { from: "verify", to: "commit", label: "ok" },
+    { from: "verify", to: "implement", label: "rework" },
+    { from: "verify", to: "finish", label: "stop" },
+    { from: "commit", to: "pick-item", label: "committed" },
+  ],
+});
+
+/** Stub node code installed by /graph init. Deliberately minimal: filling these in is the agent's first edit proposal. */
+export const seedNodeFiles: Record<string, string> = {
+  "pick-item.js":
+    `// Seed stub: pick the next work item. Exit "item" with a note naming it, or "complete" when nothing is left.\n` +
+    `// Expected to be replaced by a real implementation via a graph edit proposal.\n` +
+    `export function run() {\n` +
+    `  return { output: "complete", note: "seed stub — no item source yet" };\n` +
+    `}\n`,
+  "commit.js":
+    `// Seed stub: commit the finished item. Exit "committed".\n` +
+    `export function run() {\n` +
+    `  return { output: "committed", note: "seed stub — no commit performed" };\n` +
+    `}\n`,
+};
+
+/* ==================== FILE: src/validators.ts ==================== */
+
+/** Validation logic: runs the active validators listed in ./validators/index.ts over a graph or edit record.
+ * Graph validators run on a copy after applying an edit (and on load); edit validators run on the record. */
+import type { EditRecord, GraphFile, Issue, ValidationCtx } from "./types.ts";
+import { graphValidators, editValidators } from "./validators/index.ts";
+
+export function runGraphValidators(graph: GraphFile, ctx: ValidationCtx): Issue[] {
+  return graphValidators.flatMap((v) => {
+    try {
+      return v(graph, ctx);
+    } catch (e) {
+      return [{ validator: "internal", severity: "error", message: `validator crashed: ${(e as Error).message}` }];
+    }
+  });
+}
+
+export function runEditValidators(record: EditRecord, ctx: ValidationCtx): Issue[] {
+  return editValidators.flatMap((v) => {
+    try {
+      return v(record, ctx);
+    } catch (e) {
+      return [{ validator: "internal", severity: "error" as const, message: `edit validator crashed: ${(e as Error).message}` }];
+    }
+  });
+}
+
+/* ==================== FILE: index.ts (the pi adapter) ==================== */
+
+/**
+ * flow-graphs — the workflow as a validated, agent-editable graph (replaces flow's hardcoded topology).
+ *
+ * Layers:
+ *   framework (src/*.ts)   pure modules: types, loader, validators, scan, records — no ExtensionAPI imports, tested with fakes
+ *   adapter (index.ts)     pi wiring: commands, hooks, node wrapper, dialogs
+ *   editable layer         <project>/.pi/graph/nodes/  — graph file + node code; agent-writable, never auto-loaded by pi
+ *   records                <project>/.pi/graph/records/ — attempt records (SIM fields) + approved-content hashes
+ *
+ * Safety model: everything in .pi/graph/nodes/ is agent-writable, so validation runs on LOAD (not only on edit) and the
+ * loader refuses files whose content hash differs from the hashes recorded at approval time.
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { execSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { advance, checkOutput, nodeOf, planNode, renderInputs, startRun, type RunState } from "./src/engine.ts";
+import { graphDir, recordsDir, loadGraph, hashFile, importApprovedNode } from "./src/loader.ts";
+import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes } from "./src/editFlow.ts";
+import { runEditValidators } from "./src/validators.ts";
+import { installSeed } from "./src/init.ts";
+import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./src/artifacts.ts";
+import { entriesSince, lastAssistantText, sessionRef, type EntryLike } from "./src/capture.ts";
+import { appendRunRecord, readVersion } from "./src/records.ts";
+import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
+import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
+
+/** Run state lives in the records dir: run-state.json. Absent or node=null → not running. */
+const runStatePath = (project: string) => join(recordsDir(project), "run-state.json");
+const readRunState = (project: string): RunState | null => {
+  try {
+    const s = JSON.parse(readFileSync(runStatePath(project), "utf8")) as RunState;
+    return s.node ? s : null;
+  } catch {
+    return null;
+  }
+};
+const writeRunState = (project: string, s: RunState | null) => {
+  if (!existsSync(recordsDir(project))) return;
+  writeFileSync(runStatePath(project), JSON.stringify(s ?? { node: null, startedAt: "", steps: 0, lastLabel: null }, null, 2));
+};
+
+const text = (t: string, extra: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text: t }], details: {}, ...extra });
+
+export default function (pi: ExtensionAPI) {
+  // Effects-based guard on the editable layer (see src/guard.ts): direct write/edit blocked,
+  // bash mutations snapshot-and-restored. Active only once .pi/graph/nodes/ exists.
+  const pendingSnaps = new Map<string, Array<Snap | null>>(); // toolCallId -> snapshot of the guarded dirs
+  pi.on("tool_call", async (event: any, ctx: any) => {
+    if (!guardActive(ctx.cwd)) return undefined;
+    if (event.toolName === "write" || event.toolName === "edit") {
+      const reason = graphPathReason(ctx.cwd, String(event.input.path ?? ""));
+      if (reason) return { block: true, reason };
+    }
+    return undefined;
+  });
+  pi.on("tool_execution_start", async (event: any, ctx: any) => {
+    if (event.toolName !== "bash" || !guardActive(ctx.cwd)) return;
+    pendingSnaps.set(event.toolCallId, guardDirs(ctx.cwd).map(snap));
+  });
+  pi.on("tool_result", async (event: any, ctx: any) => {
+    const before = pendingSnaps.get(event.toolCallId);
+    if (!before || event.toolName !== "bash" || !guardActive(ctx.cwd)) return undefined;
+    pendingSnaps.delete(event.toolCallId);
+    const dirs = guardDirs(ctx.cwd);
+    const notes: string[] = [];
+    for (let i = 0; i < dirs.length; i++) {
+      const b = before[i],
+        now = snap(dirs[i]);
+      if (b === null && now === null) continue;
+      if (b !== null && now !== null && !changed(b, now)) continue;
+      notes.push(...restore(dirs[i], b));
+    }
+    if (!notes.length) return undefined;
+    return {
+      content: [
+        ...(event.content ?? []),
+        {
+          type: "text" as const,
+          text: `flow-graphs: a bash command changed the graph layer outside the graph edit tools; the changes were reverted:\n- ${notes.join("\n- ")}`,
+        },
+      ],
+      isError: true,
+    };
+  });
+  pi.on("tool_execution_end", async (event: any) => {
+    pendingSnaps.delete(event.toolCallId);
+  }); // aborted calls skip tool_result
+  /** Edit proposal flow: the agent stages a copy, edits it with normal tools, then submits for user approval. */
+  let stagedEdit: EditRecord | null = null;
+  pi.registerTool({
+    name: "graph_edit_propose",
+    label: "Graph Edit Propose",
+    description:
+      "Propose an edit to the workflow graph. Stages a copy of the graph layer at .pi/graph/staging/ — make your changes THERE with normal write/edit tools (the live layer is write-protected), then call graph_edit_submit. Provide a falsifiable prediction: what will measurably improve after the next run.",
+    parameters: {
+      type: "object",
+      properties: {
+        root_cause_id: { type: "string", description: "Stable id grouping attempts at this defect. Cite an existing root-cause id from earlier edits.jsonl, or mint a new short kebab-case id (e.g. rc-pick-item-blind)." },
+        root_cause: { type: "string", description: "The node or graph defect this edit responds to." },
+        change: { type: "string", description: "What you are changing, concretely." },
+        rationale: { type: "string", description: "Why this change should fix it." },
+        prediction: { type: "string", description: "Free-text before/after claim for the user's approval dialog." },
+        predictions: {
+          type: "array",
+          description: "Structured, mechanically judgeable predictions — only metrics you EXPECT TO MOVE. Unmentioned metrics are implicitly predicted to stay put.",
+          items: {
+            type: "object",
+            properties: {
+              metric: { type: "string", description: "Metric id (existing from earlier edits, or new kebab-case id you introduce)." },
+              direction: { type: "string", enum: ["up", "down"] },
+              size: { type: "string", description: "Expected size/threshold, e.g. '>20% fewer rework exits'." },
+              window: { type: "string", description: "Closing rule, e.g. '5 covering runs or 20 total runs'." },
+            },
+            required: ["metric", "direction", "size", "window"],
+          },
+        },
+      },
+      required: ["root_cause_id", "root_cause", "change", "rationale", "prediction"],
+    },
+    executionMode: "sequential",
+    async execute(_id: string, params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
+      if (!existsSync(graphDir(ctx.cwd))) return text("No graph to edit — /graph init first.", { isError: true });
+      const edit: EditRecord = {
+        id: `edit-${Date.now()}`,
+        date: new Date().toISOString(),
+        version: 0, // stamped by applyStaged at approval
+        rootCauseId: String(params.root_cause_id ?? "").trim(),
+        rootCause: String(params.root_cause ?? "").trim(),
+        change: String(params.change ?? "").trim(),
+        rationale: String(params.rationale ?? "").trim(),
+        prediction: String(params.prediction ?? "").trim(),
+        // kept as given: malformed entries are reported by the edit validators, not silently dropped or coerced
+        predictions: Array.isArray(params.predictions)
+          ? (params.predictions as any[]).map((p) => ({
+              metric: String(p?.metric ?? "").trim(),
+              direction: p?.direction as Prediction["direction"],
+              size: String(p?.size ?? "").trim(),
+              window: String(p?.window ?? "").trim(),
+            }))
+          : [],
+      };
+      // Validate the record BEFORE staging: a re-propose re-stages (wiping staged work), so record errors
+      // must surface here, while nothing has been staged yet — not at submit time.
+      const recErrs = runEditValidators(edit, { dir: graphDir(ctx.cwd) }).filter((i) => i.severity === "error");
+      if (recErrs.length) return text(`Proposal not staged — fix these and call graph_edit_propose again:\n- ${recErrs.map((i) => i.message).join("\n- ")}`, { isError: true });
+      stagedEdit = edit;
+      stageCopy(ctx.cwd);
+      return text(`Staged a copy at ${stagingDir(ctx.cwd)}. Make your graph changes there (graph.json and node files), then call graph_edit_submit. The user will be asked to approve; nothing goes live without approval.`);
+    },
+  } as any);
+
+  pi.registerTool({
+    name: "graph_edit_submit",
+    label: "Graph Edit Submit",
+    description: "Submit your staged graph edit for validation and user approval. Validates the staged copy; on approval it replaces the live graph layer and records approval hashes. Do not call until your staging changes are complete.",
+    parameters: { type: "object", properties: {}, required: [] },
+    executionMode: "sequential",
+    async execute(_id: string, _params: any, _s: unknown, _u: unknown, ctx: { cwd: string; ui: any }) {
+      if (!stagedEdit) return text("No proposal in progress — call graph_edit_propose first.", { isError: true });
+      if (!existsSync(stagingDir(ctx.cwd))) return text("No staging copy — call graph_edit_propose first.", { isError: true });
+      // an edit applied mid-run would swap the graph under the run's feet: the current node could
+      // vanish and the run record would mix two versions. Finish (or /graph stop) first.
+      if (readRunState(ctx.cwd))
+        return text("A graph run is in progress — edits cannot be applied mid-run. Finish or /graph stop the run, then submit.", { isError: true });
+      const v = validateStaged(ctx.cwd);
+      if (!v.ok) return text(`Staged graph is INVALID, not submitted: ${v.error}. Fix the staging copy and resubmit.`, { isError: true });
+      const changes = stagedChanges(ctx.cwd);
+      if (!changes.length) return text("Staged copy is identical to the live graph — nothing to approve. Make your changes in the staging dir first.", { isError: true });
+      const e = stagedEdit;
+      const recErrs = runEditValidators(e, { dir: graphDir(ctx.cwd) }).filter((i) => i.severity === "error");
+      if (recErrs.length) return text(`Edit record invalid: ${recErrs.map((i) => i.message).join("; ")}`, { isError: true });
+      const diff = graphDiff(ctx.cwd);
+      const ops: string[] = [
+        ...diff.addedNodes.map((n) => `added node ${n}`),
+        ...diff.removedNodes.map((n) => `removed node ${n}`),
+        ...diff.changedNodes.map((n) => `changed node ${n}`),
+        ...diff.addedEdges.map((x) => `added edge ${x.from} —"${x.label}"→ ${x.to}`),
+        ...diff.removedEdges.map((x) => `removed edge ${x.from} —"${x.label}"→ ${x.to}`),
+      ];
+      const desc = [
+        `Graph edit proposal "${e.id}" (${changes.length} file change${changes.length === 1 ? "" : "s"}):`,
+        ...changes.map((c) => `  - ${c}`),
+        ...ops.map((c) => `  - (graph) ${c}`),
+        `Root cause [${e.rootCauseId}]: ${e.rootCause}`,
+        `Change: ${e.change}`,
+        `Rationale: ${e.rationale}`,
+        `Prediction: ${e.prediction}`,
+        ...e.predictions.map((p) => `  - metric ${p.metric}: expect ${p.direction} — ${p.size} (window: ${p.window})`),
+        ...(v.issues.length ? [`Warnings: ${v.issues.map((i) => i.message).join("; ")}`] : []),
+      ].join("\n");
+      const shown = stagingHashes(ctx.cwd); // what the dialog describes; applyStaged refuses if staging drifts from this
+      const yes = await ctx.ui.confirm("Apply this graph edit?", desc);
+      if (!yes) return text("User declined the edit. The staging copy remains at .pi/graph/staging/ — revise and resubmit, or graph_edit_propose again.");
+      try {
+        applyStaged(ctx.cwd, e, shown);
+      } catch (err) {
+        return text(`Edit NOT applied: ${(err as Error).message}`, { isError: true });
+      }
+      stagedEdit = null;
+      return text(`Edit applied and approved: the live graph now matches the staged copy (${changes.length} change${changes.length === 1 ? "" : "s"}); approval hashes recorded. Run /graph run to test the prediction.`);
+    },
+  } as any);
+
+  pi.registerCommand("graph", {
+    description: "Graph: `/graph` status, `/graph init` (install + approve the seed graph), `/graph run` (approved graphs only), `/graph stop`.",
+    handler: async (args, ctx) => {
+      const sub = args.trim();
+      const project = ctx.cwd;
+      if (sub === "run") return void runGraph(pi, project, ctx);
+      if (sub === "init") return void initGraph(project, ctx);
+      if (sub === "stop") {
+        if (!readRunState(project)) return void ctx.ui.notify("graph: no run in progress.", "info");
+        writeRunState(project, null);
+        return void ctx.ui.notify("graph: run stopped (state kept; `/graph run` starts over).", "info");
+      }
+      const r = loadGraph(graphDir(project));
+      if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}`, "warning");
+      const errs = r.issues.filter((i) => i.severity === "error");
+      const run = readRunState(project);
+      ctx.ui.notify(
+        [
+          `graph: ${r.graph.name} — start=${r.graph.start}, ${r.graph.nodes.length} nodes, ${r.graph.edges.length} edges`,
+          errs.length ? `INVALID (${errs.length} errors): ${errs.map((i) => i.message).join("; ")}` : "valid",
+          r.hashState === "approved" ? "hashes match the approved record" : r.hashState === "unapproved" ? "CHANGES SINCE APPROVAL — nodes will not run until re-approved" : "no approval recorded yet",
+          run ? `run in progress: at "${run.node}" (step ${run.steps}, last label ${run.lastLabel ?? "—"})` : "no run in progress (`/graph run`)",
+          `(editable layer: ${graphDir(project)}, records: ${recordsDir(project)})`,
+        ].join("\n"),
+        errs.length || r.hashState !== "approved" ? "warning" : "info",
+      );
+    },
+  });
+
+  /** Run-record accumulation, keyed by project. Survives the settle boundary (module state); a session crash
+   * mid-run loses the in-memory trace — the run record is only written on completion anyway. */
+  const openRuns = new Map<string, { entry: string; rebuilt?: boolean; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string }>();
+  const gitHash = (project: string): string | undefined => {
+    try {
+      return execSync("git rev-parse HEAD", { cwd: project, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    } catch {
+      return undefined;
+    }
+  };
+  const openRun = (project: string, entry?: string) => {
+    if (!openRuns.has(project)) {
+      // rebuilding the accumulator while run-state shows an active run means pi reloaded mid-run:
+      // the trace so far is gone, so the eventual run record must be marked partial
+      const resumed = readRunState(project) != null && entry === undefined;
+      openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", rebuilt: resumed, trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project) });
+    }
+    return openRuns.get(project)!;
+  };
+
+  /** Write the run record when a run completes; clears the accumulator. */
+  function finishRun(project: string, state: RunState, exit: { node: string; label: string } | null) {
+    const run = openRuns.get(project);
+    if (!run) return;
+    openRuns.delete(project);
+    let rec: RunRecord;
+    try {
+      rec = {
+      id: `run-${Date.now()}`,
+      date: state.startedAt,
+      // captured at run start (run-state.json) — the run is attributed to the version it STARTED on,
+      // even if an edit was approved mid-run
+      version: (state as RunState & { version?: number }).version ?? readVersion(recordsDir(project)),
+      graphHash: (state as RunState & { graphHash?: string }).graphHash ?? (() => {
+        try {
+          return hashFile(join(graphDir(project), "graph.json"));
+        } catch {
+          return "";
+        }
+      })(),
+      entry: run.entry,
+      // pi reloaded mid-run: the trace was rebuilt from the current node, so this record is incomplete
+      partial: run.rebuilt || undefined,
+      exit,
+      steps: state.steps,
+      nodesExecuted: run.nodesExecuted,
+      edgesCrossed: run.edgesCrossed,
+      gitStart: run.gitStart,
+      gitEnd: gitHash(project),
+      trace: run.trace,
+      };
+      appendRunRecord(recordsDir(project), rec);
+    } catch (e) {
+      // never let record-writing break the run completion or swallow the completion notify
+      return void console.error("[flow-graphs] writing runs.jsonl failed:", (e as Error).message);
+    }
+  }
+
+  /** Drive the graph: perform the current node's action; loop over non-LLM nodes, pause on LLM (waits for node_done). */
+  async function drive(project: string, ctx: any) {
+    const loaded = loadGraph(graphDir(project));
+    if (!loaded.ok || loaded.hashState !== "approved") return void ctx.ui.notify(`graph: cannot run (${loaded.ok ? "changes since approval — re-approve first" : loaded.error})`, "warning");
+    const { graph } = loaded;
+    let state = readRunState(project);
+    if (!state) return void ctx.ui.notify("graph: no run in progress.", "info");
+    for (;;) {
+      state = enterNode(state); // bump the visit count: which visit of a node produced an artifact
+      const planned = planNode(graph, state);
+      if (!planned.ok) return void ctx.ui.notify(`graph: ${planned.error}`, "error");
+      const a = planned.action;
+      const run = openRun(project);
+      const enteredAt = new Date().toISOString();
+      let label: string | null = null;
+      const t: NodeTrace = { node: a.node.name, type: a.node.type, enteredAt };
+      let produced: Record<string, unknown> | undefined; // artifacts a non-llm node wrote this visit
+      const inputsNow = resolveInputs(a.node, state);
+      const seen = Object.fromEntries(Object.entries(inputsNow).filter(([, v]) => v != null));
+      if (Object.keys(seen).length) t.artifactsIn = seen as NodeTrace["artifactsIn"];
+      if (a.kind === "llm") {
+        // entries after this leaf id are the node's span (response capture + trace session reference)
+        state = { ...state, nodeStartLeaf: ctx.sessionManager?.getLeafId?.() ?? null };
+        writeRunState(project, state);
+        t.message = a.message;
+        run.trace.push(t);
+        run.nodesExecuted.push(a.node.name);
+        pi.sendUserMessage(a.message, { deliverAs: "followUp" }); // agent is mid-settle: queue, don't send inline (inline throws "already processing")
+        return;
+      } else if (a.kind === "approval") {
+        const shownInputs = renderInputs(a.node, state);
+        label = await ctx.ui.select(shownInputs ? `${a.prompt}\n${shownInputs}` : a.prompt, a.node.outputs);
+        if (label == null) return void ctx.ui.notify("graph: paused — approval dismissed.", "warning");
+        t.human = { prompt: a.prompt, chosen: label };
+      } else if (a.kind === "user") {
+        const reply = await ctx.ui.input(a.prompt, "");
+        if (reply == null) return void ctx.ui.notify("graph: paused — user input dismissed.", "warning");
+        label = a.node.outputs.length === 1 ? a.node.outputs[0] : await ctx.ui.select(`Node "${a.node.name}" — which exit?`, a.node.outputs);
+        if (label == null) return void ctx.ui.notify("graph: paused.", "warning");
+        t.human = { prompt: a.prompt, chosen: label };
+        produced = { response: reply };
+      } else {
+        // code node: import its module, run(), expect { output, note? }. importApprovedNode reads the file once,
+        // checks those exact bytes against the approved hash, and imports them — no check-then-reread gap
+        // (dialogs earlier in this loop can be open for minutes). Content-unique URL, so no stale import cache.
+        const imp = await importApprovedNode(graphDir(project), a.file);
+        if (!imp.ok) return void ctx.ui.notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
+        if (typeof imp.mod.run !== "function") return void ctx.ui.notify(`graph: code node ${a.node.name} exports no run(); run paused.`, "error");
+        try {
+          // reserved "ask" escape: run() may return { output: "ask", note: <question> } — the user is
+          // asked and the node re-runs with their answer in the context (max 3 asks per step visit)
+          let userAnswer: string | undefined;
+          let out: { output?: unknown; note?: unknown } | undefined;
+          for (let asks = 0; ; asks++) {
+            out = (await imp.mod.run({ project, graph, state, userAnswer, inputs: inputsNow })) as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
+            const kind = String(out?.output ?? "");
+            if ((kind !== "ask" && kind !== "choose") || asks >= 3) break;
+            const q = String(out?.note ?? "(no question given)");
+            let answer: string | null;
+            if (kind === "choose") {
+              const opts = Array.isArray(out?.options) ? (out!.options as unknown[]).map((o) => String(o)) : [];
+              if (!opts.length) { userAnswer = undefined; break; }
+              answer = await ctx.ui.select(`Graph "${graph.name}", code node "${a.node.name}" asks: ${q}`, opts);
+            } else {
+              answer = await ctx.ui.input(`Graph "${graph.name}", code node "${a.node.name}" asks: ${q}`, "");
+            }
+            if (answer == null) {
+              userAnswer = undefined; // dismissed — tell the node, and stop it asking again this visit
+              out = { output: kind, note: undefined };
+              break;
+            }
+            userAnswer = answer;
+          }
+          if (String(out?.output ?? "") === "ask" || String(out?.output ?? "") === "choose") {
+            t.human = { prompt: "ask (dismissed)", chosen: "(no answer)" };
+            run.trace.push(t);
+            return void ctx.ui.notify(`graph: code node ${a.node.name} asked but the user dismissed it; run paused.`, "warning");
+          }
+          t.code = { result: out, userAnswer };
+          label = String(out?.output ?? "");
+          if (out?.artifacts != null) {
+            if (typeof out.artifacts !== "object" || Array.isArray(out.artifacts)) return void ctx.ui.notify(`graph: code node ${a.node.name} returned \`artifacts\` that is not an object; run paused.`, "error");
+            produced = out.artifacts as Record<string, unknown>;
+          }
+          if (label === "ask") {
+            return void ctx.ui.notify(`graph: code node ${a.node.name} still returned "ask" after 3 asks; run paused.`, "error");
+          }
+          if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${String(out.note)}`, "info");
+        } catch (e) {
+          return void ctx.ui.notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
+        }
+      }
+      const from = state.node!;
+      const rec = recordArtifacts(state, a.node, produced);
+      if (!rec.ok) return void ctx.ui.notify(`graph: ${rec.error}; run paused at "${state.node}".`, "error");
+      const lacking = missingRequiredFor(graph, from, label, rec.state);
+      if (lacking.length) return void ctx.ui.notify(`graph: node "${from}" exited "${label}" but the next node needs missing artifact(s) ${lacking.join(", ")}; run paused.`, "error");
+      if (Object.keys(rec.written).length) t.artifactsOut = rec.written;
+      state = rec.state;
+      const r = advance(graph, state, label);
+      if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
+      t.output = label;
+      t.exitedAt = new Date().toISOString();
+      run.trace.push(t);
+      if (!run.nodesExecuted.includes(a.node.name) || run.nodesExecuted[run.nodesExecuted.length - 1] !== a.node.name) run.nodesExecuted.push(a.node.name);
+      run.edgesCrossed.push({ from, label: label!, to: r.state.node ?? "" });
+      state = r.state;
+      writeRunState(project, state);
+      if (r.done) {
+        finishRun(project, state, { node: from, label: label! });
+        return void ctx.ui.notify(`graph: ${r.note} (${state.steps} steps).`, "info");
+      }
+    }
+  }
+
+  /** `/graph init`: install the seed graph and record its approval, so it can run immediately. */
+  async function initGraph(project: string, ctx: any) {
+    const yes = await ctx.ui.confirm(
+      "Install seed graph?",
+      "Writes the seed graph (plan→approval→implement loop, with stub code nodes) into .pi/graph/nodes/ and records its approval. Refuses if a graph layer already exists.",
+    );
+    if (!yes) return void ctx.ui.notify("graph: init cancelled.", "info");
+    const r = installSeed(project);
+    if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}`, "warning");
+    return void ctx.ui.notify(`graph: seed graph installed and approved (${r.files.join(", ")}). /graph run to start.`, "info");
+  }
+
+  /** `/graph run`: approved graph + fresh run state, then drive. */
+  function runGraph(pi: ExtensionAPI, project: string, ctx: any) {
+    const loaded = loadGraph(graphDir(project));
+    if (!loaded.ok) return void ctx.ui.notify(`graph: ${loaded.error}`, "warning");
+    if (loaded.hashState === "none") return void ctx.ui.notify("graph: not approved yet — approve the graph before running it.", "warning");
+    if (loaded.hashState === "unapproved") return void ctx.ui.notify("graph: changes since approval — re-approve before running.", "warning");
+    if (readRunState(project)) return void ctx.ui.notify("graph: a run is already in progress (`/graph` for state, `/graph stop` to cancel).", "warning");
+    // capture the version + graph hash the run STARTS on — finishRun attributes the run to these,
+    // so a mid-run approval can't steal attribution (edits mid-run are refused in graph_edit_submit)
+    let startVersion = 0;
+    try {
+      startVersion = readVersion(recordsDir(project));
+    } catch {}
+    writeRunState(project, {
+      ...startRun(loaded.graph),
+      version: startVersion,
+      graphHash: hashFile(join(graphDir(project), "graph.json")),
+    } as RunState);
+    openRun(project, loaded.graph.start);
+    void drive(project, ctx);
+  }
+
+  /** LLM nodes exit through node_done: validated here, applied at the settle boundary (flow's stage_done pattern). */
+  pi.registerTool({
+    name: "node_done",
+    label: "Node Done",
+    description:
+      "Report the current graph node complete. output must be one of the node's declared outputs (named in your instructions); summary is 1-3 lines on what the node produced.",
+    parameters: {
+      type: "object",
+      properties: {
+        output: { type: "string", description: "Which of the node's declared outputs you leave by (or the reserved escapes \"ask\" / \"choose\")." },
+        summary: { type: "string", description: "What the node produced, 1-3 lines. For \"ask\"/\"choose\": the question." },
+        options: { type: "array", items: { type: "string" }, description: "choose only: the options the user picks from." },
+        artifacts: { type: "object", description: "Artifacts this node produces, by bare name (e.g. {\"items\": [...]}) — only names the node declares in `produces`, plus `response` (defaults to your last answer text). Needed when your instructions list produced artifacts." },
+      },
+      required: ["output", "summary"],
+    },
+    executionMode: "sequential",
+    async execute(_id: string, params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
+      const loaded = loadGraph(graphDir(ctx.cwd));
+      const state = readRunState(ctx.cwd);
+      if (!loaded.ok || !state) return text("No graph run is in progress.", { isError: true });
+      const node = nodeOf(loaded.graph, state.node);
+      if (!node || node.type !== "llm") return text("node_done is only valid while an LLM node of the graph is current.", { isError: true });
+      const summary = String(params?.summary ?? "").trim();
+      if (!summary) return text("node_done requires a non-empty `summary`.", { isError: true });
+      const output = String(params?.output ?? "");
+      // "ask" is the reserved universal escape: valid from any node, intercepted at the settle
+      // boundary (the user is asked; their answer is injected back into this same node)
+      if (output !== "ask" && output !== "choose") {
+        const bad = checkOutput(node, output);
+        if (bad) return text(`Not recorded: ${bad}. Call node_done again with a declared output (or "ask"/"choose" to involve the user).`, { isError: true });
+      }
+      const rawArtifacts = params?.artifacts;
+      if (rawArtifacts != null && (typeof rawArtifacts !== "object" || Array.isArray(rawArtifacts))) return text("Not recorded: `artifacts` must be an object of name → value.", { isError: true });
+      let nextState: RunState = state;
+      let written: NonNullable<NodeTrace["artifactsOut"]> = {};
+      const sm = (ctx as any).sessionManager;
+      const entries: EntryLike[] = output === "ask" || output === "choose" ? [] : (sm?.getEntries?.() ?? []);
+      const startLeaf = state.nodeStartLeaf; // undefined = not recorded (e.g. pi reloaded mid-run): never guess a span
+      if (output !== "ask" && output !== "choose") {
+        const span = startLeaf === undefined ? [] : entriesSince(entries, startLeaf);
+        const values: Record<string, unknown> = { response: lastAssistantText(span) ?? summary, ...(rawArtifacts as Record<string, unknown> | undefined) };
+        const rec = recordArtifacts(state, node, values);
+        if (!rec.ok) return text(`Not recorded: ${rec.error}. Call node_done again with valid artifacts.`, { isError: true });
+        const lacking = missingRequiredFor(loaded.graph, node.name, output, rec.state);
+        if (lacking.length) return text(`Not recorded: exiting "${output}" leads to a node that needs missing artifact(s): ${lacking.join(", ")}. Provide them via node_done's artifacts parameter (bare names, e.g. "items" for "plan.items"), or exit another way.`, { isError: true });
+        nextState = rec.state;
+        written = rec.written;
+      }
+      const options = Array.isArray(params?.options) ? (params.options as unknown[]).map((o) => String(o)).filter((o) => o.trim()) : [];
+      // stash the chosen exit; agent_before_settle applies it (the run ends after this tool call)
+      const run = openRun(ctx.cwd);
+      const t = run.trace.find((x) => x.node === node.name && !x.exitedAt);
+      if (t) {
+        t.output = String(params.output);
+        t.exitedAt = new Date().toISOString();
+        t.summary = summary.slice(0, 500);
+        if (Object.keys(written).length) t.artifactsOut = written;
+        if (output !== "ask" && output !== "choose" && startLeaf !== undefined) t.session = sessionRef(sm?.getSessionFile?.() ?? "", entries, startLeaf);
+      }
+      writeRunState(ctx.cwd, { ...nextState, lastLabel: `pending:${params.output}` } as RunState);
+      writePending(ctx.cwd, { output: String(params.output), summary: summary.slice(0, 500), options });
+      return text("Recorded. The run ends now; the graph advances on its own.", { terminate: true });
+    },
+  } as any);
+
+  const pendingPath = (project: string) => join(recordsDir(project), "pending-exit.json");
+  const writePending = (project: string, v: { output: string; summary: string } | null) => {
+    if (!existsSync(recordsDir(project))) return;
+    if (v) writeFileSync(pendingPath(project), JSON.stringify(v));
+    else if (existsSync(pendingPath(project))) writeFileSync(pendingPath(project), "");
+  };
+
+  pi.on("agent_before_settle", async (_event, ctx) => {
+    const project = ctx.cwd;
+    const state = readRunState(project);
+    let pending: { output: string; summary: string; options?: string[] } | null = null;
+    try {
+      pending = JSON.parse(readFileSync(pendingPath(project), "utf8"));
+    } catch {
+      pending = null;
+    }
+    if (!state || !pending) return;
+    writePending(project, null);
+    const loaded = loadGraph(graphDir(project));
+    if (!loaded.ok) return void ctx.ui.notify(`graph: ${loaded.error}`, "error");
+    const run = openRun(project);
+    const from = state.node!;
+    // reserved "ask"/"choose" escapes: involve the user, then re-enter the SAME node with their
+    // answer — no edge needed, the node stays current
+    if (pending.output === "ask" || pending.output === "choose") {
+      let answer: string | null;
+      if (pending.output === "choose") {
+        if (!pending.options?.length) return void ctx.ui.notify(`graph: node "${from}" exited "choose" but listed no options; run paused.`, "error");
+        answer = await ctx.ui.select(`Graph "${loaded.graph.name}", node "${from}" asks: ${pending.summary}`, pending.options);
+      } else {
+        answer = await ctx.ui.input(`Graph "${loaded.graph.name}", node "${from}" asked: ${pending.summary}`, "");
+      }
+      if (answer == null) {
+        // dismissed: re-prompt the node as-is so the agent can decide what to do without an answer
+        writeRunState(project, { ...state, lastLabel: null });
+        pi.sendUserMessage(`Your node_done exit was "${pending.output}", but the user dismissed the prompt. Continue node "${from}" as best you can without an answer, or use "ask"/"choose" again.`, { deliverAs: "followUp" });
+        return;
+      }
+      const planned = planNode(loaded.graph, { ...state, lastLabel: null });
+      const nodeMsg = planned.ok && planned.action.kind === "llm" ? planned.action.message : `Continue node "${from}".`;
+      writeRunState(project, { ...state, lastLabel: null });
+      pi.sendUserMessage(`${nodeMsg}\n\nThe user was asked "${pending.summary}" and answered: ${answer}\nIncorporate this answer and continue the node, then call node_done again.`, { deliverAs: "followUp" });
+      return;
+    }
+    const r = advance(loaded.graph, { ...state, lastLabel: null }, pending.output);
+    if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
+    // close the LLM trace entry (exitedAt/output set in node_done); record the crossed edge
+    if (!run.nodesExecuted.includes(from)) run.nodesExecuted.push(from);
+    run.edgesCrossed.push({ from, label: pending.output, to: r.state.node ?? "" });
+    writeRunState(project, r.state);
+    if (r.done) {
+      finishRun(project, r.state, { node: from, label: pending.output });
+      return void ctx.ui.notify(`graph: ${r.note} (${r.state.steps} steps).`, "info");
+    }
+    await drive(project, ctx);
+  });
+}
+
+/* ==================== FILE: src/validators/ (13 files, concatenated below) ==================== */
+
+/* ---------- validators/util.ts ---------- */
+
+import type { GraphFile, Issue } from "../types.ts";
+
+/** Look up a node by name. */
+export const node = (g: GraphFile, name: string) => g.nodes.find((n) => n.name === name);
+
+/* ---------- validators/artifacts.ts ---------- */
+
+import { qualifiedProduces } from "../artifacts.ts";
+import type { GraphFile, GraphValidator, Issue } from "../types.ts";
+
+/** Artifact declarations: dotted names, required inputs produced on every path, optional-input
+ * hints, and context policies (non-default values rejected until Phase B implements them). */
+export const artifacts: GraphValidator = (g: GraphFile): Issue[] => {
+  const issues: Issue[] = [];
+  const err = (message: string) => issues.push({ validator: "artifacts", severity: "error", message });
+  const warn = (message: string) => issues.push({ validator: "artifacts", severity: "warning", message });
+  const dotted = /^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$/;
+  const nodeNames = new Set(g.nodes.map((n) => n.name));
+
+  // names, self-namespace, context policy
+  for (const n of g.nodes) {
+    for (const io of [...(n.inputs ?? []), ...(n.inputsOptional ?? [])]) {
+      if (!dotted.test(io)) err(`${n.name}: input "${io}" must be a dotted artifact name (<node>.<name>)`);
+      else if (!nodeNames.has(io.split(".")[0])) err(`${n.name}: input "${io}" references unknown node "${io.split(".")[0]}"`);
+    }
+    for (const io of n.inputs ?? []) {
+      if ((n.inputsOptional ?? []).includes(io)) err(`${n.name}: input "${io}" declared both required and optional`);
+    }
+    for (const p of n.produces ?? []) {
+      if (p.includes(".")) err(`${n.name}: produces "${p}" should be a bare name — the node's own namespace is implied ("${n.name}.<name>")`);
+    }
+    const c = n.context;
+    if (c && ((c.thread !== undefined && c.thread !== "shared") || (c.system !== undefined && c.system !== "pi") || c.tools !== undefined)) {
+      err(`${n.name}: context policy is not supported yet (Phase B) — remove the context field or use the defaults (thread shared, system pi)`);
+    }
+  }
+
+  // Must-analysis. avail(n) = artifacts guaranteed to exist when n is entered, on EVERY path from start:
+  //   avail(start) = ∅ (the first entry comes from nowhere)
+  //   avail(n)     = ⋂ over predecessors p of ( avail(p) ∪ produced(p) )
+  // Start from the universe and shrink to a fixpoint. Unreachable nodes are reachability's concern.
+  const produced = new Map(g.nodes.map((n) => [n.name, new Set(qualifiedProduces(n))]));
+  const preds = new Map(g.nodes.map((n) => [n.name, g.edges.filter((e) => e.to === n.name).map((e) => e.from)]));
+  const universe = new Set<string>();
+  for (const s of produced.values()) for (const a of s) universe.add(a);
+  const avail = new Map<string, Set<string>>(g.nodes.map((n) => [n.name, n.name === g.start ? new Set<string>() : new Set(universe)]));
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const n of g.nodes) {
+      if (n.name === g.start) continue;
+      let inter: Set<string> | null = null;
+      for (const p of preds.get(n.name) ?? []) {
+        const s = new Set([...(avail.get(p) ?? []), ...(produced.get(p) ?? [])]);
+        inter = inter === null ? s : new Set([...inter].filter((x) => s.has(x)));
+      }
+      const next = inter ?? new Set<string>(); // no predecessors → nothing guaranteed
+      if (next.size !== (avail.get(n.name) as Set<string>).size) {
+        avail.set(n.name, next);
+        changed = true;
+      }
+    }
+  }
+
+  for (const n of g.nodes) {
+    for (const io of n.inputs ?? []) {
+      if (!avail.get(n.name)?.has(io)) err(`${n.name}: required input "${io}" is not produced on every path from start — make it optional (inputsOptional) or fix the graph`);
+    }
+    for (const io of n.inputsOptional ?? []) {
+      if (avail.get(n.name)?.has(io)) warn(`${n.name}: input "${io}" is optional but produced on every path — consider making it required`);
+    }
+  }
+  return issues;
+};
+
+/* ---------- validators/edit-predictions.ts ---------- */
+
+import type { EditRecord, EditValidator, Issue } from "../types.ts";
+
+/** Structured predictions must be complete and well-formed; malformed entries are errors, never silently dropped or coerced. */
+export const editPredictions: EditValidator = (r: EditRecord): Issue[] => {
+  const issues: Issue[] = [];
+  (r.predictions ?? []).forEach((p, i) => {
+    const where = `prediction ${i + 1}${p?.metric ? ` (${p.metric})` : ""}`;
+    if (!String(p?.metric ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing metric id` });
+    if (p?.direction !== "up" && p?.direction !== "down")
+      issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: direction must be "up" or "down" (got ${JSON.stringify(p?.direction)})` });
+    if (!String(p?.size ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing expected size` });
+    if (!String(p?.window ?? "").trim()) issues.push({ validator: "edit-predictions", severity: "error", message: `${where}: missing window (closing rule)` });
+  });
+  return issues;
+};
+
+/* ---------- validators/edit-prediction.ts ---------- */
+
+import type { EditRecord, EditValidator, Issue } from "../types.ts";
+
+export const editPrediction: EditValidator = (r: EditRecord): Issue[] =>
+  r.prediction.trim() ? [] : [{ validator: "edit-prediction", severity: "error", message: "an edit record needs a falsifiable prediction" }];
+
+/* ---------- validators/edit-rationale.ts ---------- */
+
+import type { EditRecord, EditValidator, Issue } from "../types.ts";
+
+export const editRationale: EditValidator = (r: EditRecord): Issue[] =>
+  r.rationale.trim() ? [] : [{ validator: "edit-rationale", severity: "error", message: "an edit record needs a rationale" }];
+
+/* ---------- validators/edit-root-cause-id.ts ---------- */
+
+import type { EditRecord, EditValidator, Issue } from "../types.ts";
+
+/** Root-cause ids group repeated attempts at the same defect; a blank or malformed id silently breaks the grouping. */
+export const editRootCauseId: EditValidator = (r: EditRecord): Issue[] => {
+  const id = (r.rootCauseId ?? "").trim();
+  if (!id) return [{ validator: "edit-root-cause-id", severity: "error", message: "an edit record needs a root-cause id (cite an existing one or mint a new kebab-case id)" }];
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id))
+    return [{ validator: "edit-root-cause-id", severity: "error", message: `root-cause id "${id}" must be kebab-case (lowercase letters, digits, hyphens)` }];
+  return [];
+};
+
+/* ---------- validators/loop-through-approval.ts ---------- */
+
+import type { GraphFile, GraphValidator, Issue } from "../types.ts";
+
+/**
+ * Every cycle must pass through a human node (approval or user): no unattended loop.
+ *
+ * Method: delete every human node, then look for cycles in what is left. Any cycle that survives the
+ * deletion is, by construction, a loop with no human node on it — and every such loop survives it, so
+ * the check is complete. (The previous version only inspected cycles closed by DFS back edges and
+ * skipped edges into finished nodes, so a loop that re-entered an already-explored region was missed.)
+ *
+ * Cycles are reported per strongly connected component (Tarjan): one issue per unattended loop region,
+ * listing its nodes, rather than one issue per elementary cycle (which can be exponentially many).
+ */
+export const loopThroughApproval: GraphValidator = (g: GraphFile): Issue[] => {
+  const human = new Set(g.nodes.filter((n) => n.type === "approval" || n.type === "user").map((n) => n.name));
+  const names = g.nodes.map((n) => n.name).filter((n) => !human.has(n));
+  const keep = new Set(names);
+  const adj = new Map<string, string[]>(names.map((n) => [n, []]));
+  for (const e of g.edges) if (keep.has(e.from) && keep.has(e.to)) adj.get(e.from)!.push(e.to);
+
+  // Tarjan's SCC, iterative so a long chain of nodes cannot overflow the call stack.
+  let counter = 0;
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const sccs: string[][] = [];
+  for (const root of names) {
+    if (index.has(root)) continue;
+    const work: Array<{ v: string; i: number }> = [{ v: root, i: 0 }];
+    index.set(root, counter);
+    low.set(root, counter++);
+    stack.push(root);
+    onStack.add(root);
+    while (work.length) {
+      const top = work[work.length - 1];
+      const succ = adj.get(top.v)!;
+      if (top.i < succ.length) {
+        const w = succ[top.i++];
+        if (!index.has(w)) {
+          index.set(w, counter);
+          low.set(w, counter++);
+          stack.push(w);
+          onStack.add(w);
+          work.push({ v: w, i: 0 });
+        } else if (onStack.has(w)) low.set(top.v, Math.min(low.get(top.v)!, index.get(w)!));
+        continue;
+      }
+      work.pop();
+      if (work.length) {
+        const parent = work[work.length - 1].v;
+        low.set(parent, Math.min(low.get(parent)!, low.get(top.v)!));
+      }
+      if (low.get(top.v) === index.get(top.v)) {
+        const comp: string[] = [];
+        let w: string;
+        do {
+          w = stack.pop()!;
+          onStack.delete(w);
+          comp.push(w);
+        } while (w !== top.v);
+        sccs.push(comp.reverse());
+      }
+    }
+  }
+
+  const issues: Issue[] = [];
+  for (const comp of sccs) {
+    const selfLoop = comp.length === 1 && adj.get(comp[0])!.includes(comp[0]);
+    if (comp.length > 1 || selfLoop)
+      issues.push({
+        validator: "loop-approval",
+        severity: "error",
+        message: selfLoop
+          ? `${comp[0]} loops to itself without passing an approval or user node`
+          : `nodes ${comp.join(", ")} form a loop that passes no approval or user node`,
+      });
+  }
+  return issues;
+};
+
+/* ---------- validators/node-file-path.ts ---------- */
+
+import { isAbsolute, resolve, sep } from "node:path";
+import type { GraphFile, GraphValidator, Issue, ValidationCtx } from "../types.ts";
+
+/** Node file paths must stay inside the editable layer: an escaping path would run unguarded,
+ * unhashed code from outside `.pi/graph/nodes/`. Absolute paths and `..` escapes are errors. */
+export const nodeFilePath: GraphValidator = (g: GraphFile, ctx: ValidationCtx): Issue[] => {
+  return g.nodes
+    .filter((n) => n.type === "code" && n.file)
+    .filter((n) => {
+      if (isAbsolute(n.file!)) return true;
+      const p = resolve(ctx.dir, n.file!);
+      return !p.startsWith(ctx.dir + sep);
+    })
+    .map((n) => ({ validator: "node-file-path", severity: "error", message: `code node ${n.name}: file path "${n.file}" escapes the editable layer — relative paths inside .pi/graph/nodes/ only` }));
+};
+
+/* ---------- validators/node-files-exist.ts ---------- */
+
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { GraphFile, GraphValidator, Issue, ValidationCtx } from "../types.ts";
+
+export const nodeFilesExist: GraphValidator = (g: GraphFile, ctx: ValidationCtx): Issue[] => {
+  return g.nodes
+    .filter((n) => n.type === "code")
+    .filter((n) => n.file && !existsSync(join(ctx.dir, n.file)))
+    .map((n) => ({ validator: "node-file", severity: "error", message: `code node ${n.name}: file ${n.file} is missing` }));
+};
+
+/* ---------- validators/outputs-match-edges.ts ---------- */
+
+import type { GraphFile, GraphValidator, Issue } from "../types.ts";
+import { node } from "./util.ts";
+
+export const outputsMatchEdges: GraphValidator = (g: GraphFile): Issue[] => {
+  const issues: Issue[] = [];
+  for (const e of g.edges) {
+    const n = node(g, e.from);
+    if (!n) continue;
+    if (!n.outputs.includes(e.label)) issues.push({ validator: "outputs", severity: "error", message: `${n.name} → ${e.to} uses label "${e.label}" which ${n.name} does not declare` });
+  }
+  for (const n of g.nodes) {
+    const used = new Set(g.edges.filter((e) => e.from === n.name).map((e) => e.label));
+    for (const o of n.outputs) if (!used.has(o)) issues.push({ validator: "outputs", severity: "warning", message: `${n.name} declares output "${o}" with no edge` });
+  }
+  return issues;
+};
+
+/* ---------- validators/reachability.ts ---------- */
+
+import type { GraphFile, GraphValidator, Issue } from "../types.ts";
+import { node } from "./util.ts";
+
+export const reachability: GraphValidator = (g: GraphFile): Issue[] => {
+  if (!node(g, g.start)) return [];
+  const seen = new Set([g.start]);
+  const queue = [g.start];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    for (const e of g.edges.filter((e) => e.from === cur)) if (!seen.has(e.to)) (seen.add(e.to), queue.push(e.to));
+  }
+  return g.nodes.filter((n) => !seen.has(n.name)).map((n) => ({ validator: "reachability", severity: "error", message: `${n.name} is unreachable from ${g.start}` }));
+};
+
+/* ---------- validators/structural.ts ---------- */
+
+import type { GraphFile, GraphValidator, Issue } from "../types.ts";
+
+export const structural: GraphValidator = (g: GraphFile): Issue[] => {
+  const out: Issue[] = [];
+  const names = new Set(g.nodes.map((n) => n.name));
+  if (!names.size) out.push({ validator: "structure", severity: "error", message: "graph has no nodes" });
+  if (!g.start || !names.has(g.start)) out.push({ validator: "structure", severity: "error", message: `start "${g.start}" is not a node` });
+  const seen = new Set<string>();
+  for (const n of g.nodes) {
+    if (seen.has(n.name)) out.push({ validator: "structure", severity: "error", message: `duplicate node ${n.name}` });
+    seen.add(n.name);
+    const known = new Set(["llm", "code", "approval", "user"]);
+    if (!known.has(n.type)) out.push({ validator: "structure", severity: "error", message: `${n.name}: unknown type "${n.type}"` });
+    if (!Array.isArray(n.outputs)) out.push({ validator: "structure", severity: "error", message: `${n.name}: outputs must be a list` });
+  }
+  const seenEdges = new Set<string>();
+  for (const [i, e] of g.edges.entries()) {
+    if (!names.has(e.from) || !names.has(e.to)) out.push({ validator: "structure", severity: "error", message: `edge ${i}: ${e.from} → ${e.to} references an unknown node` });
+    const key = `${e.from}\u0000${e.label}`;
+    if (seenEdges.has(key)) out.push({ validator: "structure", severity: "error", message: `edge ${i}: duplicate edge ${e.from} —"${e.label}"→ ${e.to} (only the first would ever fire)` });
+    else seenEdges.add(key);
+  }
+  return out;
+};
+
+/* ---------- validators/index.ts ---------- */
+
+/** The list of active validators — one line each. Add: new file in this dir, one import + one entry.
+ * Remove/disable: drop the entry; the file stays. The run logic lives in ../validators.ts. */
+import type { EditValidator, GraphValidator } from "../types.ts";
+import { structural } from "./structural.ts";
+import { reachability } from "./reachability.ts";
+import { loopThroughApproval } from "./loop-through-approval.ts";
+import { outputsMatchEdges } from "./outputs-match-edges.ts";
+import { nodeFilesExist } from "./node-files-exist.ts";
+import { nodeFilePath } from "./node-file-path.ts";
+import { artifacts } from "./artifacts.ts";
+import { editPrediction } from "./edit-prediction.ts";
+import { editRationale } from "./edit-rationale.ts";
+import { editRootCauseId } from "./edit-root-cause-id.ts";
+import { editPredictions } from "./edit-predictions.ts";
+
+export const graphValidators: GraphValidator[] = [
+  structural,
+  reachability,
+  loopThroughApproval,
+  outputsMatchEdges,
+  nodeFilesExist,
+  nodeFilePath,
+  artifacts,
+];
+
+export const editValidators: EditValidator[] = [
+  editPrediction,
+  editRationale,
+  editRootCauseId,
+  editPredictions,
+];

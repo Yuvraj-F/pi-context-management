@@ -11,7 +11,8 @@ not in prose.
 | [`context-management/`](ext/context-management/README.md) | The bundle you install: composes the four below and adds the `/cm` router |
 | [`memory/`](ext/memory/README.md) | Project memory in `.pi/memory/`: injected index, deterministic `memory_*` tools (replacing writes are read-before-write), active task state in the prompt, end-of-run memory checkpoint, locked direct edits, atomic validated writes |
 | [`workspace/`](ext/workspace/README.md) | Sandbox (writes outside the allowlist blocked; a Yes/No dialog allowlists a path on demand), root README injected into the prompt, README lint |
-| [`flow/`](ext/flow/README.md) | Code-driven workflow engine: plan stage, then a per-item implement loop with free-text verification the user judges and user-approved plan changes mid-loop, a commit per item (branch `flow-flex-verify`, not merged) |
+| [`flow/`](ext/flow/README.md) | Code-driven workflow engine: plan stage, then a per-item implement loop with free-text verification the user judges and user-approved plan changes mid-loop, a commit per item (effort management `list`/`open`/`done` moved to flow-graphs) |
+| [`flow-graphs/`](ext/flow-graphs/README.md) | The workflow as a validated, agent-editable graph (successor to flow): hash-gated editable layer in `.pi/graph/nodes/`, walk engine with reserved `ask`/`choose` escapes, agent edit proposals the user approves (versioned), run records, `/graph init\|run\|stop`; node data (artifacts passed between nodes, response capture, session refs in run traces) |
 | [`think/`](ext/think/README.md) | After each run only the final answer stays in context (collapsed at settle, after the memory/README follow-ups), and only the last 2 exchanges (older ones are dropped); a bounded rolling run ledger stays in context (`src/ledger.ts`), collapsed tool results are saved verbatim to `.pi/think/snippets/<runId>/` and searchable with the read-only `recall` tool; threshold compaction is cancelled and re-done with context_edits — no model call, and the UI transcript is kept (see the header of `think/index.ts`) |
 
 ## Install and use
@@ -25,13 +26,13 @@ not in prose.
 
 ```
 node --test ext/memory/test/*.test.ts ext/workspace/test/*.test.ts ext/think/test/*.test.ts ext/context-management/test/*.test.ts
-node --test ext/flow/test/*.test.ts                      # on branch flow
+node --test ext/flow/test/*.test.ts ext/flow-graphs/test/*.test.ts
 node ext/flow/test/e2e-rpc.mjs "<goal>"                  # real pi + local llama server, plays the user over RPC
 ```
 
 ## Other directories
 
-`scripts/` machine maintenance (`uninstall-librarian.sh`) ·
+`scripts/` machine maintenance (`uninstall-librarian.sh`) and `build-updates.sh` (rebuilds `updates/code-all.ts.txt`, the reviewer package's single-file code snapshot; fails if a flow-graphs source file is not listed) ·
 `tmp/` gitignored scratch (throwaway files go here) · `.pi/` project-local pi state (memory store, think and flow state).
 
 ## Memory and git

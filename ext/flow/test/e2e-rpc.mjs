@@ -9,9 +9,9 @@
 //   → per-item verify verdicts (VERDICTS queue, "|"-separated; first non-"ok" reply is a rework demand)
 //   → mid-loop plan-change proposals (PLAN_CHANGES queue; non-"ok" text amends/rejects, "ok" approves)
 //   → feedback prompt at plan approval (FEEDBACK env, default asks for a third work item)
-//   → when the state reaches phase=complete: /flow done, merge confirm answered yes (DONE=0 skips)
+//   → when the state reaches phase=complete the run is finished (merge/finish is manual now)
 //   PRELUDE="text": send that ordinary prompt first, so the flow starts in a session with history.
-//   GIT=1: git-init the scratch repo (with an initial commit on main) so the /flow done merge runs.
+//   GIT=1: git-init the scratch repo (with an initial commit on main).
 //   MEMORY=1: create a memory store first so the effort is registered as a memory task.
 // Streaming: assistant text/thinking deltas are logged (throttled); any 120s event gap is a STALL failure,
 // RPC command failures and early pi exit fail fast (exit code 1). Prints a compact timeline and the
@@ -25,7 +25,6 @@ const answers = (process.argv[3] ?? "").split("|").map((s) => s.trim()).filter(B
 const verdicts = (process.env.VERDICTS ?? "ok").split("|").map((s) => s.trim()).filter(Boolean); // "Is <id> done?" inputs
 const planChanges = (process.env.PLAN_CHANGES ?? "ok").split("|").map((s) => s.trim()).filter(Boolean); // plan-change inputs
 const model = process.env.FLOW_MODEL ?? "strata/inkling-2-mini-sq-10";
-const doDone = process.env.DONE !== "0";
 const cwd = resolve("tmp/smoke-flow-rpc"); // gitignored scratch dir, recreated on every run
 rmSync(cwd, { recursive: true, force: true });
 mkdirSync(cwd, { recursive: true });
@@ -35,7 +34,7 @@ if (process.env.GIT === "1") { // exercise the merge confirm path: flow needs a 
   execFileSync("git", ["init", "-q", "-b", "main", cwd]);
   execFileSync("git", ["-C", cwd, "config", "user.email", "e2e@test"], { cwd });
   execFileSync("git", ["-C", cwd, "config", "user.name", "e2e"], { cwd });
-  execFileSync("git", ["-C", cwd, "commit", "--allow-empty", "-q", "-m", "init"], { cwd }); // main must exist for /flow done to merge into it
+  execFileSync("git", ["-C", cwd, "commit", "--allow-empty", "-q", "-m", "init"], { cwd });
 }
 let confirms = 0;
 let mergeAsked = false;
@@ -68,7 +67,6 @@ let answered = 0;
 let settledAt = 0;
 let approved = false;
 let flowStarted = !process.env.PRELUDE;
-let doneSent = false;
 let reworks = 0;
 let planOps = 0;
 let lastEventAt = Date.now(); // inactivity watchdog: any event counts as progress
@@ -159,10 +157,6 @@ pi.stdout.on("data", (d) => {
               : (answers[answered++] ?? "use your best judgment");
           log(`reply to ${feedback ? "feedback prompt" : "question"} "${q.slice(0, 60)}" -> "${reply}"`);
           send({ type: "prompt", message: reply });
-        } else if (doDone && !doneSent && !e.aborted && a?.phase === "complete") {
-          doneSent = true;
-          log("phase=complete; sending /flow done");
-          send({ type: "prompt", message: "/flow done" });
         } else {
           settledAt = Date.now();
           if (e.aborted || a?.pendingQuestion) log(`settled idle: aborted=${e.aborted} pendingQuestion=${a?.pendingQuestion ? String(a.pendingQuestion).slice(0, 60) : null} phase=${a?.phase}`);
@@ -177,14 +171,9 @@ send({ type: "prompt", message: process.env.PRELUDE ?? `/flow plan ${goal}` });
 const timeout = setTimeout(() => finish("TIMEOUT"), 900_000); // cold model load can take minutes
 const poll = setInterval(() => {
   const a = readActive();
-  if (doneSent && (!a || a.phase !== "complete")) {
-    // /flow done archived the state (readActive() -> null) or moved it; finish shortly
-    settledAt = settledAt ?? Date.now();
-    if (Date.now() - settledAt > 3000) finish(mergeAsked ? "done: merged" : "done: archived" + (mergeAsked ? "" : " (no merge confirm — no git repo?)"));
-  } else if (doneSent) settledAt = null;
-  if (settledAt && Date.now() - settledAt > 6000 && !doneSent) finish("settled without /flow done");
+  if (settledAt && Date.now() - settledAt > 6000) finish(a?.phase === "complete" ? "complete (merge/finish is manual now)" : "settled without completing");
   if (Date.now() - lastEventAt > 120_000) { // no events at all for 2 minutes: dump state and bail
-    log(`STALL: no pi events for 120s; phase=${a?.phase} pendingQuestion=${a?.pendingQuestion ? String(a.pendingQuestion).slice(0, 80) : null} doneSent=${doneSent} mergeAsked=${mergeAsked}`);
+    log(`STALL: no pi events for 120s; phase=${a?.phase} pendingQuestion=${a?.pendingQuestion ? String(a.pendingQuestion).slice(0, 80) : null} mergeAsked=${mergeAsked}`);
     finish("STALL (no events for 120s)");
   }
 }, 1000);

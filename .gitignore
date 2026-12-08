@@ -6,3 +6,5 @@ tmp/
 
 # Workspace sandbox state: lock/unlock markers + the allowlist (machine-specific)
 .pi/workspace/
+# test scratch project dirs
+ext/flow-graphs/tmp-test-*/
