@@ -32,7 +32,7 @@ node ext/flow/test/e2e-rpc.mjs "<goal>"                  # real pi + local llama
 
 ## Other directories
 
-`scripts/` machine maintenance (`uninstall-librarian.sh`) ·
+`scripts/` machine maintenance (`uninstall-librarian.sh`) and `build-updates.sh` (rebuilds `updates/code-all.ts.txt`, the reviewer package's single-file code snapshot; fails if a flow-graphs source file is not listed) ·
 `tmp/` gitignored scratch (throwaway files go here) · `.pi/` project-local pi state (memory store, think and flow state).
 
 ## Memory and git
