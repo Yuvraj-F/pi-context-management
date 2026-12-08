@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { advance, checkOutput, nodeOf, planNode, startRun, type RunState } from "./src/engine.ts";
 import { graphDir, recordsDir, loadGraph } from "./src/loader.ts";
+import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges } from "./src/editFlow.ts";
+import type { EditRecord } from "./src/types.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
 
 /** Run state lives in the records dir: run-state.json. Absent or node=null → not running. */
@@ -79,6 +81,70 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_execution_end", async (event: any) => {
     pendingSnaps.delete(event.toolCallId);
   }); // aborted calls skip tool_result
+  /** Edit proposal flow: the agent stages a copy, edits it with normal tools, then submits for user approval. */
+  let stagedEdit: EditRecord | null = null;
+  pi.registerTool({
+    name: "graph_edit_propose",
+    label: "Graph Edit Propose",
+    description:
+      "Propose an edit to the workflow graph. Stages a copy of the graph layer at .pi/graph-nodes-staging/ — make your changes THERE with normal write/edit tools (the live layer is write-protected), then call graph_edit_submit. Provide a falsifiable prediction: what will measurably improve after the next run.",
+    parameters: {
+      type: "object",
+      properties: {
+        root_cause: { type: "string", description: "The node or graph defect this edit responds to." },
+        change: { type: "string", description: "What you are changing, concretely." },
+        rationale: { type: "string", description: "Why this change should fix it." },
+        prediction: { type: "string", description: "Falsifiable before/after claim, judged against the attempt record after the next run." },
+      },
+      required: ["root_cause", "change", "rationale", "prediction"],
+    },
+    executionMode: "sequential",
+    async execute(_id: string, params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
+      if (!existsSync(graphDir(ctx.cwd))) return text("No graph to edit — /graph init or copy the seed graph first.", { isError: true });
+      stagedEdit = {
+        id: `edit-${Date.now()}`,
+        date: new Date().toISOString(),
+        rootCause: String(params.root_cause ?? "").trim(),
+        change: String(params.change ?? "").trim(),
+        rationale: String(params.rationale ?? "").trim(),
+        prediction: String(params.prediction ?? "").trim(),
+      };
+      stageCopy(ctx.cwd);
+      return text(`Staged a copy at ${stagingDir(ctx.cwd)}. Make your graph changes there (graph.json and node files), then call graph_edit_submit. The user will be asked to approve; nothing goes live without approval.`);
+    },
+  } as any);
+
+  pi.registerTool({
+    name: "graph_edit_submit",
+    label: "Graph Edit Submit",
+    description: "Submit your staged graph edit for validation and user approval. Validates the staged copy; on approval it replaces the live graph layer and records approval hashes. Do not call until your staging changes are complete.",
+    parameters: { type: "object", properties: {}, required: [] },
+    executionMode: "sequential",
+    async execute(_id: string, _params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
+      if (!stagedEdit) return text("No proposal in progress — call graph_edit_propose first.", { isError: true });
+      if (!existsSync(stagingDir(ctx.cwd))) return text("No staging copy — call graph_edit_propose first.", { isError: true });
+      const v = validateStaged(ctx.cwd);
+      if (!v.ok) return text(`Staged graph is INVALID, not submitted: ${v.error}. Fix the staging copy and resubmit.`, { isError: true });
+      const changes = stagedChanges(ctx.cwd);
+      if (!changes.length) return text("Staged copy is identical to the live graph — nothing to approve. Make your changes in the staging dir first.", { isError: true });
+      const e = stagedEdit;
+      const desc = [
+        `Graph edit proposal "${e.id}" (${changes.length} file change${changes.length === 1 ? "" : "s"}):`,
+        ...changes.map((c) => `  - ${c}`),
+        `Root cause: ${e.rootCause}`,
+        `Change: ${e.change}`,
+        `Rationale: ${e.rationale}`,
+        `Prediction: ${e.prediction}`,
+        ...(v.issues.length ? [`Warnings: ${v.issues.map((i) => i.message).join("; ")}`] : []),
+      ].join("\n");
+      const yes = await ctx.ui.confirm("Apply this graph edit?", desc);
+      if (!yes) return text("User declined the edit. The staging copy remains at .pi/graph-nodes-staging/ — revise and resubmit, or graph_edit_propose again.");
+      applyStaged(ctx.cwd, e);
+      stagedEdit = null;
+      return text(`Edit applied and approved: the live graph now matches the staged copy (${changes.length} change${changes.length === 1 ? "" : "s"}); approval hashes recorded. Run /graph run to test the prediction.`);
+    },
+  } as any);
+
   pi.registerCommand("graph", {
     description: "Graph: `/graph` status, `/graph run` (approved graphs only), `/graph stop`.",
     handler: async (args, ctx) => {

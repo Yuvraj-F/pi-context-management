@@ -33,6 +33,19 @@ export const recordForEdit = (e: EditRecord, id: string, date: string, observed:
   provenance,
 });
 
+const editsPath = (dir: string) => join(dir, "edits.jsonl");
+
+/** Append an approved edit proposal; one JSON object per line (same format as records.jsonl). */
+export function appendEdit(dir: string, e: EditRecord) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(editsPath(dir), `${JSON.stringify(e)}\n`, { flag: "a" });
+}
+
+export function readEdits(dir: string): EditRecord[] {
+  if (!existsSync(editsPath(dir))) return [];
+  return readFileSync(editsPath(dir), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as EditRecord);
+}
+
 /** Record the approval: content hashes of the graph + every node file. The loader refuses mismatches. */
 export function approve(graphDir: string, recordsDir: string, graph: GraphFile) {
   mkdirSync(recordsDir, { recursive: true });
