@@ -36,9 +36,10 @@ describe("engine: advance", () => {
   it("declared output with no edge ends the run (sink)", () => {
     // walk plan → approval → … → finish, then finish's "done" has no outgoing edge
     let s: RunState = startRun(g);
-    for (const label of ["done", "approved", "item", "done", "ok", "committed", "complete", "done"]) {
+    for (const label of ["done", "approved", "item", "done", "ok", "committed", "complete"]) {
       const r = advance(g, s, label);
       assert.ok(r.ok, `${label}: ${(r as any).error}`);
+      assert.ok(!r.done, `${label} ended the run early`);
       s = r.state;
     }
     assert.equal(s.node, "finish");
