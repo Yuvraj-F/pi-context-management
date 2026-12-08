@@ -69,5 +69,5 @@ test("graphDiff derives coverage ops from the live↔staged diff", () => {
   assert.deepEqual(d.addedNodes, []);
   assert.deepEqual(d.removedNodes, []);
   assert.ok(d.addedEdges.some((e) => e.from === "finish" && e.to === "plan"));
-  assert.ok(d.removedEdges.some((e) => e.from === "verify" && e.to === "plan"));
+  assert.ok(d.removedEdges.some((e) => e.from === "verify" && e.to === "finish"));
 });
