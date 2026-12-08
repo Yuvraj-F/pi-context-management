@@ -6,7 +6,7 @@
  *   3. validate   — validateStaged() runs the graph validators + import scan over the staging copy (loadGraph)
  *   4. approve    — the user judges; applyStaged() swaps staging in atomically, records approval hashes and the EditRecord
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { loadGraph, graphDir, hashFile } from "./loader.ts";
 import { appendEdit, approve } from "./records.ts";
@@ -48,11 +48,30 @@ export function applyStaged(project: string, edit: EditRecord, shown?: Record<st
   }
   const r = loadGraph(staged);
   if (!r.ok) throw new Error(`staged graph invalid: ${r.error}`);
-  rmSync(live, { recursive: true, force: true });
-  cpSync(staged, live, { recursive: true });
+  // copy to a sibling then rename-swap: the live layer is never absent for longer than one rename
+  // (delete-then-copy left a window where a failure meant no live graph at all)
+  const incoming = live + ".incoming";
+  const outgoing = live + ".outgoing";
+  rmSync(incoming, { recursive: true, force: true });
+  cpSync(staged, incoming, { recursive: true });
+  if (existsSync(live)) renamable(live, outgoing);
+  renamable(incoming, live);
+  rmSync(outgoing, { recursive: true, force: true });
   rmSync(staged, { recursive: true, force: true });
   const version = approve(live, join(live, "..", "records"), r.graph);
   appendEdit(join(live, "..", "records"), { ...edit, version });
+}
+
+function renamable(from: string, to: string) {
+  try {
+    renameSync(from, to);
+  } catch (e) {
+    // cross-device or platform quirk: fall back to copy+rm (still safe, just not atomic)
+    if (existsSync(to)) rmSync(to, { recursive: true, force: true });
+    cpSync(from, to, { recursive: true });
+    rmSync(from, { recursive: true, force: true });
+    if (process.env.FLOW_GRAPHS_DEBUG) console.error(`[flow-graphs] rename fallback used: ${(e as Error).message}`);
+  }
 }
 
 /** Coverage ops derived from the live↔staged graph diff (+ node-file hash comparison): which nodes/edges the edit

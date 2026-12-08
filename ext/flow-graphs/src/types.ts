@@ -83,6 +83,8 @@ export interface RunRecord {
   graphHash: string;
   /** entry node (graph.start normally; run-from-node later) */
   entry: string;
+  /** true when pi reloaded mid-run and the trace was rebuilt from the current node */
+  partial?: boolean;
   exit: { node: string; label: string } | null;
   steps: number;
   /** nodes in execution order (names) */

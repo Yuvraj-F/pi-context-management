@@ -44,7 +44,8 @@ export function latestEdit(dir: string): EditRecord | null {
 
 const versionPath = (recordsDir: string) => join(recordsDir, "version.json");
 
-/** Current graph version (0 = seed install, no edits yet). */
+/** Current graph version. 0 = no approval recorded yet (i.e. nothing installable has happened);
+ * /graph init's seed install records version 1, each approved edit bumps by one. */
 export function readVersion(recordsDir: string): number {
   try {
     return (JSON.parse(readFileSync(versionPath(recordsDir), "utf8")) as { version: number }).version ?? 0;

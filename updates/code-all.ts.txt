@@ -86,6 +86,8 @@ export interface RunRecord {
   graphHash: string;
   /** entry node (graph.start normally; run-from-node later) */
   entry: string;
+  /** true when pi reloaded mid-run and the trace was rebuilt from the current node */
+  partial?: boolean;
   exit: { node: string; label: string } | null;
   steps: number;
   /** nodes in execution order (names) */
@@ -364,7 +366,7 @@ export function planNode(graph: GraphFile, state: RunState): { ok: true; action:
             `You are executing node "${node.name}" of graph "${graph.name}". Do the work this node describes, ` +
             `then call the node_done tool exactly once with output = one of ${outs} and a one-line summary.` +
             (node.prompt ? `\nNode instructions: ${node.prompt}` : "") +
-            `\nIf what to do is genuinely unclear, exit with "question" to ask the user instead of guessing.`,
+            `\nReserved escapes, always available: exit with output "ask" to ask the user a question (put the question in summary); exit with output "choose" to give the user a pick-one dialog (put the question in summary and the options in options).`,
         },
       };
     }
@@ -426,7 +428,8 @@ export function latestEdit(dir: string): EditRecord | null {
 
 const versionPath = (recordsDir: string) => join(recordsDir, "version.json");
 
-/** Current graph version (0 = seed install, no edits yet). */
+/** Current graph version. 0 = no approval recorded yet (i.e. nothing installable has happened);
+ * /graph init's seed install records version 1, each approved edit bumps by one. */
 export function readVersion(recordsDir: string): number {
   try {
     return (JSON.parse(readFileSync(versionPath(recordsDir), "utf8")) as { version: number }).version ?? 0;
@@ -602,7 +605,7 @@ export const graphPathReason = (project: string, rawPath: string): string | null
  *   3. validate   — validateStaged() runs the graph validators + import scan over the staging copy (loadGraph)
  *   4. approve    — the user judges; applyStaged() swaps staging in atomically, records approval hashes and the EditRecord
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { loadGraph, graphDir, hashFile } from "./loader.ts";
 import { appendEdit, approve } from "./records.ts";
@@ -644,11 +647,30 @@ export function applyStaged(project: string, edit: EditRecord, shown?: Record<st
   }
   const r = loadGraph(staged);
   if (!r.ok) throw new Error(`staged graph invalid: ${r.error}`);
-  rmSync(live, { recursive: true, force: true });
-  cpSync(staged, live, { recursive: true });
+  // copy to a sibling then rename-swap: the live layer is never absent for longer than one rename
+  // (delete-then-copy left a window where a failure meant no live graph at all)
+  const incoming = live + ".incoming";
+  const outgoing = live + ".outgoing";
+  rmSync(incoming, { recursive: true, force: true });
+  cpSync(staged, incoming, { recursive: true });
+  if (existsSync(live)) renamable(live, outgoing);
+  renamable(incoming, live);
+  rmSync(outgoing, { recursive: true, force: true });
   rmSync(staged, { recursive: true, force: true });
   const version = approve(live, join(live, "..", "records"), r.graph);
   appendEdit(join(live, "..", "records"), { ...edit, version });
+}
+
+function renamable(from: string, to: string) {
+  try {
+    renameSync(from, to);
+  } catch (e) {
+    // cross-device or platform quirk: fall back to copy+rm (still safe, just not atomic)
+    if (existsSync(to)) rmSync(to, { recursive: true, force: true });
+    cpSync(from, to, { recursive: true });
+    rmSync(from, { recursive: true, force: true });
+    if (process.env.FLOW_GRAPHS_DEBUG) console.error(`[flow-graphs] rename fallback used: ${(e as Error).message}`);
+  }
 }
 
 /** Coverage ops derived from the live↔staged graph diff (+ node-file hash comparison): which nodes/edges the edit
@@ -1075,7 +1097,7 @@ export default function (pi: ExtensionAPI) {
 
   /** Run-record accumulation, keyed by project. Survives the settle boundary (module state); a session crash
    * mid-run loses the in-memory trace — the run record is only written on completion anyway. */
-  const openRuns = new Map<string, { entry: string; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string }>();
+  const openRuns = new Map<string, { entry: string; rebuilt?: boolean; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string }>();
   const gitHash = (project: string): string | undefined => {
     try {
       return execSync("git rev-parse HEAD", { cwd: project, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -1084,8 +1106,12 @@ export default function (pi: ExtensionAPI) {
     }
   };
   const openRun = (project: string, entry?: string) => {
-    if (!openRuns.has(project))
-      openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project) });
+    if (!openRuns.has(project)) {
+      // rebuilding the accumulator while run-state shows an active run means pi reloaded mid-run:
+      // the trace so far is gone, so the eventual run record must be marked partial
+      const resumed = readRunState(project) != null && entry === undefined;
+      openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", rebuilt: resumed, trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project) });
+    }
     return openRuns.get(project)!;
   };
 
@@ -1110,6 +1136,8 @@ export default function (pi: ExtensionAPI) {
         }
       })(),
       entry: run.entry,
+      // pi reloaded mid-run: the trace was rebuilt from the current node, so this record is incomplete
+      partial: run.rebuilt || undefined,
       exit,
       steps: state.steps,
       nodesExecuted: run.nodesExecuted,
@@ -1164,9 +1192,40 @@ export default function (pi: ExtensionAPI) {
         if (!imp.ok) return void ctx.ui.notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
         if (typeof imp.mod.run !== "function") return void ctx.ui.notify(`graph: code node ${a.node.name} exports no run(); run paused.`, "error");
         try {
-          const out = (await imp.mod.run({ project, graph, state })) as { output?: unknown; note?: unknown } | undefined;
-          t.code = { result: out };
+          // reserved "ask" escape: run() may return { output: "ask", note: <question> } — the user is
+          // asked and the node re-runs with their answer in the context (max 3 asks per step visit)
+          let userAnswer: string | undefined;
+          let out: { output?: unknown; note?: unknown } | undefined;
+          for (let asks = 0; ; asks++) {
+            out = (await imp.mod.run({ project, graph, state, userAnswer })) as { output?: unknown; note?: unknown; options?: unknown } | undefined;
+            const kind = String(out?.output ?? "");
+            if ((kind !== "ask" && kind !== "choose") || asks >= 3) break;
+            const q = String(out?.note ?? "(no question given)");
+            let answer: string | null;
+            if (kind === "choose") {
+              const opts = Array.isArray(out?.options) ? (out!.options as unknown[]).map((o) => String(o)) : [];
+              if (!opts.length) { userAnswer = undefined; break; }
+              answer = await ctx.ui.select(`Graph "${graph.name}", code node "${a.node.name}" asks: ${q}`, opts);
+            } else {
+              answer = await ctx.ui.input(`Graph "${graph.name}", code node "${a.node.name}" asks: ${q}`, "");
+            }
+            if (answer == null) {
+              userAnswer = undefined; // dismissed — tell the node, and stop it asking again this visit
+              out = { output: kind, note: undefined };
+              break;
+            }
+            userAnswer = answer;
+          }
+          if (String(out?.output ?? "") === "ask" || String(out?.output ?? "") === "choose") {
+            t.human = { prompt: "ask (dismissed)", chosen: "(no answer)" };
+            run.trace.push(t);
+            return void ctx.ui.notify(`graph: code node ${a.node.name} asked but the user dismissed it; run paused.`, "warning");
+          }
+          t.code = { result: out, userAnswer };
           label = String(out?.output ?? "");
+          if (label === "ask") {
+            return void ctx.ui.notify(`graph: code node ${a.node.name} still returned "ask" after 3 asks; run paused.`, "error");
+          }
           if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${String(out.note)}`, "info");
         } catch (e) {
           return void ctx.ui.notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
@@ -1232,8 +1291,9 @@ export default function (pi: ExtensionAPI) {
     parameters: {
       type: "object",
       properties: {
-        output: { type: "string", description: "Which of the node's declared outputs you leave by." },
-        summary: { type: "string", description: "What the node produced, 1-3 lines." },
+        output: { type: "string", description: "Which of the node's declared outputs you leave by (or the reserved escapes \"ask\" / \"choose\")." },
+        summary: { type: "string", description: "What the node produced, 1-3 lines. For \"ask\"/\"choose\": the question." },
+        options: { type: "array", items: { type: "string" }, description: "choose only: the options the user picks from." },
       },
       required: ["output", "summary"],
     },
@@ -1246,8 +1306,14 @@ export default function (pi: ExtensionAPI) {
       if (!node || node.type !== "llm") return text("node_done is only valid while an LLM node of the graph is current.", { isError: true });
       const summary = String(params?.summary ?? "").trim();
       if (!summary) return text("node_done requires a non-empty `summary`.", { isError: true });
-      const bad = checkOutput(node, String(params?.output ?? ""));
-      if (bad) return text(`Not recorded: ${bad}. Call node_done again with a declared output.`, { isError: true });
+      const output = String(params?.output ?? "");
+      // "ask" is the reserved universal escape: valid from any node, intercepted at the settle
+      // boundary (the user is asked; their answer is injected back into this same node)
+      if (output !== "ask" && output !== "choose") {
+        const bad = checkOutput(node, output);
+        if (bad) return text(`Not recorded: ${bad}. Call node_done again with a declared output (or "ask"/"choose" to involve the user).`, { isError: true });
+      }
+      const options = Array.isArray(params?.options) ? (params.options as unknown[]).map((o) => String(o)).filter((o) => o.trim()) : [];
       // stash the chosen exit; agent_before_settle applies it (the run ends after this tool call)
       const run = openRun(ctx.cwd);
       const t = run.trace.find((x) => x.node === node.name && !x.exitedAt);
@@ -1257,7 +1323,7 @@ export default function (pi: ExtensionAPI) {
         t.summary = summary.slice(0, 500);
       }
       writeRunState(ctx.cwd, { ...state, lastLabel: `pending:${params.output}` } as RunState);
-      writePending(ctx.cwd, { output: String(params.output), summary: summary.slice(0, 500) });
+      writePending(ctx.cwd, { output: String(params.output), summary: summary.slice(0, 500), options });
       return text("Recorded. The run ends now; the graph advances on its own.", { terminate: true });
     },
   } as any);
@@ -1272,7 +1338,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_before_settle", async (_event, ctx) => {
     const project = ctx.cwd;
     const state = readRunState(project);
-    let pending: { output: string; summary: string } | null = null;
+    let pending: { output: string; summary: string; options?: string[] } | null = null;
     try {
       pending = JSON.parse(readFileSync(pendingPath(project), "utf8"));
     } catch {
@@ -1284,6 +1350,28 @@ export default function (pi: ExtensionAPI) {
     if (!loaded.ok) return void ctx.ui.notify(`graph: ${loaded.error}`, "error");
     const run = openRun(project);
     const from = state.node!;
+    // reserved "ask"/"choose" escapes: involve the user, then re-enter the SAME node with their
+    // answer — no edge needed, the node stays current
+    if (pending.output === "ask" || pending.output === "choose") {
+      let answer: string | null;
+      if (pending.output === "choose") {
+        if (!pending.options?.length) return void ctx.ui.notify(`graph: node "${from}" exited "choose" but listed no options; run paused.`, "error");
+        answer = await ctx.ui.select(`Graph "${loaded.graph.name}", node "${from}" asks: ${pending.summary}`, pending.options);
+      } else {
+        answer = await ctx.ui.input(`Graph "${loaded.graph.name}", node "${from}" asked: ${pending.summary}`, "");
+      }
+      if (answer == null) {
+        // dismissed: re-prompt the node as-is so the agent can decide what to do without an answer
+        writeRunState(project, { ...state, lastLabel: null });
+        pi.sendUserMessage(`Your node_done exit was "${pending.output}", but the user dismissed the prompt. Continue node "${from}" as best you can without an answer, or use "ask"/"choose" again.`, { deliverAs: "followUp" });
+        return;
+      }
+      const planned = planNode(loaded.graph, { ...state, lastLabel: null });
+      const nodeMsg = planned.ok && planned.action.kind === "llm" ? planned.action.message : `Continue node "${from}".`;
+      writeRunState(project, { ...state, lastLabel: null });
+      pi.sendUserMessage(`${nodeMsg}\n\nThe user was asked "${pending.summary}" and answered: ${answer}\nIncorporate this answer and continue the node, then call node_done again.`, { deliverAs: "followUp" });
+      return;
+    }
     const r = advance(loaded.graph, { ...state, lastLabel: null }, pending.output);
     if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
     // close the LLM trace entry (exitedAt/output set in node_done); record the crossed edge
@@ -1298,7 +1386,7 @@ export default function (pi: ExtensionAPI) {
   });
 }
 
-/* ==================== FILE: src/validators/ (11 files, concatenated below) ==================== */
+/* ==================== FILE: src/validators/ (12 files, concatenated below) ==================== */
 
 /* ---------- validators/util.ts ---------- */
 

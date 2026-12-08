@@ -231,7 +231,7 @@ export default function (pi: ExtensionAPI) {
 
   /** Run-record accumulation, keyed by project. Survives the settle boundary (module state); a session crash
    * mid-run loses the in-memory trace — the run record is only written on completion anyway. */
-  const openRuns = new Map<string, { entry: string; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string }>();
+  const openRuns = new Map<string, { entry: string; rebuilt?: boolean; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string }>();
   const gitHash = (project: string): string | undefined => {
     try {
       return execSync("git rev-parse HEAD", { cwd: project, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -240,8 +240,12 @@ export default function (pi: ExtensionAPI) {
     }
   };
   const openRun = (project: string, entry?: string) => {
-    if (!openRuns.has(project))
-      openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project) });
+    if (!openRuns.has(project)) {
+      // rebuilding the accumulator while run-state shows an active run means pi reloaded mid-run:
+      // the trace so far is gone, so the eventual run record must be marked partial
+      const resumed = readRunState(project) != null && entry === undefined;
+      openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", rebuilt: resumed, trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project) });
+    }
     return openRuns.get(project)!;
   };
 
@@ -266,6 +270,8 @@ export default function (pi: ExtensionAPI) {
         }
       })(),
       entry: run.entry,
+      // pi reloaded mid-run: the trace was rebuilt from the current node, so this record is incomplete
+      partial: run.rebuilt || undefined,
       exit,
       steps: state.steps,
       nodesExecuted: run.nodesExecuted,
