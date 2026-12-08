@@ -320,9 +320,40 @@ export default function (pi: ExtensionAPI) {
         if (!imp.ok) return void ctx.ui.notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
         if (typeof imp.mod.run !== "function") return void ctx.ui.notify(`graph: code node ${a.node.name} exports no run(); run paused.`, "error");
         try {
-          const out = (await imp.mod.run({ project, graph, state })) as { output?: unknown; note?: unknown } | undefined;
-          t.code = { result: out };
+          // reserved "ask" escape: run() may return { output: "ask", note: <question> } — the user is
+          // asked and the node re-runs with their answer in the context (max 3 asks per step visit)
+          let userAnswer: string | undefined;
+          let out: { output?: unknown; note?: unknown } | undefined;
+          for (let asks = 0; ; asks++) {
+            out = (await imp.mod.run({ project, graph, state, userAnswer })) as { output?: unknown; note?: unknown; options?: unknown } | undefined;
+            const kind = String(out?.output ?? "");
+            if ((kind !== "ask" && kind !== "choose") || asks >= 3) break;
+            const q = String(out?.note ?? "(no question given)");
+            let answer: string | null;
+            if (kind === "choose") {
+              const opts = Array.isArray(out?.options) ? (out!.options as unknown[]).map((o) => String(o)) : [];
+              if (!opts.length) { userAnswer = undefined; break; }
+              answer = await ctx.ui.select(`Graph "${graph.name}", code node "${a.node.name}" asks: ${q}`, opts);
+            } else {
+              answer = await ctx.ui.input(`Graph "${graph.name}", code node "${a.node.name}" asks: ${q}`, "");
+            }
+            if (answer == null) {
+              userAnswer = undefined; // dismissed — tell the node, and stop it asking again this visit
+              out = { output: kind, note: undefined };
+              break;
+            }
+            userAnswer = answer;
+          }
+          if (String(out?.output ?? "") === "ask" || String(out?.output ?? "") === "choose") {
+            t.human = { prompt: "ask (dismissed)", chosen: "(no answer)" };
+            run.trace.push(t);
+            return void ctx.ui.notify(`graph: code node ${a.node.name} asked but the user dismissed it; run paused.`, "warning");
+          }
+          t.code = { result: out, userAnswer };
           label = String(out?.output ?? "");
+          if (label === "ask") {
+            return void ctx.ui.notify(`graph: code node ${a.node.name} still returned "ask" after 3 asks; run paused.`, "error");
+          }
           if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${String(out.note)}`, "info");
         } catch (e) {
           return void ctx.ui.notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
@@ -388,8 +419,9 @@ export default function (pi: ExtensionAPI) {
     parameters: {
       type: "object",
       properties: {
-        output: { type: "string", description: "Which of the node's declared outputs you leave by." },
-        summary: { type: "string", description: "What the node produced, 1-3 lines." },
+        output: { type: "string", description: "Which of the node's declared outputs you leave by (or the reserved escapes \"ask\" / \"choose\")." },
+        summary: { type: "string", description: "What the node produced, 1-3 lines. For \"ask\"/\"choose\": the question." },
+        options: { type: "array", items: { type: "string" }, description: "choose only: the options the user picks from." },
       },
       required: ["output", "summary"],
     },
@@ -402,8 +434,14 @@ export default function (pi: ExtensionAPI) {
       if (!node || node.type !== "llm") return text("node_done is only valid while an LLM node of the graph is current.", { isError: true });
       const summary = String(params?.summary ?? "").trim();
       if (!summary) return text("node_done requires a non-empty `summary`.", { isError: true });
-      const bad = checkOutput(node, String(params?.output ?? ""));
-      if (bad) return text(`Not recorded: ${bad}. Call node_done again with a declared output.`, { isError: true });
+      const output = String(params?.output ?? "");
+      // "ask" is the reserved universal escape: valid from any node, intercepted at the settle
+      // boundary (the user is asked; their answer is injected back into this same node)
+      if (output !== "ask" && output !== "choose") {
+        const bad = checkOutput(node, output);
+        if (bad) return text(`Not recorded: ${bad}. Call node_done again with a declared output (or "ask"/"choose" to involve the user).`, { isError: true });
+      }
+      const options = Array.isArray(params?.options) ? (params.options as unknown[]).map((o) => String(o)).filter((o) => o.trim()) : [];
       // stash the chosen exit; agent_before_settle applies it (the run ends after this tool call)
       const run = openRun(ctx.cwd);
       const t = run.trace.find((x) => x.node === node.name && !x.exitedAt);
@@ -413,7 +451,7 @@ export default function (pi: ExtensionAPI) {
         t.summary = summary.slice(0, 500);
       }
       writeRunState(ctx.cwd, { ...state, lastLabel: `pending:${params.output}` } as RunState);
-      writePending(ctx.cwd, { output: String(params.output), summary: summary.slice(0, 500) });
+      writePending(ctx.cwd, { output: String(params.output), summary: summary.slice(0, 500), options });
       return text("Recorded. The run ends now; the graph advances on its own.", { terminate: true });
     },
   } as any);
@@ -428,7 +466,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_before_settle", async (_event, ctx) => {
     const project = ctx.cwd;
     const state = readRunState(project);
-    let pending: { output: string; summary: string } | null = null;
+    let pending: { output: string; summary: string; options?: string[] } | null = null;
     try {
       pending = JSON.parse(readFileSync(pendingPath(project), "utf8"));
     } catch {
@@ -440,6 +478,28 @@ export default function (pi: ExtensionAPI) {
     if (!loaded.ok) return void ctx.ui.notify(`graph: ${loaded.error}`, "error");
     const run = openRun(project);
     const from = state.node!;
+    // reserved "ask"/"choose" escapes: involve the user, then re-enter the SAME node with their
+    // answer — no edge needed, the node stays current
+    if (pending.output === "ask" || pending.output === "choose") {
+      let answer: string | null;
+      if (pending.output === "choose") {
+        if (!pending.options?.length) return void ctx.ui.notify(`graph: node "${from}" exited "choose" but listed no options; run paused.`, "error");
+        answer = await ctx.ui.select(`Graph "${loaded.graph.name}", node "${from}" asks: ${pending.summary}`, pending.options);
+      } else {
+        answer = await ctx.ui.input(`Graph "${loaded.graph.name}", node "${from}" asked: ${pending.summary}`, "");
+      }
+      if (answer == null) {
+        // dismissed: re-prompt the node as-is so the agent can decide what to do without an answer
+        writeRunState(project, { ...state, lastLabel: null });
+        pi.sendUserMessage(`Your node_done exit was "${pending.output}", but the user dismissed the prompt. Continue node "${from}" as best you can without an answer, or use "ask"/"choose" again.`, { deliverAs: "followUp" });
+        return;
+      }
+      const planned = planNode(loaded.graph, { ...state, lastLabel: null });
+      const nodeMsg = planned.ok && planned.action.kind === "llm" ? planned.action.message : `Continue node "${from}".`;
+      writeRunState(project, { ...state, lastLabel: null });
+      pi.sendUserMessage(`${nodeMsg}\n\nThe user was asked "${pending.summary}" and answered: ${answer}\nIncorporate this answer and continue the node, then call node_done again.`, { deliverAs: "followUp" });
+      return;
+    }
     const r = advance(loaded.graph, { ...state, lastLabel: null }, pending.output);
     if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
     // close the LLM trace entry (exitedAt/output set in node_done); record the crossed edge

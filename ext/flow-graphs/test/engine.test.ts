@@ -64,11 +64,11 @@ describe("engine: planNode", () => {
     const r = planNode(g, startRun(g));
     assert.ok(r.ok && r.action.kind === "llm");
     assert.match(r.action.message, /Node instructions: .*(goal|question)/);
-    assert.match(r.action.message, /exit with "question" to ask the user/);
+    assert.match(r.action.message, /exit with output "ask" to ask the user/);
     const noPrompt = planNode({ ...g, nodes: [{ name: "x", type: "llm", outputs: ["done"] }], start: "x" }, startRun({ ...g, nodes: [{ name: "x", type: "llm", outputs: ["done"] }], start: "x" }));
     assert.ok(noPrompt.ok);
     assert.doesNotMatch(noPrompt.action.message, /Node instructions:/);
-    assert.match(noPrompt.action.message, /exit with "question"/);
+    assert.match(noPrompt.action.message, /exit with output "ask" to ask the user/);
   });
   it("approval / user / code actions carry what the adapter needs", () => {
     const approval = planNode(g, { node: "plan-approval", startedAt: "", steps: 0, lastLabel: null } as RunState);
