@@ -24,10 +24,11 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const goal = process.argv[2] ?? "Write a tiny hello.py command line tool that greets a name";
 const model = process.env.GRAPH_MODEL ?? "strata/inkling-2-mini-sq-10";
-const repo = resolve(import.meta.dirname, ".."); // ext/flow-graphs — the extension to load
+const repo = resolve(fileURLToPath(new URL("..", import.meta.url))); // node <20.11 safe (no import.meta.dirname)
 const cwd = resolve("tmp/smoke-graph-rpc");
 
 // --- scratch setup --------------------------------------------------------------------------------------------
