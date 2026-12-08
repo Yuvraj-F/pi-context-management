@@ -111,16 +111,16 @@ test("/flow open on an effort from before the git integration: gets a repo and i
   assert.ok(sh(cwd, "ls-files").includes("work/n/plan.md"));
 });
 
-test("review without git: no git command runs (no 'unknown option cached'), and the enclosing repo's index is untouched", async () => {
+test("verify without git: no git command runs, and the enclosing repo's index is untouched", async () => {
   const cwd = tmpProject(); // nested in this repo: git stays off
   const p = newPlan("T");
-  p.items = [{ id: "WI-1", title: "t", status: "active", deps: [], spec: null, verify: "review", body: "" }];
+  p.items = [{ id: "WI-1", title: "t", status: "active", deps: [], spec: null, verify: "the user checks new.txt", body: "" }];
   put(cwd, { "work/e/README.md": "# e\n", "work/e/plan.md": renderPlan(p), "new.txt": "x\n" });
   const before = sh(cwd, "diff", "--cached", "--name-only");
   let shown = "";
   const a = { ...beginImplement(start("e", "work/e", null)), item: "WI-1", round: 1 };
-  const s = await verifyItem(cwd, { ...a, phase: "verifying" }, { confirm: async (_t, body) => ((shown = body ?? ""), true), input: async () => undefined, notify: () => {} });
-  assert.match(shown, /git is not active.*Review the files yourself/);
+  const s = await verifyItem(cwd, { ...a, phase: "verifying" }, { confirm: async () => assert.fail("no confirm dialog"), input: async () => "ok", notify: (t) => (shown = t) });
+  assert.match(shown, /Agreed verification: the user checks new\.txt/);
   assert.equal(s.end === null || s.end === "complete", true);
   assert.equal(sh(cwd, "diff", "--cached", "--name-only"), before);
 });

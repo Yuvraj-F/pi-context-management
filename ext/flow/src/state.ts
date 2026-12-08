@@ -34,6 +34,8 @@ export interface ActiveFlow {
   failure: string | null;
   /** git integration (only when the project dir is a repo root): the branch the effort was started from and its own branch */
   git: { base: string; branch: string } | null;
+  /** implement stage: a plan_* call awaiting the user's approval (the plan stays flexible mid-loop; every change is approved) */
+  pendingOp: { tool: string; args: Record<string, unknown>; reason: string } | null;
 }
 export interface FlowState {
   version: 1;
@@ -42,7 +44,7 @@ export interface FlowState {
   parked: Record<string, ActiveFlow>;
 }
 
-const withDefaults = (a: any): ActiveFlow => ({ item: null, round: 0, failure: null, git: null, ...a });
+const withDefaults = (a: any): ActiveFlow => ({ item: null, round: 0, failure: null, git: null, pendingOp: null, ...a });
 
 export function readState(cwd: string): FlowState {
   try {

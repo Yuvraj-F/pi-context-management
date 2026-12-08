@@ -115,16 +115,6 @@ export function commitAll(cwd: string, message: string): Ran {
   return git(cwd, ["commit", "-q", "-m", message]);
 }
 
-/** Stat + diff of everything the current item changed (staged first so new files show), clipped. */
-export function pendingDiff(cwd: string, maxChars = 3500): string {
-  if (!isRepoRoot(cwd)) return "(git is not active for this project: no diff to show. Review the files yourself.)";
-  git(cwd, ["add", "-A", "--", ...NOT_FLOW_STATE]);
-  const stat = git(cwd, ["diff", "--cached", "--stat"]).out || "(no changes)";
-  const body = git(cwd, ["diff", "--cached"]).out;
-  const text = `${stat}\n\n${body}`;
-  return text.length > maxChars ? `${text.slice(0, maxChars)}\n… (diff cut; see git diff --cached)` : text;
-}
-
 export const checkout = (cwd: string, branch: string): Ran => git(cwd, ["checkout", "-q", branch]);
 export const mergeNoFf = (cwd: string, branch: string, message: string): Ran => git(cwd, ["merge", "--no-ff", "-m", message, branch]);
 export const mergeAbort = (cwd: string): Ran => git(cwd, ["merge", "--abort"]);

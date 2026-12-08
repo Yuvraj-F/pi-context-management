@@ -1,4 +1,4 @@
-// The implement loop: item picking, baseline, verify (command and review), rounds, git branch + commits. Real git, real commands.
+// The implement loop: item picking, user-judged verification, rounds, git branch + commits. Real git, real files.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -9,10 +9,9 @@ import flow from "../index.ts";
 import { beginImplement, start, stageDone } from "../src/engine.ts";
 import { branchFor, currentBranch, dirtyFiles, isRepoRoot } from "../src/git.ts";
 import { recordReply } from "../src/engine.ts";
-import { pickNext, startNextItem, verifyItem, type LoopUi } from "../src/loop.ts";
+import { pickNext, resolveProposal, startNextItem, verifyItem, type LoopUi } from "../src/loop.ts";
 import { newPlan, parsePlan, renderPlan, type Item } from "../src/plan.ts";
 import { readState } from "../src/state.ts";
-import { runVerify } from "../src/verify.ts";
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 function repo(): string {
@@ -58,15 +57,44 @@ test("pickNext: resumes the active item, else first todo with deps done; stuck a
   assert.equal(pickNext(plan(item("WI-1", { status: "blocked" }), item("WI-2", { deps: ["WI-1"] }))).kind, "stuck");
 });
 
-test("runVerify: exit code decides; output is captured; timeouts are failures", () => {
-  const cwd = tmpProject();
-  assert.equal(runVerify(cwd, "exit 0").passed, true);
-  const f = runVerify(cwd, "echo boom >&2; exit 3");
-  assert.deepEqual([f.passed, f.code], [false, 3]);
-  assert.match(f.output, /boom/);
-  const t = runVerify(cwd, "sleep 5", 200);
-  assert.equal(t.passed, false);
-  assert.equal(t.timedOut, true);
+test("loop: item starts active; a rejected verdict sends the user's words back; approval commits and moves on", async () => {
+  const cwd = repo();
+  const a0 = effort(cwd, [item("WI-1"), item("WI-2", { deps: ["WI-1"], verify: "test -f two.txt" })]);
+  const { u } = ui();
+  let s = await startNextItem(cwd, a0, u);
+  assert.equal(s.end, null);
+  assert.equal(s.flow.item, "WI-1");
+  assert.match(s.message!, /Start work item WI-1/);
+  assert.equal(planOf(cwd).items[0].status, "active");
+
+  // agent claims done without doing the work → the user rejects, their words go back, round counted
+  s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, ui({ input: async () => "out.txt is missing" }).u);
+  assert.equal(s.flow.round, 1);
+  assert.equal(s.flow.phase, "working");
+  assert.match(s.message!, /NOT done/);
+  assert.match(s.flow.failure!, /out\.txt is missing/);
+  assert.equal(planOf(cwd).items[0].status, "active");
+
+  // the work happens → the user approves → committed with the item in the message, WI-2 started
+  put(cwd, { "out.txt": "ok" });
+  s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, u);
+  assert.equal(s.end, null);
+  assert.equal(s.flow.item, "WI-2");
+  assert.equal(s.flow.round, 0);
+  assert.match(s.message!, /WI-1 approved by user and committed\. Start work item WI-2/);
+  assert.match(sh(cwd, "log", "--format=%s", "-1"), /^WI-1: item WI-1 \(approved by user\)$/);
+  assert.equal(sh(cwd, "branch", "--show-current"), "effort/e");
+  assert.equal(planOf(cwd).items[0].status, "done");
+  assert.ok(dirtyFiles(cwd).every((f) => /work\/e\/plan/.test(f))); // only WI-2 being marked active (goes into WI-2's commit)
+
+  // last item done → complete
+  put(cwd, { "two.txt": "2" });
+  s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, u);
+  assert.equal(s.end, "complete");
+  assert.equal(s.flow.phase, "complete");
+  assert.match(s.note!, /all 2 work items are done/);
+  assert.equal(sh(cwd, "log", "--format=%s").split("\n").filter((l) => l.startsWith("WI-")).length, 2);
+  assert.equal(sh(cwd, "log", "--format=%s", "main").split("\n")[0], "init"); // main untouched
 });
 
 test("git helpers: repo root only (a project nested in a repo is left alone); dirty check ignores .pi/", () => {
@@ -82,58 +110,18 @@ test("git helpers: repo root only (a project nested in a repo is left alone); di
   assert.deepEqual(dirtyFiles(cwd), []);
 });
 
-test("loop: item starts active; failing check sends the output back; passing check commits and moves to the next item", async () => {
-  const cwd = repo();
-  const a0 = effort(cwd, [item("WI-1"), item("WI-2", { deps: ["WI-1"], verify: "test -f two.txt" })]);
-  const { u } = ui();
-  let s = await startNextItem(cwd, a0, u);
-  assert.equal(s.end, null);
-  assert.equal(s.flow.item, "WI-1");
-  assert.match(s.message!, /Start work item WI-1/);
-  assert.equal(planOf(cwd).items[0].status, "active");
-
-  // agent claims done without doing the work → code runs the check, it fails, output goes back, round counted
-  s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, u);
-  assert.equal(s.flow.round, 1);
-  assert.equal(s.flow.phase, "working");
-  assert.match(s.message!, /FAILED \(round 1\/3\)/);
-  assert.match(s.flow.failure!, /exited with code 1/);
-  assert.equal(planOf(cwd).items[0].status, "active");
-
-  // the work happens → pass → committed with the item in the message, WI-2 started
-  put(cwd, { "out.txt": "ok" });
-  s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, u);
-  assert.equal(s.end, null);
-  assert.equal(s.flow.item, "WI-2");
-  assert.equal(s.flow.round, 0);
-  assert.match(s.message!, /WI-1 verify ok and committed\. Start work item WI-2/);
-  assert.match(sh(cwd, "log", "--format=%s", "-1"), /^WI-1: item WI-1 \(verify ok\)$/);
-  assert.equal(sh(cwd, "branch", "--show-current"), "effort/e");
-  assert.equal(planOf(cwd).items[0].status, "done");
-  assert.ok(dirtyFiles(cwd).every((f) => /work\/e\/plan/.test(f))); // only WI-2 being marked active (goes into WI-2's commit)
-
-  // last item done → complete
-  put(cwd, { "two.txt": "2" });
-  s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, u);
-  assert.equal(s.end, "complete");
-  assert.equal(s.flow.phase, "complete");
-  assert.match(s.note!, /all 2 work items are done/);
-  assert.equal(sh(cwd, "log", "--format=%s").split("\n").filter((l) => l.startsWith("WI-")).length, 2);
-  assert.equal(sh(cwd, "log", "--format=%s", "main").split("\n")[0], "init"); // main untouched
-});
-
-test("loop: three failed rounds wait for the user's typed guidance, which resets the rounds", async () => {
+test("loop: three rejected rounds wait for the user's typed guidance, which resets the rounds", async () => {
   const cwd = repo();
   let s = await startNextItem(cwd, effort(cwd, [item("WI-1")]), ui().u);
   let a = s.flow;
   for (let i = 1; i <= 2; i++) {
-    s = await verifyItem(cwd, { ...a, phase: "verifying" }, ui().u);
+    s = await verifyItem(cwd, { ...a, phase: "verifying" }, ui({ input: async () => "still wrong" }).u);
     a = s.flow;
     assert.equal(a.round, i);
   }
-  s = await verifyItem(cwd, { ...a, phase: "verifying" }, ui({ input: async () => assert.fail("guidance must not use a blocking input") }).u);
+  s = await verifyItem(cwd, { ...a, phase: "verifying" }, ui({ input: async () => "still wrong" }).u);
   assert.equal(s.end, "waiting");
-  assert.match(s.note!, /WI-1 failed its check 3 times[\s\S]*normal message/);
+  assert.match(s.note!, /WI-1 was rejected 3 times[\s\S]*normal message/);
   assert.equal(s.flow.phase, "awaiting_reply");
   assert.equal(s.flow.round, 3);
   assert.equal(planOf(cwd).items[0].status, "active");
@@ -142,47 +130,16 @@ test("loop: three failed rounds wait for the user's typed guidance, which resets
   assert.equal(back.phase, "working");
   assert.equal(back.round, 0);
   assert.deepEqual(back.feedback, ["try writing out.txt first"]);
-  assert.match(back.failure ?? "", /FAILED/);
+  assert.match(back.failure ?? "", /NOT done/);
   // the same item resumes (state saved mid-wait, then /flow continue after the reply)
   const resumed = await startNextItem(cwd, back, ui().u);
   assert.match(resumed.message!, /Continue work item WI-1/);
   assert.equal(resumed.flow.round, 0);
 });
 
-test("loop: baseline — a check that already passes asks the user; accepting keeps it, rejecting swaps in a new one", async () => {
+test("loop: an uncommitted tree stops a new item; verify is free text judged by the user", async () => {
   const cwd = repo();
-  put(cwd, { "out.txt": "already" });
-  sh(cwd, "add", "-A");
-  sh(cwd, "commit", "-q", "-m", "out exists");
-  const a0 = effort(cwd, [item("WI-1")]);
-  const keep = ui();
-  let s = await startNextItem(cwd, a0, keep.u);
-  assert.match(keep.asked[0], /WI-1 item WI-1: its check already passes/);
-  assert.equal(planOf(cwd).items[0].verify, "test -f out.txt");
-  assert.equal(s.end, null);
-
-  const cwd2 = repo();
-  put(cwd2, { "out.txt": "already" });
-  sh(cwd2, "add", "-A");
-  sh(cwd2, "commit", "-q", "-m", "out exists");
-  const a2 = effort(cwd2, [item("WI-1")]);
-  s = await startNextItem(cwd2, a2, ui({ confirm: async () => false, input: async () => "test -f new.txt" }).u);
-  assert.equal(s.end, null);
-  assert.equal(parsePlan(readFileSync(join(cwd2, "work/e/plan.md"), "utf8")).plan.items[0].verify, "test -f new.txt");
-
-  // rejected and no replacement → paused, nothing started
-  const cwd3 = repo();
-  put(cwd3, { "out.txt": "already" });
-  sh(cwd3, "add", "-A");
-  sh(cwd3, "commit", "-q", "-m", "out exists");
-  s = await startNextItem(cwd3, effort(cwd3, [item("WI-1")]), ui({ confirm: async () => false }).u);
-  assert.equal(s.end, "paused");
-  assert.equal(parsePlan(readFileSync(join(cwd3, "work/e/plan.md"), "utf8")).plan.items[0].status, "todo");
-});
-
-test("loop: an uncommitted tree stops a new item; review items go to the user's judgement with the diff", async () => {
-  const cwd = repo();
-  const a0 = effort(cwd, [item("WI-1", { verify: "review" })]);
+  const a0 = effort(cwd, [item("WI-1", { verify: "the user reads notes.md and sees the summary" })]);
   put(cwd, { "stray.txt": "x" });
   let s = await startNextItem(cwd, a0, ui().u);
   assert.equal(s.end, "paused");
@@ -194,19 +151,18 @@ test("loop: an uncommitted tree stops a new item; review items go to the user's 
   assert.equal(s.end, null);
   put(cwd, { "notes.md": "the work" });
   let shown = "";
-  s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, ui({ confirm: async (_t, body) => ((shown = body), false), input: async () => assert.fail("review feedback must not use a blocking input") }).u);
-  assert.match(shown, /notes\.md/);
-  assert.match(shown, /the work/);
-  assert.equal(s.end, "waiting");
-  assert.match(s.note!, /WI-1 was not approved\. What should change\?/);
+  s = await verifyItem(cwd, { ...s.flow, phase: "verifying", summary: "wrote notes.md" }, ui({ notify: (t) => (shown = t), input: async () => "add a title" }).u);
+  assert.match(shown, /Agreed verification: the user reads notes\.md/);
+  assert.match(shown, /wrote notes\.md/);
+  assert.equal(s.end, null);
+  assert.match(s.message!, /NOT done: "add a title"/);
   s = { ...s, flow: recordReply(s.flow, "add a title") };
   assert.deepEqual(s.flow.feedback, ["add a title"]);
-  assert.equal(s.flow.round, 0); // user rejections do not count toward the automatic limit
   assert.equal(planOf(cwd).items[0].status, "active");
 
   s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, ui().u);
   assert.equal(s.end, "complete");
-  assert.match(sh(cwd, "log", "--format=%s", "-1"), /WI-1: item WI-1 \(reviewed\)/);
+  assert.match(sh(cwd, "log", "--format=%s", "-1"), /WI-1: item WI-1 \(approved by user\)/);
 });
 
 test("loop without git: items verify and complete, nothing is committed", async () => {
@@ -215,7 +171,7 @@ test("loop without git: items verify and complete, nothing is committed", async 
   put(cwd, { "out.txt": "x" });
   s = await verifyItem(cwd, { ...s.flow, phase: "verifying" }, ui().u);
   assert.equal(s.end, "complete");
-  assert.match(s.note!, /WI-1 verify ok\. all 1 work items/);
+  assert.match(s.note!, /WI-1 approved by user\. all 1 work items/);
 });
 
 test("engine: stage_done in the implement stage goes to verifying, with no plan checks", () => {
@@ -254,21 +210,13 @@ test("wiring: /flow plan creates effort/<slug> in a repo root, refuses a dirty t
   assert.match(sh(cwd, "log", "--format=%s", "-1"), /^plan: build-the-thing-properly approved$/);
   assert.equal(readState(cwd).active?.item, "WI-1");
 
-  await t("stage_done", { done: true, needs_user_input: false, summary: "claims done" }); // but no file yet
-  const failed = await h.fire("agent_before_settle", { entries: [] }, ctx);
-  assert.equal(failed.continue, true);
-  assert.match(failed.entries.at(-1).content, /FAILED \(round 1\/3\)/);
-  assert.equal(readState(cwd).active?.round, 1);
-
-  put(cwd, { "out.txt": "x" });
-  await t("stage_done", { done: true, needs_user_input: false, summary: "now really done" });
+  await t("stage_done", { done: true, needs_user_input: false, summary: "claims done" }); // the user decides, code does not run a check
   const finished = await h.fire("agent_before_settle", { entries: [] }, ctx);
   assert.equal(finished, undefined);
   assert.equal(readState(cwd).active?.phase, "complete");
   assert.match(notes.at(-1)!, /all 1 work items are done/);
-  assert.match(sh(cwd, "log", "--format=%s", "-1"), /^WI-1: make the file \(verify ok\)$/);
+  assert.match(sh(cwd, "log", "--format=%s", "-1"), /^WI-1: make the file \(approved by user\)$/);
   assert.ok(!h.active().includes("stage_done"));
-  assert.ok(existsSync(join(cwd, "out.txt")));
 });
 
 test("/flow done: refused until complete; then memory task done, state cleared, merge only when the user says yes", async () => {

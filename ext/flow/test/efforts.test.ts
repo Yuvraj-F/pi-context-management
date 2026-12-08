@@ -50,15 +50,15 @@ test("list: efforts from work/, with items done/total and their status", () => {
   assert.match(listText(cwd), /\* a — 1\/2 items · active/);
 });
 
-test("open: adopts a Slice-1 effort — asks for each missing check, blank = review, branch + commit", async () => {
+test("open: adopts a Slice-1 effort — asks for each missing verify (free text; blank = leave unset), branch + commit", async () => {
   const cwd = repo();
   slice1(cwd, "old", [item("WI-1", { status: "done" }), item("WI-2"), item("WI-3")]);
-  const { u, titles } = ui(["ls", "node --test t.test.ts", ""]); // WI-2: "ls" is rejected, then a real one; WI-3: review
+  const { u, titles } = ui(["node --test t.test.ts", ""]); // WI-2 gets free text, WI-3 left unset
   const r = await openEffort(cwd, "old", u);
   assert.equal(r.ok, true, r.message);
-  assert.equal(titles.length, 3); // done item is not asked about
+  assert.equal(titles.length, 2); // WI-2 and WI-3 are asked once each; the done item is not
   const p = planOf(cwd, "old");
-  assert.deepEqual(p.items.map((i) => i.verify), [null, "node --test t.test.ts", "review"]);
+  assert.deepEqual(p.items.map((i) => i.verify), [null, "node --test t.test.ts", null]);
   assert.equal(sh(cwd, "branch", "--show-current"), "effort/old");
   assert.match(sh(cwd, "log", "-1", "--format=%s"), /old adopted/);
   const a = readState(cwd).active!;
