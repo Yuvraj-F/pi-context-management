@@ -32,3 +32,18 @@ export const seedGraph = (name = "flow"): GraphFile => ({
     { from: "commit", to: "pick-item", label: "committed" },
   ],
 });
+
+/** Stub node code installed by /graph init. Deliberately minimal: filling these in is the agent's first edit proposal. */
+export const seedNodeFiles: Record<string, string> = {
+  "pick-item.js":
+    `// Seed stub: pick the next work item. Exit "item" with a note naming it, or "complete" when nothing is left.\n` +
+    `// Expected to be replaced by a real implementation via a graph edit proposal.\n` +
+    `export function run() {\n` +
+    `  return { output: "complete", note: "seed stub — no item source yet" };\n` +
+    `}\n`,
+  "commit.js":
+    `// Seed stub: commit the finished item. Exit "committed".\n` +
+    `export function run() {\n` +
+    `  return { output: "committed", note: "seed stub — no commit performed" };\n` +
+    `}\n`,
+};

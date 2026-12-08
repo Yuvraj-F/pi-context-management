@@ -15,8 +15,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { advance, checkOutput, nodeOf, planNode, startRun, type RunState } from "./src/engine.ts";
-import { graphDir, recordsDir, loadGraph } from "./src/loader.ts";
+import { graphDir, recordsDir, loadGraph, hashFile } from "./src/loader.ts";
 import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges } from "./src/editFlow.ts";
+import { installSeed } from "./src/init.ts";
 import type { EditRecord } from "./src/types.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
 
@@ -100,7 +101,7 @@ export default function (pi: ExtensionAPI) {
     },
     executionMode: "sequential",
     async execute(_id: string, params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
-      if (!existsSync(graphDir(ctx.cwd))) return text("No graph to edit — /graph init or copy the seed graph first.", { isError: true });
+      if (!existsSync(graphDir(ctx.cwd))) return text("No graph to edit — /graph init first.", { isError: true });
       stagedEdit = {
         id: `edit-${Date.now()}`,
         date: new Date().toISOString(),
@@ -146,11 +147,12 @@ export default function (pi: ExtensionAPI) {
   } as any);
 
   pi.registerCommand("graph", {
-    description: "Graph: `/graph` status, `/graph run` (approved graphs only), `/graph stop`.",
+    description: "Graph: `/graph` status, `/graph init` (install + approve the seed graph), `/graph run` (approved graphs only), `/graph stop`.",
     handler: async (args, ctx) => {
       const sub = args.trim();
       const project = ctx.cwd;
       if (sub === "run") return void runGraph(pi, project, ctx);
+      if (sub === "init") return void initGraph(project, ctx);
       if (sub === "stop") {
         if (!readRunState(project)) return void ctx.ui.notify("graph: no run in progress.", "info");
         writeRunState(project, null);
@@ -197,9 +199,11 @@ export default function (pi: ExtensionAPI) {
         label = a.node.outputs.length === 1 ? a.node.outputs[0] : await ctx.ui.select(`Node "${a.node.name}" — which exit?`, a.node.outputs);
         if (label == null) return void ctx.ui.notify("graph: paused.", "warning");
       } else {
-        // code node: import its module, run(), expect { output, note? }
+        // code node: import its module, run(), expect { output, note? }. Cache-bust by content hash so an
+        // approved edit takes effect immediately even within the same session (import() caches by URL).
         try {
-          const mod = await import(pathToFileURL(join(graphDir(project), a.file)).href);
+          const path = join(graphDir(project), a.file);
+          const mod = await import(`${pathToFileURL(path).href}?v=${hashFile(path)}`);
           const out = await mod.run({ project, graph, state });
           label = String(out?.output ?? "");
           if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${out.note}`, "info");
@@ -213,6 +217,18 @@ export default function (pi: ExtensionAPI) {
       writeRunState(project, state);
       if (r.done) return void ctx.ui.notify(`graph: ${r.note} (${state.steps} steps).`, "info");
     }
+  }
+
+  /** `/graph init`: install the seed graph and record its approval, so it can run immediately. */
+  async function initGraph(project: string, ctx: any) {
+    const yes = await ctx.ui.confirm(
+      "Install seed graph?",
+      "Writes the seed graph (plan→approval→implement loop, with stub code nodes) into .pi/graph/nodes/ and records its approval. Refuses if a graph layer already exists.",
+    );
+    if (!yes) return void ctx.ui.notify("graph: init cancelled.", "info");
+    const r = installSeed(project);
+    if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}`, "warning");
+    return void ctx.ui.notify(`graph: seed graph installed and approved (${r.files.join(", ")}). /graph run to start.`, "info");
   }
 
   /** `/graph run`: approved graph + fresh run state, then drive. */
