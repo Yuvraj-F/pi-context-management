@@ -64,3 +64,51 @@ export function hashState(dir: string): "approved" | "unapproved" | "none" {
   }
   return "approved";
 }
+
+/** The approved content hash for one file of the editable layer, or null if it was never approved. */
+export function approvedHash(dir: string, rel: string): string | null {
+  try {
+    const rec = JSON.parse(readFileSync(hashesPath(dir), "utf8")) as Hashes;
+    return rec.files?.[rel] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export type CodeNodeImport = { ok: true; mod: { run?: (...a: unknown[]) => unknown }; hash: string } | { ok: false; error: string };
+
+/**
+ * Import a code node's module, guaranteeing that the bytes executed are the bytes that were approved.
+ *
+ * The file is read ONCE; those bytes are hashed, compared with the approval record, and then imported
+ * from a data: URL built from the same buffer. There is no second read, so nothing can change the file
+ * between the check and the import (the old path checked hashes at drive() start, then re-read the file
+ * at import time — with approval/user dialogs, possibly minutes later).
+ *
+ * Side effect, intended: a module imported from a data: URL cannot resolve relative specifiers
+ * ("./helper.js"), so a node cannot pull in unhashed sibling files. Node builtins still resolve, which is
+ * what the import scan (scan.ts) is for. Plain JavaScript only (.js/.mjs): type stripping does not apply
+ * to data: URLs.
+ */
+export async function importApprovedNode(dir: string, rel: string): Promise<CodeNodeImport> {
+  if (!/\.(m?js)$/.test(rel)) return { ok: false, error: `code node file ${rel} must be .js or .mjs` };
+  let buf: Buffer;
+  try {
+    buf = readFileSync(join(dir, rel));
+  } catch (e) {
+    return { ok: false, error: `cannot read ${rel} (${(e as Error).message})` };
+  }
+  const hash = createHash("sha256").update(buf).digest("hex");
+  const want = approvedHash(dir, rel);
+  if (want === null) return { ok: false, error: `${rel} has no approval record` };
+  if (want !== hash) return { ok: false, error: `${rel} changed since approval (hash mismatch) — refusing to run it` };
+  try {
+    // The hash in a comment makes the URL unique per content, so an approved edit is never served from the import cache.
+    const src = `${buf.toString("utf8")}\n//# flow-graphs-node=${rel}@${hash}\n`;
+    const mod = await import(`data:text/javascript;base64,${Buffer.from(src).toString("base64")}`);
+    return { ok: true, mod, hash };
+  } catch (e) {
+    const msg = (e as Error).message.replace(/data:text\/javascript;base64,[A-Za-z0-9+/=]+/g, rel);
+    return { ok: false, error: `import of ${rel} failed (${msg})` };
+  }
+}

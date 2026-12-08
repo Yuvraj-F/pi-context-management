@@ -14,10 +14,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { advance, checkOutput, nodeOf, planNode, startRun, type RunState } from "./src/engine.ts";
-import { graphDir, recordsDir, loadGraph, hashFile } from "./src/loader.ts";
-import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges } from "./src/editFlow.ts";
+import { graphDir, recordsDir, loadGraph, hashFile, importApprovedNode } from "./src/loader.ts";
+import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes } from "./src/editFlow.ts";
+import { runEditValidators } from "./src/validators.ts";
 import { installSeed } from "./src/init.ts";
 import { appendRunRecord, readVersion } from "./src/records.ts";
 import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
@@ -43,7 +43,7 @@ const text = (t: string, extra: Record<string, unknown> = {}) => ({ content: [{ 
 export default function (pi: ExtensionAPI) {
   // Effects-based guard on the editable layer (see src/guard.ts): direct write/edit blocked,
   // bash mutations snapshot-and-restored. Active only once .pi/graph/nodes/ exists.
-  const pendingSnaps = new Map<string, Snap[]>(); // toolCallId -> snapshot of the guarded dirs
+  const pendingSnaps = new Map<string, Array<Snap | null>>(); // toolCallId -> snapshot of the guarded dirs
   pi.on("tool_call", async (event: any, ctx: any) => {
     if (!guardActive(ctx.cwd)) return undefined;
     if (event.toolName === "write" || event.toolName === "edit") {
@@ -119,7 +119,7 @@ export default function (pi: ExtensionAPI) {
     executionMode: "sequential",
     async execute(_id: string, params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
       if (!existsSync(graphDir(ctx.cwd))) return text("No graph to edit — /graph init first.", { isError: true });
-      stagedEdit = {
+      const edit: EditRecord = {
         id: `edit-${Date.now()}`,
         date: new Date().toISOString(),
         version: 0, // stamped by applyStaged at approval
@@ -128,17 +128,21 @@ export default function (pi: ExtensionAPI) {
         change: String(params.change ?? "").trim(),
         rationale: String(params.rationale ?? "").trim(),
         prediction: String(params.prediction ?? "").trim(),
+        // kept as given: malformed entries are reported by the edit validators, not silently dropped or coerced
         predictions: Array.isArray(params.predictions)
-          ? (params.predictions as any[])
-              .map((p) => ({
-                metric: String(p?.metric ?? "").trim(),
-                direction: p?.direction === "down" ? ("down" as const) : ("up" as const),
-                size: String(p?.size ?? "").trim(),
-                window: String(p?.window ?? "").trim(),
-              }))
-              .filter((p) => p.metric && p.size && p.window)
+          ? (params.predictions as any[]).map((p) => ({
+              metric: String(p?.metric ?? "").trim(),
+              direction: p?.direction as Prediction["direction"],
+              size: String(p?.size ?? "").trim(),
+              window: String(p?.window ?? "").trim(),
+            }))
           : [],
       };
+      // Validate the record BEFORE staging: a re-propose re-stages (wiping staged work), so record errors
+      // must surface here, while nothing has been staged yet — not at submit time.
+      const recErrs = runEditValidators(edit, { dir: graphDir(ctx.cwd) }).filter((i) => i.severity === "error");
+      if (recErrs.length) return text(`Proposal not staged — fix these and call graph_edit_propose again:\n- ${recErrs.map((i) => i.message).join("\n- ")}`, { isError: true });
+      stagedEdit = edit;
       stageCopy(ctx.cwd);
       return text(`Staged a copy at ${stagingDir(ctx.cwd)}. Make your graph changes there (graph.json and node files), then call graph_edit_submit. The user will be asked to approve; nothing goes live without approval.`);
     },
@@ -150,7 +154,7 @@ export default function (pi: ExtensionAPI) {
     description: "Submit your staged graph edit for validation and user approval. Validates the staged copy; on approval it replaces the live graph layer and records approval hashes. Do not call until your staging changes are complete.",
     parameters: { type: "object", properties: {}, required: [] },
     executionMode: "sequential",
-    async execute(_id: string, _params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
+    async execute(_id: string, _params: any, _s: unknown, _u: unknown, ctx: { cwd: string; ui: any }) {
       if (!stagedEdit) return text("No proposal in progress — call graph_edit_propose first.", { isError: true });
       if (!existsSync(stagingDir(ctx.cwd))) return text("No staging copy — call graph_edit_propose first.", { isError: true });
       const v = validateStaged(ctx.cwd);
@@ -158,6 +162,8 @@ export default function (pi: ExtensionAPI) {
       const changes = stagedChanges(ctx.cwd);
       if (!changes.length) return text("Staged copy is identical to the live graph — nothing to approve. Make your changes in the staging dir first.", { isError: true });
       const e = stagedEdit;
+      const recErrs = runEditValidators(e, { dir: graphDir(ctx.cwd) }).filter((i) => i.severity === "error");
+      if (recErrs.length) return text(`Edit record invalid: ${recErrs.map((i) => i.message).join("; ")}`, { isError: true });
       const diff = graphDiff(ctx.cwd);
       const ops: string[] = [
         ...diff.addedNodes.map((n) => `added node ${n}`),
@@ -177,9 +183,14 @@ export default function (pi: ExtensionAPI) {
         ...e.predictions.map((p) => `  - metric ${p.metric}: expect ${p.direction} — ${p.size} (window: ${p.window})`),
         ...(v.issues.length ? [`Warnings: ${v.issues.map((i) => i.message).join("; ")}`] : []),
       ].join("\n");
+      const shown = stagingHashes(ctx.cwd); // what the dialog describes; applyStaged refuses if staging drifts from this
       const yes = await ctx.ui.confirm("Apply this graph edit?", desc);
       if (!yes) return text("User declined the edit. The staging copy remains at .pi/graph/staging/ — revise and resubmit, or graph_edit_propose again.");
-      applyStaged(ctx.cwd, e);
+      try {
+        applyStaged(ctx.cwd, e, shown);
+      } catch (err) {
+        return text(`Edit NOT applied: ${(err as Error).message}`, { isError: true });
+      }
       stagedEdit = null;
       return text(`Edit applied and approved: the live graph now matches the staged copy (${changes.length} change${changes.length === 1 ? "" : "s"}); approval hashes recorded. Run /graph run to test the prediction.`);
     },
@@ -296,15 +307,17 @@ export default function (pi: ExtensionAPI) {
         if (label == null) return void ctx.ui.notify("graph: paused.", "warning");
         t.human = { prompt: a.prompt, chosen: label };
       } else {
-        // code node: import its module, run(), expect { output, note? }. Cache-bust by content hash so an
-        // approved edit takes effect immediately even within the same session (import() caches by URL).
+        // code node: import its module, run(), expect { output, note? }. importApprovedNode reads the file once,
+        // checks those exact bytes against the approved hash, and imports them — no check-then-reread gap
+        // (dialogs earlier in this loop can be open for minutes). Content-unique URL, so no stale import cache.
+        const imp = await importApprovedNode(graphDir(project), a.file);
+        if (!imp.ok) return void ctx.ui.notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
+        if (typeof imp.mod.run !== "function") return void ctx.ui.notify(`graph: code node ${a.node.name} exports no run(); run paused.`, "error");
         try {
-          const path = join(graphDir(project), a.file);
-          const mod = await import(`${pathToFileURL(path).href}?v=${hashFile(path)}`);
-          const out = await mod.run({ project, graph, state });
+          const out = (await imp.mod.run({ project, graph, state })) as { output?: unknown; note?: unknown } | undefined;
           t.code = { result: out };
           label = String(out?.output ?? "");
-          if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${out.note}`, "info");
+          if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${String(out.note)}`, "info");
         } catch (e) {
           return void ctx.ui.notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
         }

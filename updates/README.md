@@ -3,9 +3,9 @@
 What happened since your spec and reviews: the engine slice, edit/approval flow, guard,
 measurement layer (your run/edit/evaluation-records design), and a first live run were built.
 Everything lives in `ext/flow-graphs/` on branch `graph-edit-flow` (pushed). This folder is
-self-contained: `code-all.ts.txt` holds **verbatim source** (1,314 lines: all `src/*.ts` + the
+self-contained: `code-all.ts.txt` holds **verbatim source** (1,494 lines after the first review-patch round: all `src/*` + the
 adapter `index.ts` + all 9 validators, each file delimited by a `/* ===== FILE: ... ===== */`
-header; snapshot at commit 6c7e8f6 — the repo, tests, and `.pi/memory/tasks/self-modifying-
+header; snapshot at the current branch head — the repo, tests, and `.pi/memory/tasks/self-modifying-
 flow-graphs/` with the full decisions/findings/pitfalls are available on request).
 
 - `code-all.ts.txt` — verbatim source, one file with FILE: delimiters (src modules in dependency order, adapter last, validators section at the end); tests excluded (30/30 summarized below)

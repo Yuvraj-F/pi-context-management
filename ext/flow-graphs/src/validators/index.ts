@@ -8,6 +8,8 @@ import { outputsMatchEdges } from "./outputs-match-edges.ts";
 import { nodeFilesExist } from "./node-files-exist.ts";
 import { editPrediction } from "./edit-prediction.ts";
 import { editRationale } from "./edit-rationale.ts";
+import { editRootCauseId } from "./edit-root-cause-id.ts";
+import { editPredictions } from "./edit-predictions.ts";
 
 export const graphValidators: GraphValidator[] = [
   structural,
@@ -20,4 +22,6 @@ export const graphValidators: GraphValidator[] = [
 export const editValidators: EditValidator[] = [
   editPrediction,
   editRationale,
+  editRootCauseId,
+  editPredictions,
 ];

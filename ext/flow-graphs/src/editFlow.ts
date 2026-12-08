@@ -35,10 +35,17 @@ export function validateStaged(project: string): { ok: boolean; error?: string; 
 /** Stage 4: swap the validated staging copy in. Caller must have validated and gotten user approval.
  * Records approval hashes (from the loader), bumps the graph version, and appends the EditRecord (version-stamped).
  * Also derives coverage ops from the live↔staged graph.json diff (see graphDiff) — kept on the record. */
-export function applyStaged(project: string, edit: EditRecord): void {
+export function applyStaged(project: string, edit: EditRecord, shown?: Record<string, string>): void {
   const live = graphDir(project);
   const staged = stagingDir(project);
   if (!existsSync(staged)) throw new Error("no staging copy — call graph_edit_propose first");
+  // Apply exactly what the user saw: staging is agent-writable, and the approval dialog can stay open
+  // for a long time. If anything in staging differs from the snapshot taken when the dialog opened,
+  // refuse rather than apply content nobody approved.
+  if (shown) {
+    const drift = diffHashes(shown, stagingHashes(project));
+    if (drift.length) throw new Error(`staging changed after the approval dialog opened (${drift.join(", ")}) — nothing applied; resubmit`);
+  }
   const r = loadGraph(staged);
   if (!r.ok) throw new Error(`staged graph invalid: ${r.error}`);
   rmSync(live, { recursive: true, force: true });
@@ -118,4 +125,20 @@ const list = (dir: string): string[] => {
   };
   walk(dir, "");
   return out;
+};
+
+/** Content hash of every file in the staging copy (all files, not only those graph.json references). */
+export function stagingHashes(project: string): Record<string, string> {
+  const dir = stagingDir(project);
+  const out: Record<string, string> = {};
+  for (const rel of list(dir)) out[rel] = hashFile(join(dir, rel));
+  return out;
+}
+
+/** Files added, removed or modified between two hash maps. */
+const diffHashes = (a: Record<string, string>, b: Record<string, string>): string[] => {
+  const out: string[] = [];
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)]))
+    if (a[k] !== b[k]) out.push(k in a ? (k in b ? `modified ${k}` : `deleted ${k}`) : `added ${k}`);
+  return out.sort();
 };

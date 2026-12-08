@@ -14,5 +14,11 @@ export function runGraphValidators(graph: GraphFile, ctx: ValidationCtx): Issue[
 }
 
 export function runEditValidators(record: EditRecord, ctx: ValidationCtx): Issue[] {
-  return editValidators.flatMap((v) => v(record, ctx));
+  return editValidators.flatMap((v) => {
+    try {
+      return v(record, ctx);
+    } catch (e) {
+      return [{ validator: "internal", severity: "error" as const, message: `edit validator crashed: ${(e as Error).message}` }];
+    }
+  });
 }

@@ -44,7 +44,7 @@ test("load refuses: broken JSON, unreachable node, loop without approval, bad ed
     g.edges = g.edges.filter((e) => !(e.from === "implement" && e.label === "done"));
     g.edges.push({ from: "implement", to: "implement", label: "done" });
   });
-  assert.match(r.ok === false ? r.error : "", /passes no approval node/);
+  assert.match(r.ok === false ? r.error : "", /without passing an approval or user node|passes no approval node/);
   // missing node file
   clean();
   put("graph.json", JSON.stringify(seedGraph()));
@@ -72,11 +72,16 @@ test("hash gate: none → approved after approve() → unapproved after a post-a
   assert.equal(hashState(dir), "unapproved");
 });
 
-test("edit validators require prediction and rationale", () => {
-  const base = { id: "e1", date: "d", rootCause: "x", change: "y", rationale: "r", prediction: "p" };
+test("edit validators require prediction, rationale, root-cause id, valid predictions", () => {
+  const base = { id: "e1", date: "d", rootCauseId: "rc-1", rootCause: "x", change: "y", rationale: "r", prediction: "p", predictions: [{ metric: "m", direction: "up", size: "+10%", window: "3 covering runs" }] };
   assert.deepEqual(runEditValidators(base as any, { dir: "/x" }), []);
-  assert.match(runEditValidators({ ...base, prediction: "" } as any, { dir: "/x" })[0].message, /prediction/);
-  assert.match(runEditValidators({ ...base, rationale: "" } as any, { dir: "/x" })[0].message, /rationale/);
+  const msgs = (r: any) => runEditValidators(r as any, { dir: "/x" }).map((i: any) => i.message).join("; ");
+  assert.match(msgs({ ...base, prediction: "" }), /prediction/);
+  assert.match(msgs({ ...base, rationale: "" }), /rationale/);
+  assert.match(msgs({ ...base, rootCauseId: "" }), /root-cause id/);
+  // empty predictions list is allowed for now (metric-existence checks arrive with built-in metrics)
+  assert.deepEqual(runEditValidators({ ...base, predictions: [] } as any, { dir: "/x" }), []);
+  assert.match(msgs({ ...base, predictions: [{ metric: "m", direction: "sideways", size: "s", window: "w" }] }), /direction/);
 });
 
 import { graphValidators, editValidators } from "../src/validators/index.ts";
@@ -87,8 +92,10 @@ import { outputsMatchEdges } from "../src/validators/outputs-match-edges.ts";
 import { nodeFilesExist } from "../src/validators/node-files-exist.ts";
 import { editPrediction } from "../src/validators/edit-prediction.ts";
 import { editRationale } from "../src/validators/edit-rationale.ts";
+import { editRootCauseId } from "../src/validators/edit-root-cause-id.ts";
+import { editPredictions } from "../src/validators/edit-predictions.ts";
 
 test("registry holds exactly the expected validators (a dropped file shows up here)", () => {
   assert.deepEqual(graphValidators, [structural, reachability, loopThroughApproval, outputsMatchEdges, nodeFilesExist]);
-  assert.deepEqual(editValidators, [editPrediction, editRationale]);
+  assert.deepEqual(editValidators, [editPrediction, editRationale, editRootCauseId, editPredictions]);
 });
