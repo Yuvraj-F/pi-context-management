@@ -49,7 +49,7 @@ registered.
 
 Built: types, loader + validators + scan + hash gate, seed graph (flow's plan→approval→implement loop, also the test
 fixture), records module, `/graph` status, pure walk engine (`src/engine.ts`: advance/planNode, sink completion) + adapter
-(`/graph run|stop`, `node_done` tool for LLM-node exits, settle-boundary advance), edit proposal flow (`src/editFlow.ts`
+(`/graph init|run|stop`, `node_done` tool for LLM-node exits, settle-boundary advance), edit proposal flow (`src/editFlow.ts`
 + `graph_edit_propose`/`graph_edit_submit` tools: stage a copy to `.pi/graph/staging/` — unguarded, agent-writable —
 edit it with normal tools, `graph_edit_submit` validates the copy and asks the user; on approval it swaps in atomically,
 records approval hashes and appends the `EditRecord` to `edits.jsonl`). Next: first full improvement cycle
