@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { loadGraph, graphDir, hashState } from "../src/loader.ts";
 import { approve } from "../src/records.ts";
 import { seedGraph } from "../src/seed.ts";
-import { runEditValidators } from "../src/validators/index.ts";
+import { runEditValidators } from "../src/validators.ts";
 
 const project = join(import.meta.dirname, "../../tmp-test-project");
 const dir = graphDir(project);
