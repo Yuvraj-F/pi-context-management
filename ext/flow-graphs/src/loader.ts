@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { runGraphValidators } from "./validators/index.ts";
+import { runGraphValidators } from "./validators.ts";
 import { scanNodeFile } from "./scan.ts";
 import type { GraphFile, Issue } from "./types.ts";
 
