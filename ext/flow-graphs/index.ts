@@ -408,7 +408,7 @@ export default function (pi: ExtensionAPI) {
   async function initGraph(project: string, ctx: any) {
     const yes = await ctx.ui.confirm(
       "Install seed graph?",
-      "Writes the seed graph (plan→approval→implement loop, with stub code nodes) into .pi/graph/nodes/ and records its approval. Refuses if a graph layer already exists.",
+      "Writes the seed graph (plan→approval→implement loop, with a pick-item code node) into .pi/graph/nodes/ and records its approval. Refuses if a graph layer already exists.",
     );
     if (!yes) return void ctx.ui.notify("graph: init cancelled.", "info");
     const r = installSeed(project);
