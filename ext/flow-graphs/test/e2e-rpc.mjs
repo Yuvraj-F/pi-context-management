@@ -16,6 +16,9 @@
 //   → LLM nodes: the model works and exits via the node_done tool; the run advances at agent_before_settle
 //   → completion: run-state.json node=null → script reports the walk and finishes
 //   POST=1: afterwards mutate graph.json and try /graph run again — must be refused by the hash gate.
+//   EDIT=1: afterwards drive a full improvement cycle — prompt the agent to propose a graph edit, approve the
+//     confirm dialog, wait for version 2, then /graph run again; asserts runs.jsonl has records at versions
+//     1 and 2 and edits.jsonl carries rootCauseId + structured predictions.
 // Any 120s event gap is a STALL failure; RPC failures fail fast. Streaming deltas logged (throttled).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -112,6 +115,15 @@ let nodeDones = 0;
 let uiCount = 0;
 let settledAt = 0;
 let postAttempted = false;
+let editStarted = false; // EDIT=1: first edit-cycle prompt sent
+let editPhase = "idle"; // proposing → (version 2 seen) → run2
+const editVersion = () => {
+  try {
+    return JSON.parse(readFileSync(join(cwd, ".pi/graph/records/version.json"), "utf8")).version ?? 0;
+  } catch {
+    return 0;
+  }
+};
 let sawModel = null; // model/provider reported by pi itself (self-verify against the requested model)
 const t0 = Date.now();
 const log = (s) => console.log(`[${String(Math.round((Date.now() - t0) / 1000)).padStart(3)}s] ${s}`);
@@ -164,6 +176,11 @@ pi.stdout.on("data", (d) => {
         const a = answers.length > 1 ? answers.shift() : (answers[0] ?? "use your best judgment");
         log(`UI input: "${String(e.title ?? "").slice(0, 70)}" -> "${a}"`);
         send({ type: "extension_ui_response", id: e.id, value: a });
+      } else if (e.method === "confirm") {
+        uiCount++;
+        const yes = editStarted; // approve graph-edit proposals during the edit cycle; otherwise decline
+        log(`UI confirm: "${String(e.title ?? "").slice(0, 70)}" -> ${yes ? "YES" : "no"}`);
+        send({ type: "extension_ui_response", id: e.id, value: yes });
       } else if (e.method === "notify") {
         const m = String(e.message ?? "");
         log(`notify: ${m.slice(0, 160)}`);
@@ -199,7 +216,7 @@ pi.stdout.on("data", (d) => {
     // watch run state regardless of event stream
     const r = readRun();
     if (!postAttempted && r?.node) started = true;
-    if (!postAttempted && started && r && !r.node && settledAt) finish("GRAPH RUN COMPLETE");
+    if (!postAttempted && started && r && !r.node && settledAt) finish(editPhase === "run2" ? "EDIT CYCLE COMPLETE" : "GRAPH RUN COMPLETE");
   }
 });
 
@@ -207,22 +224,67 @@ log(`scratch: ${cwd} (graph pre-approved; extension loaded via -e)`);
 send({ type: "prompt", message: "/graph run" });
 
 const timeout = setTimeout(() => finish("TIMEOUT"), 900_000); // cold model load can take minutes
+const EDIT_PROMPT =
+  "Propose an edit to the workflow graph (graph_edit_propose): the finish node has no summary of the run. " +
+  "Change its work so it summarizes the run, and add a structured prediction (e.g. metric run-completes, direction up). " +
+  "Use a root_cause_id like rc-finish-no-summary. Edit the staging copy, then graph_edit_submit.";
 const poll = setInterval(() => {
   const r = readRun();
   if (!postAttempted && started && r && !r.node && Date.now() - (settledAt || t0) > 6000) finish("GRAPH RUN COMPLETE");
+  if (editStarted && editPhase === "proposing" && editVersion() >= 2) {
+    editPhase = "run2";
+    log("version 2 recorded — edit applied; starting second /graph run");
+    settledAt = 0;
+    started = false;
+    send({ type: "prompt", message: "/graph run" });
+  }
+  if (editStarted && editPhase === "run2" && started && r && !r.node && Date.now() - (settledAt || t0) > 6000) finish("EDIT CYCLE COMPLETE");
   if (Date.now() - lastEventAt > 45_000) { // load + one response measured < 30s; 120s idle = something broke
-    log(`STALL: no pi events for 45s; run state: ${JSON.stringify(r)}`);
+    log(`STALL: no pi events for 45s; run state: ${JSON.stringify(r)} (edit phase: ${editPhase}, version: ${editVersion()})`);
     finish("STALL (no events for 45s)");
   }
 }, 1000);
 
 async function finish(why) {
   if (exiting) return;
+  // EDIT=1: after the first complete run, drive the improvement cycle instead of exiting
+  if (process.env.EDIT === "1" && why === "GRAPH RUN COMPLETE" && !editStarted) {
+    editStarted = true;
+    editPhase = "proposing";
+    log("EDIT: prompting the agent to propose a graph edit (script will approve the confirm dialog)");
+    send({ type: "prompt", message: EDIT_PROMPT });
+    return;
+  }
   exiting = true;
   clearTimeout(timeout);
   clearInterval(poll);
   let fail2 = false;
-  const fail = /TIMEOUT|STALL|failed|unexpected/.test(why);
+  const fail = /TIMEOUT|STALL|failed|unexpected/.test(why) || (editStarted && why === "GRAPH RUN COMPLETE");
+  // EDIT=1 assertions: two run records at versions 1 and 2; edit record with rootCauseId + structured predictions
+  if (editStarted) {
+    try {
+      const runs = existsSync(join(cwd, ".pi/graph/records/runs.jsonl"))
+        ? readFileSync(join(cwd, ".pi/graph/records/runs.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+        : [];
+      const edits = existsSync(join(cwd, ".pi/graph/records/edits.jsonl"))
+        ? readFileSync(join(cwd, ".pi/graph/records/edits.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+        : [];
+      const versions = runs.map((r) => r.version);
+      log(`runs.jsonl: ${runs.length} record(s) at versions [${versions}]; edits.jsonl: ${edits.length} record(s)`);
+      if (editPhase === "run2" || why === "EDIT CYCLE COMPLETE") {
+        if (versions.join(",") !== "1,2") { console.error(`ASSERT FAIL: expected run versions [1,2], got [${versions}]`); fail2 = true; }
+        else log("assert ok: run records at versions 1 and 2");
+        const e = edits[edits.length - 1];
+        if (!e?.rootCauseId || !String(e.rootCauseId).trim()) { console.error("ASSERT FAIL: edit record has no rootCauseId"); fail2 = true; }
+        else if (!Array.isArray(e.predictions) || !e.predictions.length) { console.error("ASSERT FAIL: edit record has no structured predictions"); fail2 = true; }
+        else log(`assert ok: edit record ${e.id} rootCause=${e.rootCauseId} predictions=[${e.predictions.map((p) => p.metric).join(",")}]`);
+        if (editVersion() !== 2) { console.error(`ASSERT FAIL: version.json is ${editVersion()}, expected 2`); fail2 = true; }
+      }
+    } catch (err) {
+      console.error(`ASSERT FAIL reading records: ${err.message}`);
+      fail2 = true;
+    }
+  }
   if (!sawModel) { console.error(`MODEL CHECK FAIL: pi never reported a model/provider (fallback pitfall undetectable)`); fail2 = true; }
   else if (!sawModel.includes(model.split("/").pop())) { console.error(`MODEL CHECK FAIL: asked for ${model}, pi ran ${sawModel}`); fail2 = true; }
   else log(`model check ok: ${sawModel}`);
@@ -238,7 +300,7 @@ async function finish(why) {
     }
   }
   // POST=1: after a complete run, edit graph.json behind the hash gate's back and try to run again — must refuse.
-  if (process.env.POST === "1" && why === "GRAPH RUN COMPLETE") {
+  if (process.env.POST === "1" && (why === "GRAPH RUN COMPLETE" || why === "EDIT CYCLE COMPLETE")) {
     const g = JSON.parse(readFileSync(join(graphDir, "graph.json"), "utf8"));
     g.nodes.push({ name: "extra", type: "user", outputs: ["x"] });
     writeFileSync(join(graphDir, "graph.json"), JSON.stringify(g, null, 2));
