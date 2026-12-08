@@ -120,7 +120,7 @@ export default function (pi: ExtensionAPI) {
       const a = planned.action;
       let label: string | null = null;
       if (a.kind === "llm") {
-        pi.sendUserMessage(a.message); // the agent exits via node_done; the run continues at agent_before_settle
+        pi.sendUserMessage(a.message, { deliverAs: "followUp" }); // agent is mid-settle: queue, don't send inline (inline throws "already processing")
         return;
       } else if (a.kind === "approval") {
         label = await ctx.ui.select(a.prompt, a.node.outputs);
