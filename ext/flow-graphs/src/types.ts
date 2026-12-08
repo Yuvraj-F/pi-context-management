@@ -9,6 +9,8 @@ export interface NodeDef {
   file?: string;
   /** edge labels this node may leave by; every outgoing edge label must be declared here */
   outputs: string[];
+  /** llm nodes: standing instructions injected with the node message (what this node's work is) */
+  prompt?: string;
   /** per-node model override (deferred feature, kept in the schema from day one) */
   model?: string;
 }

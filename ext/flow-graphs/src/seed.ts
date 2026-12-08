@@ -5,15 +5,15 @@ export const seedGraph = (name = "flow"): GraphFile => ({
   name,
   start: "plan",
   nodes: [
-    { name: "plan", type: "llm", outputs: ["done", "question"] },
+    { name: "plan", type: "llm", outputs: ["done", "question"], prompt: "Derive a short task plan from the user's goal (or the session context if a goal was given). If no goal is known, exit with \"question\" to ask the user what to work on." },
     { name: "plan-approval", type: "approval", outputs: ["approved", "rejected"] },
     { name: "answer", type: "user", outputs: ["answered"] },
     { name: "pick-item", type: "code", file: "pick-item.js", outputs: ["item", "complete"] },
-    { name: "implement", type: "llm", outputs: ["done", "question"] },
+    { name: "implement", type: "llm", outputs: ["done", "question"], prompt: "Implement the current item from the plan. If something is genuinely blocking, exit with \"question\" to ask the user." },
     { name: "user-answer", type: "user", outputs: ["answered"] },
     { name: "verify", type: "approval", outputs: ["ok", "rework", "stop"] },
     { name: "commit", type: "code", file: "commit.js", outputs: ["committed"] },
-    { name: "finish", type: "llm", outputs: ["done"] },
+    { name: "finish", type: "llm", outputs: ["done"], prompt: "Write a one-line summary of what the run accomplished (this becomes the run's outcome in your node_done summary)." },
   ],
   edges: [
     { from: "plan", to: "plan-approval", label: "done" },

@@ -86,7 +86,9 @@ export function planNode(graph: GraphFile, state: RunState): { ok: true; action:
           node,
           message:
             `You are executing node "${node.name}" of graph "${graph.name}". Do the work this node describes, ` +
-            `then call the node_done tool exactly once with output = one of ${outs} and a one-line summary.`,
+            `then call the node_done tool exactly once with output = one of ${outs} and a one-line summary.` +
+            (node.prompt ? `\nNode instructions: ${node.prompt}` : "") +
+            `\nIf what to do is genuinely unclear, exit with "question" to ask the user instead of guessing.`,
         },
       };
     }
