@@ -1,4 +1,6 @@
-/** Attempt records (SIM fields) + approved-content hashes, stored in .pi/graph/records/ — sibling of the editable layer. */
+/** Edit records + approved-content hashes, stored in .pi/graph/records/ — sibling of the editable layer.
+ * NOTE: the per-run AttemptRecord below (recordForEdit) is the superseded v1 shape; the planned run/edit/evaluation
+ * record design (README "Planned: measurement design") replaces it — nothing is deployed live, migration is free. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hashFile } from "./loader.ts";
