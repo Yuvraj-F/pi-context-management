@@ -7,6 +7,7 @@ import { loopThroughApproval } from "./loop-through-approval.ts";
 import { outputsMatchEdges } from "./outputs-match-edges.ts";
 import { nodeFilesExist } from "./node-files-exist.ts";
 import { nodeFilePath } from "./node-file-path.ts";
+import { artifacts } from "./artifacts.ts";
 import { editPrediction } from "./edit-prediction.ts";
 import { editRationale } from "./edit-rationale.ts";
 import { editRootCauseId } from "./edit-root-cause-id.ts";
@@ -19,6 +20,7 @@ export const graphValidators: GraphValidator[] = [
   outputsMatchEdges,
   nodeFilesExist,
   nodeFilePath,
+  artifacts,
 ];
 
 export const editValidators: EditValidator[] = [

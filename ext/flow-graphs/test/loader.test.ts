@@ -91,12 +91,13 @@ import { loopThroughApproval } from "../src/validators/loop-through-approval.ts"
 import { outputsMatchEdges } from "../src/validators/outputs-match-edges.ts";
 import { nodeFilesExist } from "../src/validators/node-files-exist.ts";
 import { nodeFilePath } from "../src/validators/node-file-path.ts";
+import { artifacts } from "../src/validators/artifacts.ts";
 import { editPrediction } from "../src/validators/edit-prediction.ts";
 import { editRationale } from "../src/validators/edit-rationale.ts";
 import { editRootCauseId } from "../src/validators/edit-root-cause-id.ts";
 import { editPredictions } from "../src/validators/edit-predictions.ts";
 
 test("registry holds exactly the expected validators (a dropped file shows up here)", () => {
-  assert.deepEqual(graphValidators, [structural, reachability, loopThroughApproval, outputsMatchEdges, nodeFilesExist, nodeFilePath]);
+  assert.deepEqual(graphValidators, [structural, reachability, loopThroughApproval, outputsMatchEdges, nodeFilesExist, nodeFilePath, artifacts]);
   assert.deepEqual(editValidators, [editPrediction, editRationale, editRootCauseId, editPredictions]);
 });

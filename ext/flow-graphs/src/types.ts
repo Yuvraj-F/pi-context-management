@@ -11,8 +11,31 @@ export interface NodeDef {
   outputs: string[];
   /** llm nodes: standing instructions injected with the node message (what this node's work is) */
   prompt?: string;
+  /** artifacts this node CONSUMES: dotted names ("plan.items"). Must be produced upstream on every path. */
+  inputs?: string[];
+  /** artifacts consumed when present; resolved to null at runtime. Warning if actually always produced. */
+  inputsOptional?: string[];
+  /** artifact names this node produces (its own namespace is implied, e.g. produces: ["item"] → "pick-item.item") */
+  produces?: string[];
+  /** context policy — Phase B; recorded in the schema but any non-default value is a validation ERROR until then */
+  context?: NodeContext;
   /** per-node model override (deferred feature, kept in the schema from day one) */
   model?: string;
+}
+
+/** Per-node context policy (Phase B — not yet enforced, so non-default values are rejected at validation). */
+export interface NodeContext {
+  thread?: "shared" | "own" | "fresh";
+  system?: "pi" | "custom";
+  tools?: string[];
+}
+
+/** One artifact value plus its provenance: which step produced it and which visit of the producing node,
+ * so consumers can tell "the review from this cycle" from "the review from two cycles ago". */
+export interface Artifact {
+  value: unknown;
+  step: number;
+  visit: number;
 }
 
 export interface Edge {
@@ -116,6 +139,9 @@ export interface NodeTrace {
   code?: { input?: unknown; result?: unknown };
   /** approval/user: the label the human chose */
   human?: { prompt: string; chosen: string };
+  /** artifacts snapshot: what the node saw on entry and what it produced (backfill data) */
+  artifactsIn?: Record<string, Artifact>;
+  artifactsOut?: Record<string, Artifact>;
 }
 
 /** One edit's evaluation when its window closes — the SIM attempt (deferred phase; schema from day one). */

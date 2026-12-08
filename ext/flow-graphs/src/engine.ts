@@ -14,7 +14,7 @@
  * A node whose chosen output has no outgoing edge ends the run (sink; outputs-match-edges flags a
  * missing edge only as a warning, so this is a legal way to finish).
  */
-import type { GraphFile, NodeDef } from "./types.ts";
+import type { Artifact, GraphFile, NodeDef } from "./types.ts";
 
 /** Persisted by the adapter (records dir, run-state.json). node = null → not running. */
 export interface RunState {
@@ -25,6 +25,29 @@ export interface RunState {
   /** captured by the adapter at run start; finishRun attributes the run to these */
   version?: number;
   graphHash?: string;
+  /** run-level artifact store: dotted name ("pick-item.item") → value + provenance; persisted so it survives the settle boundary */
+  artifacts?: Record<string, Artifact>;
+  /** per-node visit counts (which visit of a node produced an artifact) */
+  visits?: Record<string, number>;
+}
+
+/** Render a node's declared inputs (current values + provenance) for an LLM message. Capped per artifact. */
+const ARTIFACT_CAP = 2000; // characters of JSON per injected artifact
+export function renderInputs(node: NodeDef, state: RunState): string | null {
+  const names = [...(node.inputs ?? []), ...(node.inputsOptional ?? [])];
+  if (!names.length) return null;
+  const lines: string[] = [];
+  for (const name of names) {
+    const a = state.artifacts?.[name];
+    if (!a) {
+      lines.push(`- ${name}: (not present${(node.inputsOptional ?? []).includes(name) ? " — optional" : ""})`);
+      continue;
+    }
+    const json = JSON.stringify(a.value) ?? "null";
+    const shown = json.length > ARTIFACT_CAP ? json.slice(0, ARTIFACT_CAP) + `…(truncated, ${json.length} chars)` : json;
+    lines.push(`- ${name} = ${shown} (produced at step ${a.step}, visit ${a.visit})`);
+  }
+  return lines.join("\n");
 }
 
 export const startRun = (graph: GraphFile, date = new Date().toISOString()): RunState => ({
@@ -82,6 +105,7 @@ export function planNode(graph: GraphFile, state: RunState): { ok: true; action:
   switch (node.type) {
     case "llm": {
       const outs = node.outputs.map((o) => `"${o}"`).join(" | ");
+      const inputs = renderInputs(node, state);
       return {
         ok: true,
         action: {
@@ -91,6 +115,8 @@ export function planNode(graph: GraphFile, state: RunState): { ok: true; action:
             `You are executing node "${node.name}" of graph "${graph.name}". Do the work this node describes, ` +
             `then call the node_done tool exactly once with output = one of ${outs} and a one-line summary.` +
             (node.prompt ? `\nNode instructions: ${node.prompt}` : "") +
+            (inputs ? `\nNode inputs (artifacts from earlier nodes, with when they were produced):\n${inputs}` : "") +
+            (node.produces?.length ? `\nThis node produces artifact${node.produces.length === 1 ? "" : "s"} ${node.produces.map((p) => `"${node.name}.${p}"`).join(", ")} — set them via node_done's artifacts parameter.` : "") +
             `\nReserved escapes, always available: exit with output "ask" to ask the user a question (put the question in summary); exit with output "choose" to give the user a pick-one dialog (put the question in summary and the options in options).`,
         },
       };
