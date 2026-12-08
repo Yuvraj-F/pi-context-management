@@ -7,7 +7,7 @@ makes the workflow a data file the agent can propose edits to, with code-validat
 
 | Layer | Where | What |
 |---|---|---|
-| framework | `src/*.ts` | Pure modules: `types.ts`, `loader.ts` (parse + validate + hash check), `validators.ts` (graph/edit registries), `scan.ts` (node import scan), `records.ts` (attempt records + approval hashes), `seed.ts` (flow's loop as the first graph). No `ExtensionAPI` imports — tested with fakes |
+| framework | `src/*.ts` | Pure modules: `types.ts`, `loader.ts` (parse + validate + hash check), `validators.ts` (validation runner, imports the active lists), `validators/` (one file per validator; `index.ts` = the registry lists), `scan.ts` (node import scan), `records.ts` (attempt records + approval hashes), `seed.ts` (flow's loop as the first graph). No `ExtensionAPI` imports — tested with fakes |
 | adapter | `index.ts` | pi wiring: `/graph` status (more commands/hooks as slices land) |
 | editable layer | `<project>/.pi/graph-nodes/` | `graph.json` + node code. Agent-writable; pi never auto-loads it |
 | records | `<project>/.pi/graph-records/` | `records.jsonl` attempt records (SIM fields), `approved-hashes.json` |
@@ -36,6 +36,14 @@ makes the workflow a data file the agent can propose edits to, with code-validat
 
 Node types: `llm` (injected message into the live pi session), `code` (in-process JS file), `approval` (human confirm),
 `user` (free-text answer). LLM/code nodes exit via one of `outputs`; the label selects the edge.
+
+## Adding a validator
+
+One file in `src/validators/` exporting `{ name, run }` (`run(graph | editRecord, ctx) => Issue[]`), plus one import + one
+entry in the registry list in `src/validators/index.ts` — `graphValidators` for graph checks, `editValidators` for edit
+checks (both run at load; edit validators also run on a proposed edit before approval). `util.ts` holds shared helpers.
+The runner in `src/validators.ts` never changes; a registry-identity test fails if a validator file is added but not
+registered.
 
 ## Status / slices
 
