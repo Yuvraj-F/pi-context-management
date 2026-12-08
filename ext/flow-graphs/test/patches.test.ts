@@ -1,9 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loopThroughApproval } from "../src/validators/loop-through-approval.ts";
+import { nodeFilePath } from "../src/validators/node-file-path.ts";
+import { hashState } from "../src/loader.ts";
+import { scanNodeFile } from "../src/scan.ts";
+import { advance, startRun } from "../src/engine.ts";
 import { importApprovedNode } from "../src/loader.ts";
 import { approve } from "../src/records.ts";
 import { applyStaged, stageCopy, stagingDir, stagingHashes } from "../src/editFlow.ts";
@@ -83,4 +87,49 @@ test("edit validators: blank root-cause id and malformed predictions are errors"
   assert.equal(errs({ ...edit, rootCauseId: "" }).length, 1);
   assert.equal(errs({ ...edit, rootCauseId: "Not Kebab" }).length, 1);
   assert.equal(errs({ ...edit, predictions: [{ metric: "steps", direction: "sideways" as never, size: "", window: "w" }] }).length, 2);
+});
+
+test("node-file-path: escapes and absolute paths are errors, in-layer paths pass", () => {
+  const ctx = { dir: "/p/.pi/graph/nodes" };
+  const g = (file: string) => ({ name: "g", start: "c", nodes: [{ name: "c", type: "code", file, outputs: ["x"] }], edges: [] });
+  assert.equal(nodeFilePath(g("node.js") as any, ctx).length, 0);
+  assert.equal(nodeFilePath(g("sub/dir/node.js") as any, ctx).length, 0);
+  assert.match(nodeFilePath(g("../evil.js") as any, ctx)[0].message, /escapes the editable layer/);
+  assert.match(nodeFilePath(g("../../evil.js") as any, ctx)[0].message, /escapes the editable layer/);
+  assert.match(nodeFilePath(g("/etc/evil.js") as any, ctx)[0].message, /escapes the editable layer/);
+});
+
+test("hash gate: a file in nodes/ that was never approved makes the layer unapproved", () => {
+  const p = mkdtempSync(join(tmpdir(), "fg-hashall-"));
+  const dir = join(p, ".pi/graph/nodes");
+  mkdirSync(dir, { recursive: true });
+  const graph = { name: "g", start: "c", nodes: [{ name: "c", type: "code", file: "c.js", outputs: ["x"] }], edges: [] };
+  writeFileSync(join(dir, "graph.json"), JSON.stringify(graph));
+  writeFileSync(join(dir, "c.js"), "export function run() { return { output: \"x\" }; }\n");
+  approve(dir, join(p, ".pi/graph/records"), graph as any);
+  assert.equal(hashState(dir), "approved");
+  writeFileSync(join(dir, "lib.js"), "export const h = 1;\n");
+  assert.equal(hashState(dir), "unapproved");
+  rmSync(p, { recursive: true, force: true });
+});
+
+test("import scan is an allowlist: os and relative imports are flagged, clean file passes", () => {
+  const p = mkdtempSync(join(tmpdir(), "fg-scan-"));
+  mkdirSync(p, { recursive: true });
+  writeFileSync(join(p, "a.js"), "import os from \"node:os\";\nexport function run() { return os; }\n");
+  assert.match(scanNodeFile(join(p, "a.js")).join("; "), /may not import modules/);
+  writeFileSync(join(p, "b.js"), "import { h } from \"./lib.js\";\nexport function run() { return h; }\n");
+  assert.match(scanNodeFile(join(p, "b.js")).join("; "), /may not import modules/);
+  writeFileSync(join(p, "c.js"), "export function run() { return { output: \"x\" }; }\n");
+  assert.deepEqual(scanNodeFile(join(p, "c.js")), []);
+  rmSync(p, { recursive: true, force: true });
+});
+
+test("advance carries adapter-added state fields (version/graphHash) through steps", () => {
+  const g = seedGraph();
+  const s0 = { ...startRun(g), version: 2, graphHash: "abc" };
+  const r = advance(g, s0, "done");
+  assert.ok(r.ok);
+  assert.equal((r.state as any).version, 2);
+  assert.equal((r.state as any).graphHash, "abc");
 });

@@ -137,7 +137,7 @@ export interface EvaluationRecord {
 
 /** Loader: parse + validate + hash-check the editable layer (.pi/graph/nodes/). Runs on every load, not only on edit. */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runGraphValidators } from "./validators.ts";
 import { scanNodeFile } from "./scan.ts";
@@ -199,7 +199,26 @@ export function hashState(dir: string): "approved" | "unapproved" | "none" {
     const p = join(dir, rel);
     if (!existsSync(p) || recorded.files[rel] !== hashFile(p)) return "unapproved";
   }
+  // every OTHER file in the editable layer must also be approved — a helper file that slipped in
+  // unhashed (or a change to one) is unapproved content, even if no node references it
+  for (const rel of walkFiles(dir)) if (!want[rel]) return "unapproved";
   return "approved";
+}
+
+function walkFiles(dir: string, base = ""): string[] {
+  const out: string[] = [];
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    const rel = base ? `${base}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...walkFiles(join(dir, e.name), rel));
+    else if (e.isFile()) out.push(rel);
+  }
+  return out;
 }
 
 /** The approved content hash for one file of the editable layer, or null if it was never approved. */
@@ -276,6 +295,9 @@ export interface RunState {
   startedAt: string;
   steps: number;
   lastLabel: string | null;
+  /** captured by the adapter at run start; finishRun attributes the run to these */
+  version?: number;
+  graphHash?: string;
 }
 
 export const startRun = (graph: GraphFile, date = new Date().toISOString()): RunState => ({
@@ -308,7 +330,7 @@ export function advance(graph: GraphFile, state: RunState, label: string, date =
       ok: true,
       done: true,
       note: `${cur.name} exited with "${label}"; no outgoing edge — graph complete`,
-      state: { node: null, startedAt: state.startedAt, steps: state.steps + 1, lastLabel: label },
+      state: { ...state, node: null, steps: state.steps + 1, lastLabel: label },
     };
   const next = nodeOf(graph, edge.to);
   if (!next) return { ok: false, error: `edge ${cur.name} → ${edge.to} targets an unknown node` };
@@ -316,7 +338,7 @@ export function advance(graph: GraphFile, state: RunState, label: string, date =
     ok: true,
     done: false,
     note: `${cur.name} —${label}→ ${next.name}`,
-    state: { node: next.name, startedAt: state.startedAt, steps: state.steps + 1, lastLabel: label },
+    state: { ...state, node: next.name, steps: state.steps + 1, lastLabel: label },
   };
 }
 
@@ -427,17 +449,20 @@ export function approve(graphDir: string, recordsDir: string, graph: GraphFile):
 
 /* ==================== FILE: src/scan.ts ==================== */
 
-/** Cheap guard on node code: flag direct module imports and dynamic escape hatches. globals are not imports but still flagged. */
+/** Import allowlist for node code: node code computes and returns labels; it does not touch the world.
+ * Any import/export-from/require — bare, relative, or absolute — is an error unless the module is
+ * allowlisted here (currently: none). This closes the old blocklist's gaps (os, http/https, vm,
+ * worker_threads, module/createRequire, …) by construction instead of enumeration. */
+const ALLOWED: Array<[RegExp, string]> = [
+  // intentionally empty: add a line like [/\bnode:util\b/, "node:util"] when a node has a case for it
+];
 import { existsSync, readFileSync } from "node:fs";
-
-const PATTERNS: Array<[RegExp, string]> = [
+const IMPORT_PATTERNS: Array<[RegExp, string]> = [
   [/\brequire\s*\(/, "require(...)"],
   [/\bimport\s*\(/, "dynamic import(...)"],
-  [/\bfrom\s+["'](fs|node:fs|fs\/promises|node:fs\/promises|net|node:net|child_process|node:child_process)["']/, "import of fs/net/child_process"],
-  [/\beval\s*\(/, "eval(...)"],
-  [/\bnew\s+Function\s*\(/, "new Function(...)"],
-  [/\bglobalThis\s*[.[]/, "globalThis access"],
-  [/\bprocess\s*\.\s*(cwd|env|exit|binding)/, "process access"],
+  [/\bimport\s+(?:type\s+)?[^;]*\bfrom\s*["']/, "static import"],
+  [/\bimport\s*["']/, "side-effect import"],
+  [/\bexport\s+[^;]*\bfrom\s*["']/, "re-export"],
 ];
 
 /** Returns one message per hit, or [] if the file is clean (or absent — the file-exists validator reports that). */
@@ -445,7 +470,13 @@ export function scanNodeFile(path: string): string[] {
   if (!existsSync(path)) return [];
   const src = readFileSync(path, "utf8");
   const out: string[] = [];
-  for (const [re, what] of PATTERNS) if (re.test(src)) out.push(what);
+  for (const [re, what] of IMPORT_PATTERNS) {
+    const m = src.match(re);
+    if (m) {
+      const allowed = ALLOWED.find(([are]) => are.test(src));
+      if (!allowed) out.push(`${what} — node code may not import modules (allowlist is empty; a code node only computes and returns a label)`);
+    }
+  }
   return out;
 }
 
@@ -970,6 +1001,10 @@ export default function (pi: ExtensionAPI) {
     async execute(_id: string, _params: any, _s: unknown, _u: unknown, ctx: { cwd: string; ui: any }) {
       if (!stagedEdit) return text("No proposal in progress — call graph_edit_propose first.", { isError: true });
       if (!existsSync(stagingDir(ctx.cwd))) return text("No staging copy — call graph_edit_propose first.", { isError: true });
+      // an edit applied mid-run would swap the graph under the run's feet: the current node could
+      // vanish and the run record would mix two versions. Finish (or /graph stop) first.
+      if (readRunState(ctx.cwd))
+        return text("A graph run is in progress — edits cannot be applied mid-run. Finish or /graph stop the run, then submit.", { isError: true });
       const v = validateStaged(ctx.cwd);
       if (!v.ok) return text(`Staged graph is INVALID, not submitted: ${v.error}. Fix the staging copy and resubmit.`, { isError: true });
       const changes = stagedChanges(ctx.cwd);
@@ -1064,8 +1099,10 @@ export default function (pi: ExtensionAPI) {
       rec = {
       id: `run-${Date.now()}`,
       date: state.startedAt,
-      version: readVersion(recordsDir(project)),
-      graphHash: (() => {
+      // captured at run start (run-state.json) — the run is attributed to the version it STARTED on,
+      // even if an edit was approved mid-run
+      version: (state as RunState & { version?: number }).version ?? readVersion(recordsDir(project)),
+      graphHash: (state as RunState & { graphHash?: string }).graphHash ?? (() => {
         try {
           return hashFile(join(graphDir(project), "graph.json"));
         } catch {
@@ -1171,7 +1208,17 @@ export default function (pi: ExtensionAPI) {
     if (loaded.hashState === "none") return void ctx.ui.notify("graph: not approved yet — approve the graph before running it.", "warning");
     if (loaded.hashState === "unapproved") return void ctx.ui.notify("graph: changes since approval — re-approve before running.", "warning");
     if (readRunState(project)) return void ctx.ui.notify("graph: a run is already in progress (`/graph` for state, `/graph stop` to cancel).", "warning");
-    writeRunState(project, startRun(loaded.graph));
+    // capture the version + graph hash the run STARTS on — finishRun attributes the run to these,
+    // so a mid-run approval can't steal attribution (edits mid-run are refused in graph_edit_submit)
+    let startVersion = 0;
+    try {
+      startVersion = readVersion(recordsDir(project));
+    } catch {}
+    writeRunState(project, {
+      ...startRun(loaded.graph),
+      version: startVersion,
+      graphHash: hashFile(join(graphDir(project), "graph.json")),
+    } as RunState);
     openRun(project, loaded.graph.start);
     void drive(project, ctx);
   }
@@ -1251,7 +1298,7 @@ export default function (pi: ExtensionAPI) {
   });
 }
 
-/* ==================== FILE: src/validators/ (9 files, concatenated below) ==================== */
+/* ==================== FILE: src/validators/ (11 files, concatenated below) ==================== */
 
 /* ---------- validators/util.ts ---------- */
 
@@ -1418,6 +1465,24 @@ export const nodeFilesExist: GraphValidator = (g: GraphFile, ctx: ValidationCtx)
     .map((n) => ({ validator: "node-file", severity: "error", message: `code node ${n.name}: file ${n.file} is missing` }));
 };
 
+/* ---------- validators/node-file-path.ts ---------- */
+
+import { isAbsolute, resolve, sep } from "node:path";
+import type { GraphFile, GraphValidator, Issue, ValidationCtx } from "../types.ts";
+
+/** Node file paths must stay inside the editable layer: an escaping path would run unguarded,
+ * unhashed code from outside `.pi/graph/nodes/`. Absolute paths and `..` escapes are errors. */
+export const nodeFilePath: GraphValidator = (g: GraphFile, ctx: ValidationCtx): Issue[] => {
+  return g.nodes
+    .filter((n) => n.type === "code" && n.file)
+    .filter((n) => {
+      if (isAbsolute(n.file!)) return true;
+      const p = resolve(ctx.dir, n.file!);
+      return !p.startsWith(ctx.dir + sep);
+    })
+    .map((n) => ({ validator: "node-file-path", severity: "error", message: `code node ${n.name}: file path "${n.file}" escapes the editable layer — relative paths inside .pi/graph/nodes/ only` }));
+};
+
 /* ---------- validators/edit-prediction.ts ---------- */
 
 import type { EditRecord, EditValidator, Issue } from "../types.ts";
@@ -1473,6 +1538,7 @@ import { reachability } from "./reachability.ts";
 import { loopThroughApproval } from "./loop-through-approval.ts";
 import { outputsMatchEdges } from "./outputs-match-edges.ts";
 import { nodeFilesExist } from "./node-files-exist.ts";
+import { nodeFilePath } from "./node-file-path.ts";
 import { editPrediction } from "./edit-prediction.ts";
 import { editRationale } from "./edit-rationale.ts";
 import { editRootCauseId } from "./edit-root-cause-id.ts";
@@ -1484,6 +1550,7 @@ export const graphValidators: GraphValidator[] = [
   loopThroughApproval,
   outputsMatchEdges,
   nodeFilesExist,
+  nodeFilePath,
 ];
 
 export const editValidators: EditValidator[] = [

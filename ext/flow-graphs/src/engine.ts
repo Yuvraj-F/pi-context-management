@@ -22,6 +22,9 @@ export interface RunState {
   startedAt: string;
   steps: number;
   lastLabel: string | null;
+  /** captured by the adapter at run start; finishRun attributes the run to these */
+  version?: number;
+  graphHash?: string;
 }
 
 export const startRun = (graph: GraphFile, date = new Date().toISOString()): RunState => ({
@@ -54,7 +57,7 @@ export function advance(graph: GraphFile, state: RunState, label: string, date =
       ok: true,
       done: true,
       note: `${cur.name} exited with "${label}"; no outgoing edge — graph complete`,
-      state: { node: null, startedAt: state.startedAt, steps: state.steps + 1, lastLabel: label },
+      state: { ...state, node: null, steps: state.steps + 1, lastLabel: label },
     };
   const next = nodeOf(graph, edge.to);
   if (!next) return { ok: false, error: `edge ${cur.name} → ${edge.to} targets an unknown node` };
@@ -62,7 +65,7 @@ export function advance(graph: GraphFile, state: RunState, label: string, date =
     ok: true,
     done: false,
     note: `${cur.name} —${label}→ ${next.name}`,
-    state: { node: next.name, startedAt: state.startedAt, steps: state.steps + 1, lastLabel: label },
+    state: { ...state, node: next.name, steps: state.steps + 1, lastLabel: label },
   };
 }
 

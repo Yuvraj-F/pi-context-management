@@ -1,6 +1,6 @@
 /** Loader: parse + validate + hash-check the editable layer (.pi/graph/nodes/). Runs on every load, not only on edit. */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runGraphValidators } from "./validators.ts";
 import { scanNodeFile } from "./scan.ts";
@@ -62,7 +62,26 @@ export function hashState(dir: string): "approved" | "unapproved" | "none" {
     const p = join(dir, rel);
     if (!existsSync(p) || recorded.files[rel] !== hashFile(p)) return "unapproved";
   }
+  // every OTHER file in the editable layer must also be approved — a helper file that slipped in
+  // unhashed (or a change to one) is unapproved content, even if no node references it
+  for (const rel of walkFiles(dir)) if (!want[rel]) return "unapproved";
   return "approved";
+}
+
+function walkFiles(dir: string, base = ""): string[] {
+  const out: string[] = [];
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    const rel = base ? `${base}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...walkFiles(join(dir, e.name), rel));
+    else if (e.isFile()) out.push(rel);
+  }
+  return out;
 }
 
 /** The approved content hash for one file of the editable layer, or null if it was never approved. */

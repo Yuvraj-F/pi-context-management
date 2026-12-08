@@ -157,6 +157,10 @@ export default function (pi: ExtensionAPI) {
     async execute(_id: string, _params: any, _s: unknown, _u: unknown, ctx: { cwd: string; ui: any }) {
       if (!stagedEdit) return text("No proposal in progress — call graph_edit_propose first.", { isError: true });
       if (!existsSync(stagingDir(ctx.cwd))) return text("No staging copy — call graph_edit_propose first.", { isError: true });
+      // an edit applied mid-run would swap the graph under the run's feet: the current node could
+      // vanish and the run record would mix two versions. Finish (or /graph stop) first.
+      if (readRunState(ctx.cwd))
+        return text("A graph run is in progress — edits cannot be applied mid-run. Finish or /graph stop the run, then submit.", { isError: true });
       const v = validateStaged(ctx.cwd);
       if (!v.ok) return text(`Staged graph is INVALID, not submitted: ${v.error}. Fix the staging copy and resubmit.`, { isError: true });
       const changes = stagedChanges(ctx.cwd);
@@ -251,8 +255,10 @@ export default function (pi: ExtensionAPI) {
       rec = {
       id: `run-${Date.now()}`,
       date: state.startedAt,
-      version: readVersion(recordsDir(project)),
-      graphHash: (() => {
+      // captured at run start (run-state.json) — the run is attributed to the version it STARTED on,
+      // even if an edit was approved mid-run
+      version: (state as RunState & { version?: number }).version ?? readVersion(recordsDir(project)),
+      graphHash: (state as RunState & { graphHash?: string }).graphHash ?? (() => {
         try {
           return hashFile(join(graphDir(project), "graph.json"));
         } catch {
@@ -358,7 +364,17 @@ export default function (pi: ExtensionAPI) {
     if (loaded.hashState === "none") return void ctx.ui.notify("graph: not approved yet — approve the graph before running it.", "warning");
     if (loaded.hashState === "unapproved") return void ctx.ui.notify("graph: changes since approval — re-approve before running.", "warning");
     if (readRunState(project)) return void ctx.ui.notify("graph: a run is already in progress (`/graph` for state, `/graph stop` to cancel).", "warning");
-    writeRunState(project, startRun(loaded.graph));
+    // capture the version + graph hash the run STARTS on — finishRun attributes the run to these,
+    // so a mid-run approval can't steal attribution (edits mid-run are refused in graph_edit_submit)
+    let startVersion = 0;
+    try {
+      startVersion = readVersion(recordsDir(project));
+    } catch {}
+    writeRunState(project, {
+      ...startRun(loaded.graph),
+      version: startVersion,
+      graphHash: hashFile(join(graphDir(project), "graph.json")),
+    } as RunState);
     openRun(project, loaded.graph.start);
     void drive(project, ctx);
   }

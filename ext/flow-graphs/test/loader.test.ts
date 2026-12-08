@@ -55,7 +55,7 @@ test("load refuses: broken JSON, unreachable node, loop without approval, bad ed
   assert.match(dup.ok === false ? dup.error : "", /duplicate edge/);
   // dangerous import in node code
   const r2 = bad((g) => g, { "pick-item.js": "import fs from 'node:fs';\nexport const pick = () => fs;\n" });
-  assert.match(r2.ok === false ? r2.error : "", /fs\/net\/child_process/);
+  assert.match(r2.ok === false ? r2.error : "", /may not import modules/);
 });
 
 test("hash gate: none → approved after approve() → unapproved after a post-approval change", () => {
@@ -90,12 +90,13 @@ import { reachability } from "../src/validators/reachability.ts";
 import { loopThroughApproval } from "../src/validators/loop-through-approval.ts";
 import { outputsMatchEdges } from "../src/validators/outputs-match-edges.ts";
 import { nodeFilesExist } from "../src/validators/node-files-exist.ts";
+import { nodeFilePath } from "../src/validators/node-file-path.ts";
 import { editPrediction } from "../src/validators/edit-prediction.ts";
 import { editRationale } from "../src/validators/edit-rationale.ts";
 import { editRootCauseId } from "../src/validators/edit-root-cause-id.ts";
 import { editPredictions } from "../src/validators/edit-predictions.ts";
 
 test("registry holds exactly the expected validators (a dropped file shows up here)", () => {
-  assert.deepEqual(graphValidators, [structural, reachability, loopThroughApproval, outputsMatchEdges, nodeFilesExist]);
+  assert.deepEqual(graphValidators, [structural, reachability, loopThroughApproval, outputsMatchEdges, nodeFilesExist, nodeFilePath]);
   assert.deepEqual(editValidators, [editPrediction, editRationale, editRootCauseId, editPredictions]);
 });
