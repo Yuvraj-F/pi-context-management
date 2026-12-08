@@ -11,10 +11,13 @@
 //   → feedback prompt at plan approval (FEEDBACK env, default asks for a third work item)
 //   → when the state reaches phase=complete: /flow done, merge confirm answered yes (DONE=0 skips)
 //   PRELUDE="text": send that ordinary prompt first, so the flow starts in a session with history.
+//   GIT=1: git-init the scratch repo (with an initial commit on main) so the /flow done merge runs.
 //   MEMORY=1: create a memory store first so the effort is registered as a memory task.
-// Prints a compact timeline and the resulting files. Scratch dir tmp/smoke-flow-rpc, recreated each run.
+// Streaming: assistant text/thinking deltas are logged (throttled); any 120s event gap is a STALL failure,
+// RPC command failures and early pi exit fail fast (exit code 1). Prints a compact timeline and the
+// resulting files. Scratch dir tmp/smoke-flow-rpc, recreated each run.
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const goal = process.argv[2] ?? "Write a tiny hello.py command line tool that greets a name, with a --shout option";
@@ -27,6 +30,13 @@ const cwd = resolve("tmp/smoke-flow-rpc"); // gitignored scratch dir, recreated 
 rmSync(cwd, { recursive: true, force: true });
 mkdirSync(cwd, { recursive: true });
 if (process.env.MEMORY === "1") mkdirSync(join(cwd, ".pi/memory"), { recursive: true });
+if (process.env.GIT === "1") { // exercise the merge confirm path: flow needs a repo to merge
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["init", "-q", "-b", "main", cwd]);
+  execFileSync("git", ["-C", cwd, "config", "user.email", "e2e@test"], { cwd });
+  execFileSync("git", ["-C", cwd, "config", "user.name", "e2e"], { cwd });
+  execFileSync("git", ["-C", cwd, "commit", "--allow-empty", "-q", "-m", "init"], { cwd }); // main must exist for /flow done to merge into it
+}
 let confirms = 0;
 let mergeAsked = false;
 
@@ -141,8 +151,13 @@ pi.stdout.on("data", (d) => {
         const f = pendingPrompt();
         if (f && !e.aborted) {
           const feedback = f.phase === "awaiting_reply";
-          const reply = feedback ? (process.env.FEEDBACK ?? "Add a third work item for writing a README for the tool") : (answers[answered++] ?? "use your best judgment");
-          log(`reply to ${feedback ? "feedback prompt" : "question"} "${String(f.pendingQuestion).slice(0, 60)}" -> "${reply}"`);
+          const q = String(f.pendingQuestion);
+          const reply = feedback
+            ? (process.env.FEEDBACK ?? "Add a third work item for writing a README for the tool")
+            : /not approved/.test(q)
+              ? (process.env.PLAN_FEEDBACK ?? "yes — the plan looks good, re-present it unchanged") // rejected plan approval: yes re-presents it
+              : (answers[answered++] ?? "use your best judgment");
+          log(`reply to ${feedback ? "feedback prompt" : "question"} "${q.slice(0, 60)}" -> "${reply}"`);
           send({ type: "prompt", message: reply });
         } else if (doDone && !doneSent && !e.aborted && a?.phase === "complete") {
           doneSent = true;
@@ -162,8 +177,12 @@ send({ type: "prompt", message: process.env.PRELUDE ?? `/flow plan ${goal}` });
 const timeout = setTimeout(() => finish("TIMEOUT"), 900_000); // cold model load can take minutes
 const poll = setInterval(() => {
   const a = readActive();
-  if (doneSent && a && a.phase !== "complete") settledAt = Date.now(); // /flow done moved the state; wait for it to settle
-  if (settledAt && Date.now() - settledAt > 6000) finish(doneSent && mergeAsked ? "done: merged" : "settled without /flow done");
+  if (doneSent && (!a || a.phase !== "complete")) {
+    // /flow done archived the state (readActive() -> null) or moved it; finish shortly
+    settledAt = settledAt ?? Date.now();
+    if (Date.now() - settledAt > 3000) finish(mergeAsked ? "done: merged" : "done: archived" + (mergeAsked ? "" : " (no merge confirm — no git repo?)"));
+  } else if (doneSent) settledAt = null;
+  if (settledAt && Date.now() - settledAt > 6000 && !doneSent) finish("settled without /flow done");
   if (Date.now() - lastEventAt > 120_000) { // no events at all for 2 minutes: dump state and bail
     log(`STALL: no pi events for 120s; phase=${a?.phase} pendingQuestion=${a?.pendingQuestion ? String(a.pendingQuestion).slice(0, 80) : null} doneSent=${doneSent} mergeAsked=${mergeAsked}`);
     finish("STALL (no events for 120s)");
@@ -185,7 +204,9 @@ async function finish(why) {
   const memTask = join(cwd, ".pi/memory/tasks");
   if (existsSync(memTask)) for (const t of readdirSync(memTask)) console.log(`memory task: ${t}`, readFileSync(join(memTask, t, "overview.md"), "utf8").split("\n").slice(0, 4).join(" | "));
   const work = join(cwd, "work");
-  for (const slug of existsSync(work) ? readdirSync(work) : []) {
+  const isDir = (p) => { try { return existsSync(p) && statSync(p).isDirectory(); } catch { return false; } };
+  for (const slug of isDir(work) ? readdirSync(work) : []) {
+    if (!isDir(join(work, slug))) { console.log(`file: work/${slug}`); continue; }
     for (const f of readdirSync(join(work, slug))) console.log(`file: work/${slug}/${f}`);
     for (const f of ["spec.md", "plan.md"]) {
       const p = join(work, slug, f);
