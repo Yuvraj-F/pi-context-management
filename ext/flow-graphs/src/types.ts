@@ -129,8 +129,8 @@ export interface NodeTrace {
   exitedAt?: string;
   /** the label the node left by */
   output?: string;
-  /** llm: injected message + session file + entry range + hash of the referenced content */
-  session?: { file: string; entryFrom: number; entryTo: number; hash: string };
+  /** llm: the session entries the node spanned — file, exclusive start id, last id, count, and a content hash */
+  session?: { file: string; fromId: string | null; toId: string | null; entries: number; hash: string };
   /** llm: the injected instruction (small; the full context lives in the session file) */
   message?: string;
   /** llm: the node_done summary */

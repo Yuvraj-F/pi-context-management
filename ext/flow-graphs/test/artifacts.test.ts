@@ -115,3 +115,74 @@ test("advance carries the artifact store and visit counts through steps (spread 
   assert.deepEqual(r.state.artifacts, s0.artifacts);
   assert.deepEqual(r.state.visits, s0.visits);
 });
+
+import { enterNode, recordArtifacts, resolveInputs, missingRequiredFor, implicitProduces, qualifiedProduces, MAX_ARTIFACT_BYTES } from "../src/artifacts.ts";
+
+test("llm and user nodes implicitly produce response; code/approval do not", () => {
+  assert.deepEqual(implicitProduces({ name: "a", type: "llm", outputs: [] }), ["response"]);
+  assert.deepEqual(implicitProduces({ name: "a", type: "user", outputs: [] }), ["response"]);
+  assert.deepEqual(implicitProduces({ name: "a", type: "code", outputs: [] }), []);
+  assert.deepEqual(implicitProduces({ name: "a", type: "approval", outputs: [] }), []);
+  assert.deepEqual(qualifiedProduces({ name: "plan", type: "llm", outputs: [], produces: ["items"] }), ["plan.items", "plan.response"]);
+});
+
+test("a downstream input on <llm>.response validates without any produces declaration", () => {
+  const gr = g(
+    [
+      { name: "review", type: "llm", outputs: ["done"] },
+      { name: "act", type: "llm", outputs: ["done"], inputs: ["review.response"] },
+    ],
+    [["review", "act", "done"]],
+  );
+  assert.deepEqual(msgs(gr), []);
+});
+
+test("recordArtifacts stamps step + visit, namespaces by node, and carries earlier artifacts", () => {
+  const node: NodeDef = { name: "pick", type: "code", file: "p.js", outputs: ["item"], produces: ["item"] };
+  let st: any = { node: "pick", steps: 3, artifacts: { "plan.items": { value: [1], step: 0, visit: 1 } } };
+  st = enterNode(st);
+  assert.equal(st.visits.pick, 1);
+  const r = recordArtifacts(st, node, { item: "do thing" });
+  assert.ok(r.ok);
+  assert.deepEqual(r.state.artifacts["pick.item"], { value: "do thing", step: 3, visit: 1 });
+  assert.ok(r.state.artifacts["plan.items"]); // untouched
+  // second visit → visit 2
+  const again = recordArtifacts(enterNode({ ...r.state, steps: 7 }), node, { item: "next" });
+  assert.ok(again.ok);
+  assert.deepEqual(again.state.artifacts["pick.item"], { value: "next", step: 7, visit: 2 });
+});
+
+test("recordArtifacts rejects undeclared names and oversize values", () => {
+  const node: NodeDef = { name: "pick", type: "code", file: "p.js", outputs: ["item"], produces: ["item"] };
+  const st: any = { node: "pick", steps: 0 };
+  const bad = recordArtifacts(st, node, { other: 1 });
+  assert.ok(!bad.ok);
+  assert.match(bad.error, /cannot produce artifact "other"/);
+  const big = recordArtifacts(st, node, { item: "x".repeat(MAX_ARTIFACT_BYTES + 1) });
+  assert.ok(!big.ok);
+  assert.match(big.error, /over the \d+ limit/);
+  // llm nodes may always write response
+  assert.ok(recordArtifacts(st, { name: "a", type: "llm", outputs: [] }, { response: "hi" }).ok);
+});
+
+test("resolveInputs returns the Artifact or null per declared input", () => {
+  const node: NodeDef = { name: "n", type: "llm", outputs: [], inputs: ["a.v"], inputsOptional: ["b.w"] };
+  const a = { value: 1, step: 2, visit: 1 };
+  assert.deepEqual(resolveInputs(node, { node: "n", steps: 0, artifacts: { "a.v": a } }), { "a.v": a, "b.w": null });
+});
+
+test("missingRequiredFor checks only the edge actually taken", () => {
+  const gr = g(
+    [
+      { name: "plan", type: "llm", outputs: ["done", "question"], produces: ["items"] },
+      { name: "ask", type: "user", outputs: ["answered"] },
+      { name: "pick", type: "code", file: "p.js", outputs: ["item"], inputs: ["plan.items"] },
+    ],
+    [["plan", "pick", "done"], ["plan", "ask", "question"], ["ask", "plan", "answered"]],
+  );
+  const empty = { node: "plan", steps: 0 };
+  assert.deepEqual(missingRequiredFor(gr, "plan", "done", empty), ["plan.items"]); // next node needs it
+  assert.deepEqual(missingRequiredFor(gr, "plan", "question", empty), []); // user node needs nothing
+  assert.deepEqual(missingRequiredFor(gr, "plan", "done", { ...empty, artifacts: { "plan.items": { value: [], step: 0, visit: 1 } } }), []);
+  assert.deepEqual(missingRequiredFor(gr, "plan", "nope", empty), []); // no edge → run ends
+});

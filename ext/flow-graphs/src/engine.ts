@@ -15,6 +15,9 @@
  * missing edge only as a warning, so this is a legal way to finish).
  */
 import type { Artifact, GraphFile, NodeDef } from "./types.ts";
+import { renderInputs } from "./artifacts.ts";
+
+export { renderInputs };
 
 /** Persisted by the adapter (records dir, run-state.json). node = null → not running. */
 export interface RunState {
@@ -29,25 +32,6 @@ export interface RunState {
   artifacts?: Record<string, Artifact>;
   /** per-node visit counts (which visit of a node produced an artifact) */
   visits?: Record<string, number>;
-}
-
-/** Render a node's declared inputs (current values + provenance) for an LLM message. Capped per artifact. */
-const ARTIFACT_CAP = 2000; // characters of JSON per injected artifact
-export function renderInputs(node: NodeDef, state: RunState): string | null {
-  const names = [...(node.inputs ?? []), ...(node.inputsOptional ?? [])];
-  if (!names.length) return null;
-  const lines: string[] = [];
-  for (const name of names) {
-    const a = state.artifacts?.[name];
-    if (!a) {
-      lines.push(`- ${name}: (not present${(node.inputsOptional ?? []).includes(name) ? " — optional" : ""})`);
-      continue;
-    }
-    const json = JSON.stringify(a.value) ?? "null";
-    const shown = json.length > ARTIFACT_CAP ? json.slice(0, ARTIFACT_CAP) + `…(truncated, ${json.length} chars)` : json;
-    lines.push(`- ${name} = ${shown} (produced at step ${a.step}, visit ${a.visit})`);
-  }
-  return lines.join("\n");
 }
 
 export const startRun = (graph: GraphFile, date = new Date().toISOString()): RunState => ({

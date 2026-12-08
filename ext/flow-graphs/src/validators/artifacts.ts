@@ -1,3 +1,4 @@
+import { qualifiedProduces } from "../artifacts.ts";
 import type { GraphFile, GraphValidator, Issue } from "../types.ts";
 
 /** Artifact declarations: dotted names, required inputs produced on every path, optional-input
@@ -31,7 +32,7 @@ export const artifacts: GraphValidator = (g: GraphFile): Issue[] => {
   //   avail(start) = ∅ (the first entry comes from nowhere)
   //   avail(n)     = ⋂ over predecessors p of ( avail(p) ∪ produced(p) )
   // Start from the universe and shrink to a fixpoint. Unreachable nodes are reachability's concern.
-  const produced = new Map(g.nodes.map((n) => [n.name, new Set((n.produces ?? []).map((p) => `${n.name}.${p}`))]));
+  const produced = new Map(g.nodes.map((n) => [n.name, new Set(qualifiedProduces(n))]));
   const preds = new Map(g.nodes.map((n) => [n.name, g.edges.filter((e) => e.to === n.name).map((e) => e.from)]));
   const universe = new Set<string>();
   for (const s of produced.values()) for (const a of s) universe.add(a);
