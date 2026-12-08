@@ -11,6 +11,7 @@
  * loader refuses files whose content hash differs from the hashes recorded at approval time.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { execSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -92,12 +93,27 @@ export default function (pi: ExtensionAPI) {
     parameters: {
       type: "object",
       properties: {
+        root_cause_id: { type: "string", description: "Stable id grouping attempts at this defect. Cite an existing root-cause id from earlier edits.jsonl, or mint a new short kebab-case id (e.g. rc-pick-item-blind)." },
         root_cause: { type: "string", description: "The node or graph defect this edit responds to." },
         change: { type: "string", description: "What you are changing, concretely." },
         rationale: { type: "string", description: "Why this change should fix it." },
-        prediction: { type: "string", description: "Falsifiable before/after claim, judged against the attempt record after the next run." },
+        prediction: { type: "string", description: "Free-text before/after claim for the user's approval dialog." },
+        predictions: {
+          type: "array",
+          description: "Structured, mechanically judgeable predictions — only metrics you EXPECT TO MOVE. Unmentioned metrics are implicitly predicted to stay put.",
+          items: {
+            type: "object",
+            properties: {
+              metric: { type: "string", description: "Metric id (existing from earlier edits, or new kebab-case id you introduce)." },
+              direction: { type: "string", enum: ["up", "down"] },
+              size: { type: "string", description: "Expected size/threshold, e.g. '>20% fewer rework exits'." },
+              window: { type: "string", description: "Closing rule, e.g. '5 covering runs or 20 total runs'." },
+            },
+            required: ["metric", "direction", "size", "window"],
+          },
+        },
       },
-      required: ["root_cause", "change", "rationale", "prediction"],
+      required: ["root_cause_id", "root_cause", "change", "rationale", "prediction"],
     },
     executionMode: "sequential",
     async execute(_id: string, params: any, _s: unknown, _u: unknown, ctx: { cwd: string }) {
@@ -105,10 +121,22 @@ export default function (pi: ExtensionAPI) {
       stagedEdit = {
         id: `edit-${Date.now()}`,
         date: new Date().toISOString(),
+        version: 0, // stamped by applyStaged at approval
+        rootCauseId: String(params.root_cause_id ?? "").trim(),
         rootCause: String(params.root_cause ?? "").trim(),
         change: String(params.change ?? "").trim(),
         rationale: String(params.rationale ?? "").trim(),
         prediction: String(params.prediction ?? "").trim(),
+        predictions: Array.isArray(params.predictions)
+          ? (params.predictions as any[])
+              .map((p) => ({
+                metric: String(p?.metric ?? "").trim(),
+                direction: p?.direction === "down" ? ("down" as const) : ("up" as const),
+                size: String(p?.size ?? "").trim(),
+                window: String(p?.window ?? "").trim(),
+              }))
+              .filter((p) => p.metric && p.size && p.window)
+          : [],
       };
       stageCopy(ctx.cwd);
       return text(`Staged a copy at ${stagingDir(ctx.cwd)}. Make your graph changes there (graph.json and node files), then call graph_edit_submit. The user will be asked to approve; nothing goes live without approval.`);
@@ -129,13 +157,23 @@ export default function (pi: ExtensionAPI) {
       const changes = stagedChanges(ctx.cwd);
       if (!changes.length) return text("Staged copy is identical to the live graph — nothing to approve. Make your changes in the staging dir first.", { isError: true });
       const e = stagedEdit;
+      const diff = graphDiff(ctx.cwd);
+      const ops: string[] = [
+        ...diff.addedNodes.map((n) => `added node ${n}`),
+        ...diff.removedNodes.map((n) => `removed node ${n}`),
+        ...diff.changedNodes.map((n) => `changed node ${n}`),
+        ...diff.addedEdges.map((x) => `added edge ${x.from} —"${x.label}"→ ${x.to}`),
+        ...diff.removedEdges.map((x) => `removed edge ${x.from} —"${x.label}"→ ${x.to}`),
+      ];
       const desc = [
         `Graph edit proposal "${e.id}" (${changes.length} file change${changes.length === 1 ? "" : "s"}):`,
         ...changes.map((c) => `  - ${c}`),
-        `Root cause: ${e.rootCause}`,
+        ...ops.map((c) => `  - (graph) ${c}`),
+        `Root cause [${e.rootCauseId}]: ${e.rootCause}`,
         `Change: ${e.change}`,
         `Rationale: ${e.rationale}`,
         `Prediction: ${e.prediction}`,
+        ...e.predictions.map((p) => `  - metric ${p.metric}: expect ${p.direction} — ${p.size} (window: ${p.window})`),
         ...(v.issues.length ? [`Warnings: ${v.issues.map((i) => i.message).join("; ")}`] : []),
       ].join("\n");
       const yes = await ctx.ui.confirm("Apply this graph edit?", desc);
@@ -175,6 +213,50 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  /** Run-record accumulation, keyed by project. Survives the settle boundary (module state); a session crash
+   * mid-run loses the in-memory trace — the run record is only written on completion anyway. */
+  const openRuns = new Map<string, { entry: string; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string }>();
+  const gitHash = (project: string): string | undefined => {
+    try {
+      return execSync("git rev-parse HEAD", { cwd: project, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    } catch {
+      return undefined;
+    }
+  };
+  const openRun = (project: string, entry?: string) => {
+    if (!openRuns.has(project))
+      openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project) });
+    return openRuns.get(project)!;
+  };
+
+  /** Write the run record when a run completes; clears the accumulator. */
+  function finishRun(project: string, state: RunState, exit: { node: string; label: string } | null) {
+    const run = openRuns.get(project);
+    if (!run) return;
+    openRuns.delete(project);
+    const rec: RunRecord = {
+      id: `run-${Date.now()}`,
+      date: state.startedAt,
+      version: readVersion(recordsDir(project)),
+      graphHash: (() => {
+        try {
+          return hashFile(join(graphDir(project), "graph.json"));
+        } catch {
+          return "";
+        }
+      })(),
+      entry: run.entry,
+      exit,
+      steps: state.steps,
+      nodesExecuted: run.nodesExecuted,
+      edgesCrossed: run.edgesCrossed,
+      gitStart: run.gitStart,
+      gitEnd: gitHash(project),
+      trace: run.trace,
+    };
+    appendRunRecord(recordsDir(project), rec);
+  }
+
   /** Drive the graph: perform the current node's action; loop over non-LLM nodes, pause on LLM (waits for node_done). */
   async function drive(project: string, ctx: any) {
     const loaded = loadGraph(graphDir(project));
@@ -186,18 +268,26 @@ export default function (pi: ExtensionAPI) {
       const planned = planNode(graph, state);
       if (!planned.ok) return void ctx.ui.notify(`graph: ${planned.error}`, "error");
       const a = planned.action;
+      const run = openRun(project);
+      const enteredAt = new Date().toISOString();
       let label: string | null = null;
+      const t: NodeTrace = { node: a.node.name, type: a.node.type, enteredAt };
       if (a.kind === "llm") {
+        t.message = a.message;
+        run.trace.push(t);
+        run.nodesExecuted.push(a.node.name);
         pi.sendUserMessage(a.message, { deliverAs: "followUp" }); // agent is mid-settle: queue, don't send inline (inline throws "already processing")
         return;
       } else if (a.kind === "approval") {
         label = await ctx.ui.select(a.prompt, a.node.outputs);
         if (label == null) return void ctx.ui.notify("graph: paused — approval dismissed.", "warning");
+        t.human = { prompt: a.prompt, chosen: label };
       } else if (a.kind === "user") {
         const reply = await ctx.ui.input(a.prompt, "");
         if (reply == null) return void ctx.ui.notify("graph: paused — user input dismissed.", "warning");
         label = a.node.outputs.length === 1 ? a.node.outputs[0] : await ctx.ui.select(`Node "${a.node.name}" — which exit?`, a.node.outputs);
         if (label == null) return void ctx.ui.notify("graph: paused.", "warning");
+        t.human = { prompt: a.prompt, chosen: label };
       } else {
         // code node: import its module, run(), expect { output, note? }. Cache-bust by content hash so an
         // approved edit takes effect immediately even within the same session (import() caches by URL).
@@ -205,17 +295,27 @@ export default function (pi: ExtensionAPI) {
           const path = join(graphDir(project), a.file);
           const mod = await import(`${pathToFileURL(path).href}?v=${hashFile(path)}`);
           const out = await mod.run({ project, graph, state });
+          t.code = { result: out };
           label = String(out?.output ?? "");
           if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${out.note}`, "info");
         } catch (e) {
           return void ctx.ui.notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
         }
       }
+      const from = state.node!;
       const r = advance(graph, state, label);
       if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
+      t.output = label;
+      t.exitedAt = new Date().toISOString();
+      run.trace.push(t);
+      if (!run.nodesExecuted.includes(a.node.name) || run.nodesExecuted[run.nodesExecuted.length - 1] !== a.node.name) run.nodesExecuted.push(a.node.name);
+      run.edgesCrossed.push({ from, label: label!, to: r.state.node ?? "" });
       state = r.state;
       writeRunState(project, state);
-      if (r.done) return void ctx.ui.notify(`graph: ${r.note} (${state.steps} steps).`, "info");
+      if (r.done) {
+        finishRun(project, state, { node: from, label: label! });
+        return void ctx.ui.notify(`graph: ${r.note} (${state.steps} steps).`, "info");
+      }
     }
   }
 
@@ -239,6 +339,7 @@ export default function (pi: ExtensionAPI) {
     if (loaded.hashState === "unapproved") return void ctx.ui.notify("graph: changes since approval — re-approve before running.", "warning");
     if (readRunState(project)) return void ctx.ui.notify("graph: a run is already in progress (`/graph` for state, `/graph stop` to cancel).", "warning");
     writeRunState(project, startRun(loaded.graph));
+    openRun(project, loaded.graph.start);
     void drive(project, ctx);
   }
 
@@ -268,6 +369,13 @@ export default function (pi: ExtensionAPI) {
       const bad = checkOutput(node, String(params?.output ?? ""));
       if (bad) return text(`Not recorded: ${bad}. Call node_done again with a declared output.`, { isError: true });
       // stash the chosen exit; agent_before_settle applies it (the run ends after this tool call)
+      const run = openRun(ctx.cwd);
+      const t = run.trace.find((x) => x.node === node.name && !x.exitedAt);
+      if (t) {
+        t.output = String(params.output);
+        t.exitedAt = new Date().toISOString();
+        t.summary = summary.slice(0, 500);
+      }
       writeRunState(ctx.cwd, { ...state, lastLabel: `pending:${params.output}` } as RunState);
       writePending(ctx.cwd, { output: String(params.output), summary: summary.slice(0, 500) });
       return text("Recorded. The run ends now; the graph advances on its own.", { terminate: true });
@@ -294,10 +402,18 @@ export default function (pi: ExtensionAPI) {
     writePending(project, null);
     const loaded = loadGraph(graphDir(project));
     if (!loaded.ok) return void ctx.ui.notify(`graph: ${loaded.error}`, "error");
+    const run = openRun(project);
+    const from = state.node!;
     const r = advance(loaded.graph, { ...state, lastLabel: null }, pending.output);
     if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
+    // close the LLM trace entry (exitedAt/output set in node_done); record the crossed edge
+    if (!run.nodesExecuted.includes(from)) run.nodesExecuted.push(from);
+    run.edgesCrossed.push({ from, label: pending.output, to: r.state.node ?? "" });
     writeRunState(project, r.state);
-    if (r.done) return void ctx.ui.notify(`graph: ${r.note} (${r.state.steps} steps).`, "info");
+    if (r.done) {
+      finishRun(project, r.state, { node: from, label: pending.output });
+      return void ctx.ui.notify(`graph: ${r.note} (${r.state.steps} steps).`, "info");
+    }
     await drive(project, ctx);
   });
 }

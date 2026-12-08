@@ -71,7 +71,7 @@ test("applyStaged swaps staging in, records hashes and the edit; loadGraph says 
   writeFileSync(gp, JSON.stringify(g, null, 2));
   const v = validateStaged(p);
   assert.equal(v.ok, true, JSON.stringify(v));
-  const edit = { id: "e1", date: "2026-12-08", rootCause: "rc", change: "c", rationale: "r", prediction: "p" };
+  const edit = { id: "e1", date: "2026-12-08", version: 0, rootCauseId: "rc-1", rootCause: "rc", change: "c", rationale: "r", prediction: "p", predictions: [{ metric: "m1", direction: "up", size: "+10%", window: "3 covering runs" }] };
   applyStaged(p, edit);
 
   // live layer now renamed; staging gone
@@ -81,8 +81,8 @@ test("applyStaged swaps staging in, records hashes and the edit; loadGraph says 
   const r = loadGraph(join(p, ".pi/graph/nodes"));
   assert.equal(r.ok, true, r.ok ? "" : r.error);
   assert.equal((r as any).hashState, "approved");
-  // edit recorded
-  assert.deepEqual(readEdits(join(p, ".pi/graph/records")), [edit]);
+  // edit recorded, version-stamped by applyStaged (first approval → version 1)
+  assert.deepEqual(readEdits(join(p, ".pi/graph/records")), [{ ...edit, version: 1 }]);
   rmSync(p, { recursive: true, force: true });
 });
 

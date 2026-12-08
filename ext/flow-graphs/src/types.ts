@@ -42,27 +42,88 @@ export interface ValidationCtx {
   dir: string;
 }
 
+/** A measurable quantity a prediction names. Ids let later proposals reuse metrics. */
+export interface Prediction {
+  /** metric id (existing or introduced by this edit); collectors read run traces */
+  metric: string;
+  direction: "up" | "down";
+  /** expected size/threshold, free text for now (e.g. ">20% fewer rework exits") */
+  size: string;
+  /** closing rule: N covering runs, e.g. "5 covering runs" or "3 covering runs or 20 runs" */
+  window: string;
+}
+
 /** An agent-proposed graph edit, as data (keep-forever interface). */
 export interface EditRecord {
   id: string;
   date: string;
+  /** monotonic graph version this edit creates (== its approval number) */
+  version: number;
+  /** stable id grouping repeated attempts at the same defect */
+  rootCauseId: string;
   /** the node (or graph defect) the edit responds to */
   rootCause: string;
   change: string;
   rationale: string;
-  /** falsifiable before/after claim, judged against the attempt record after the next run */
+  /** free-text before/after claim, shown in the approval dialog for the human */
   prediction: string;
+  /** structured, mechanically judgeable predictions (the SIM measurement design) */
+  predictions: Prediction[];
 }
 
-/** Attempt record with the SIM paper fields from day one (keep-forever interface). */
-export interface AttemptRecord {
+/** One completed run, facts only — no judgment (the SIM measurement design). */
+export interface RunRecord {
+  id: string;
+  date: string;
+  /** graph version the run executed */
+  version: number;
+  /** hash of graph.json at run start (the loader's own hash, pins the exact graph) */
+  graphHash: string;
+  /** entry node (graph.start normally; run-from-node later) */
+  entry: string;
+  exit: { node: string; label: string } | null;
+  steps: number;
+  /** nodes in execution order (names) */
+  nodesExecuted: string[];
+  /** edges crossed, in order */
+  edgesCrossed: Array<{ from: string; label: string; to: string }>;
+  /** git commit hash at run start and end (repo state the run worked in) */
+  gitStart?: string;
+  gitEnd?: string;
+  /** per-node trace detail, sufficient for later collector backfill */
+  trace: NodeTrace[];
+}
+
+/** Per-node execution detail. LLM nodes reference the pi session (no prompt duplication); code nodes keep before/after. */
+export interface NodeTrace {
+  node: string;
+  type: NodeType;
+  enteredAt: string;
+  exitedAt?: string;
+  /** the label the node left by */
+  output?: string;
+  /** llm: injected message + session file + entry range + hash of the referenced content */
+  session?: { file: string; entryFrom: number; entryTo: number; hash: string };
+  /** llm: the injected instruction (small; the full context lives in the session file) */
+  message?: string;
+  /** llm: the node_done summary */
+  summary?: string;
+  /** code: compact before/after state (what run() saw and returned) */
+  code?: { input?: unknown; result?: unknown };
+  /** approval/user: the label the human chose */
+  human?: { prompt: string; chosen: string };
+}
+
+/** One edit's evaluation when its window closes — the SIM attempt (deferred phase; schema from day one). */
+export interface EvaluationRecord {
   id: string;
   date: string;
   editId: string;
-  rootCause: string;
-  change: string;
-  rationale: string;
-  prediction: string;
-  observed: string;
-  provenance: "agent" | "user";
+  /** how the window closed: covering-run count reached, inconclusive cap, or user close/extend */
+  closedBy: "window" | "inconclusive" | "user";
+  /** covering runs compared (version N) vs these baseline runs (version N-1) */
+  runIds: string[];
+  baselineRunIds: string[];
+  /** verdict per structured prediction */
+  verdicts: Array<{ metric: string; verdict: "held" | "failed" | "inconclusive"; note?: string }>;
 }

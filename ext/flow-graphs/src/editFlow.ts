@@ -33,7 +33,8 @@ export function validateStaged(project: string): { ok: boolean; error?: string; 
 }
 
 /** Stage 4: swap the validated staging copy in. Caller must have validated and gotten user approval.
- * Records approval hashes (from the loader) and appends the EditRecord to .pi/graph/records/edits.jsonl. */
+ * Records approval hashes (from the loader), bumps the graph version, and appends the EditRecord (version-stamped).
+ * Also derives coverage ops from the live↔staged graph.json diff (see graphDiff) — kept on the record. */
 export function applyStaged(project: string, edit: EditRecord): void {
   const live = graphDir(project);
   const staged = stagingDir(project);
@@ -43,9 +44,53 @@ export function applyStaged(project: string, edit: EditRecord): void {
   rmSync(live, { recursive: true, force: true });
   cpSync(staged, live, { recursive: true });
   rmSync(staged, { recursive: true, force: true });
-  approve(live, join(live, "..", "records"), r.graph);
-  appendEdit(join(live, "..", "records"), edit);
+  const version = approve(live, join(live, "..", "records"), r.graph);
+  appendEdit(join(live, "..", "records"), { ...edit, version });
 }
+
+/** Coverage ops derived from the live↔staged graph diff (+ node-file hash comparison): which nodes/edges the edit
+ * touches, so a run "covers" the edit if it executes a touched node or crosses an added edge. */
+export function graphDiff(project: string): {
+  addedNodes: string[];
+  removedNodes: string[];
+  changedNodes: string[];
+  addedEdges: Array<{ from: string; label: string; to: string }>;
+  removedEdges: Array<{ from: string; label: string; to: string }>;
+} {
+  const live = loadGraph(graphDir(project));
+  const staged = loadGraph(stagingDir(project));
+  const lg = live.ok ? live.graph : { nodes: [], edges: [] } as never;
+  const sg = staged.ok ? staged.graph : { nodes: [], edges: [] } as never;
+  const edgeKey = (e: { from: string; label: string; to: string }) => `${e.from}\u0000${e.label}\u0000${e.to}`;
+  const liveNodes = new Map(lg.nodes.map((n) => [n.name, n]));
+  const stagedNodes = new Map(sg.nodes.map((n) => [n.name, n]));
+  const liveEdges = new Map(lg.edges.map((e) => [edgeKey(e), e]));
+  const stagedEdges = new Map(sg.edges.map((e) => [edgeKey(e), e]));
+  const changedNodes = [...stagedNodes].filter(([name, sn]) => {
+    const ln = liveNodes.get(name);
+    if (!ln) return false;
+    if (JSON.stringify(ln) !== JSON.stringify(sn)) return true;
+    // same def but different node-file content counts as changed too
+    const lf = ln.file ? hashQuiet(graphDir(project), ln.file) : null;
+    const sf = sn.file ? hashQuiet(stagingDir(project), sn.file) : null;
+    return lf !== null && sf !== null && lf !== sf;
+  }).map(([name]) => name);
+  return {
+    addedNodes: [...stagedNodes.keys()].filter((n) => !liveNodes.has(n)),
+    removedNodes: [...liveNodes.keys()].filter((n) => !stagedNodes.has(n)),
+    changedNodes,
+    addedEdges: [...stagedEdges.values()].filter((e) => !liveEdges.has(edgeKey(e))),
+    removedEdges: [...liveEdges.values()].filter((e) => !stagedEdges.has(edgeKey(e))),
+  };
+}
+
+const hashQuiet = (dir: string, rel: string): string | null => {
+  try {
+    return hashFile(join(dir, rel));
+  } catch {
+    return null;
+  }
+};
 
 /** Diff helper for the approval dialog: files that differ (or exist on one side only), by content hash. */
 export function stagedChanges(project: string): string[] {
