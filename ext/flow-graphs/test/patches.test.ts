@@ -133,3 +133,34 @@ test("advance carries adapter-added state fields (version/graphHash) through ste
   assert.equal((r.state as any).version, 2);
   assert.equal((r.state as any).graphHash, "abc");
 });
+
+test("scan: escape hatches that are not imports are still errors (eval, new Function, globalThis, process)", () => {
+  const p = mkdtempSync(join(tmpdir(), "fg-scan2-"));
+  const scan = (src: string) => {
+    writeFileSync(join(p, "n.js"), src);
+    return scanNodeFile(join(p, "n.js")).join("; ");
+  };
+  assert.match(scan("export function run() { return eval('1'); }"), /eval/);
+  assert.match(scan("export function run() { return new Function('return 1')(); }"), /new Function/);
+  assert.match(scan("export function run() { return globalThis.fetch; }"), /globalThis/);
+  assert.match(scan("export function run() { return process.env.HOME; }"), /process access/);
+  assert.equal(scan("export function run() { return { output: 'x' }; }"), "");
+  rmSync(p, { recursive: true, force: true });
+});
+
+test("scan: every module-loading form is caught; computed specifiers are never allowed", () => {
+  const p = mkdtempSync(join(tmpdir(), "fg-scan3-"));
+  const scan = (src: string) => {
+    writeFileSync(join(p, "n.js"), src);
+    return scanNodeFile(join(p, "n.js")).join("; ");
+  };
+  assert.match(scan('import fs from "node:fs";'), /import of "node:fs"/);
+  assert.match(scan('import "./side-effect.js";'), /side-effect import of ".\/side-effect.js"/);
+  assert.match(scan('export { x } from "./lib.js";'), /re-export of ".\/lib.js"/);
+  assert.match(scan('const m = require("os");'), /require of "os"/);
+  assert.match(scan('const m = await import("node:vm");'), /dynamic import of "node:vm"/);
+  assert.match(scan("const m = await import(name);"), /computed argument/);
+  assert.match(scan("const m = require(name);"), /computed argument/);
+  assert.match(scan('import {\n  a,\n  b,\n} from "node:http";'), /import of "node:http"/); // multi-line clause
+  rmSync(p, { recursive: true, force: true });
+});
