@@ -25,11 +25,12 @@ const pi: any = {
 const entries: any[] = [{ id: "e0", type: "message", message: { role: "user", content: "hi" } }];
 const notes: string[] = [];
 const selects: string[] = [];
+const answers: string[] = []; // scripted dialog choices; empty → first option
 const ctx: any = {
   cwd: project,
   ui: {
     notify: (m: string) => notes.push(m),
-    select: async (p: string, opts: string[]) => (selects.push(p), opts[0]),
+    select: async (p: string, opts: string[]) => (selects.push(p), answers.shift() ?? opts[0]),
     input: async () => "typed",
     confirm: async () => true,
   },
@@ -60,19 +61,44 @@ test("seed walk: artifacts, response capture, refused exit, session ref, run rec
   // an artifact the node does not declare is refused too
   assert.equal((await nodeDone({ output: "done", summary: "x", artifacts: { bogus: 1 } })).isError, true);
 
-  const ok = await nodeDone({ output: "done", summary: "planned", artifacts: { items: ["A"] } });
+  const ok = await nodeDone({ output: "done", summary: "planned", artifacts: { items: ["A", "B"] } });
   assert.notEqual(ok.isError, true);
   assert.equal(readState().artifacts["plan.items"].value[0], "A");
   assert.equal(readState().artifacts["plan.response"].value, "Plan: do A."); // captured, not the summary
 
-  // settle: approval (first option "approved" shows the plan), pick-item stub → complete, finish llm node
+  // settle: approval shows the plan; pick-item hands out "A"; implement is prompted with it
   await settle();
-  assert.match(selects[0], /plan\.items = \["A"\]/);
-  assert.equal(readState().node, "finish");
-  assert.equal(sent.length, 2);
-  entries.push({ id: "e3", type: "message", message: { role: "assistant", content: "All done." } });
-  assert.notEqual((await nodeDone({ output: "done", summary: "finished" })).isError, true);
-  await settle();
+  assert.match(selects[0], /plan\.items = \["A","B"\]/);
+  assert.equal(readState().node, "implement");
+  assert.match(sent[1], /pick-item\.item = "A"/);
+  const doStep = async (reply: string, params: any) => {
+    entries.push({ id: `e${entries.length}`, type: "message", message: { role: "assistant", content: reply } });
+    const r = await nodeDone(params);
+    assert.notEqual(r.isError, true, JSON.stringify(r));
+    await settle();
+  };
+
+  // implement → verify: the user sees the agent's report and asks for rework → feedback → implement again
+  answers.push("rework");
+  await doStep("Built A in a.ts; tests pass.", { output: "done", summary: "impl A" });
+  assert.match(selects[1], /implement\.response = "Built A in a\.ts/);
+  assert.equal(readState().node, "implement");
+  assert.equal(readState().artifacts["feedback.response"].value, "typed");
+  assert.match(sent[2], /feedback\.response = "typed"/);
+  assert.equal(readState().visits.implement, 2);
+
+  // second attempt ok → commit → pick-item hands out "B"
+  await doStep("Fixed A.", { output: "done", summary: "impl A v2" });
+  assert.equal(readState().node, "commit");
+  await doStep("Committed A.", { output: "committed", summary: "commit A" });
+  assert.equal(readState().node, "implement");
+  assert.match(sent[sent.length - 1], /pick-item\.item = "B"/);
+  assert.equal(readState().artifacts["pick-item.index"].value, 1);
+
+  await doStep("Built B.", { output: "done", summary: "impl B" });
+  await doStep("Committed B.", { output: "committed", summary: "commit B" });
+  assert.equal(readState().node, "finish"); // pick-item: no items left
+  await doStep("All done.", { output: "done", summary: "finished" });
 
   const runs = readFileSync(join(recordsDir(project), "runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(runs.length, 1);
@@ -84,7 +110,9 @@ test("seed walk: artifacts, response capture, refused exit, session ref, run rec
   assert.equal(plan.session.fromId, "e0");
   assert.equal(plan.session.entries, 2);
   assert.equal(plan.session.toId, "e2");
-  assert.deepEqual(Object.keys(trace.find((t: any) => t.node === "pick-item").artifactsIn), ["plan.items"]);
-  const fin = trace.find((t: any) => t.node === "finish");
-  assert.equal(fin.session.fromId, "e2");
+  const picks = trace.filter((t: any) => t.node === "pick-item");
+  assert.equal(picks.length, 3);
+  assert.deepEqual(Object.keys(picks[0].artifactsIn), ["plan.items"]);
+  assert.deepEqual(picks[1].artifactsOut["pick-item.item"].value, "B");
+  assert.equal(trace.filter((t: any) => t.node === "implement").length, 3);
 });

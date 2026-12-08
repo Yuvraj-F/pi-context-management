@@ -86,8 +86,11 @@ naming, optional-warning; any non-default `context` is an ERROR until Phase B), 
   node's declared inputs. The store persists in `run-state.json`.
 - Trace entries carry `artifactsIn`/`artifactsOut`, and llm entries a `session` reference (file, fromId, toId, entries,
   hash). Without a recorded start leaf (pi reloaded mid-run) no span is guessed.
-- The seed declares `plan.items`: `plan` produces it, `plan-approval` and `pick-item` require it. The `pick-item.js` stub
-  still returns `complete`; a real item walk is a normal edit proposal.
+- The seed is a complete loop: `plan` (produces `items`) → `plan-approval` (shows the items; rejection goes through a
+  `plan-feedback` user node back to `plan`) → `pick-item` (code: hands out `plan.items` one per visit, tracking
+  `pick-item.index`) → `implement` (llm; sees `pick-item.item`, and optional `feedback.response`) → `verify` (approval; shows
+  `implement.response`) → `commit` (llm: runs git itself, since code nodes cannot import modules) → back to `pick-item`;
+  `rework` goes through a `feedback` user node into `implement`; no items left → `finish`. Only `pick-item.js` is a node file.
 
 **Phase B** (context policies: thread shared/own/fresh, custom system prompt, tool allowlist, one save/restore mechanism)
 is designed, not built.

@@ -21,7 +21,6 @@ test("seed graph validates and loads", () => {
   clean();
   put("graph.json", JSON.stringify(seedGraph()));
   put("pick-item.js", "export const pick = (plan) => plan.items.find((i) => i.status === 'todo');\n");
-  put("commit.js", "export const commit = () => ({ ok: true });\n");
   const r = loadGraph(dir);
   assert.equal(r.ok, true, JSON.stringify(r.ok === false ? r.error : r.issues));
 });
@@ -33,7 +32,6 @@ test("load refuses: broken JSON, unreachable node, loop without approval, bad ed
     mutate(g);
     put("graph.json", JSON.stringify(g));
     put("pick-item.js", "export const pick = () => 1;\n");
-    put("commit.js", "export const commit = () => 1;\n");
     for (const [f, c] of Object.entries(extra ?? {})) put(f, c);
     return loadGraph(dir);
   };
@@ -62,7 +60,6 @@ test("hash gate: none → approved after approve() → unapproved after a post-a
   clean();
   put("graph.json", JSON.stringify(seedGraph()));
   put("pick-item.js", "export const pick = () => 1;\n");
-  put("commit.js", "export const commit = () => 1;\n");
   assert.equal(hashState(dir), "none");
   const loaded = loadGraph(dir);
   assert.ok(loaded.ok);

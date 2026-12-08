@@ -14,7 +14,7 @@ test("installSeed: writes graph + node files, records approval, loads as approve
   const r = installSeed(project);
   assert.ok(r.ok);
   if (!r.ok) return;
-  assert.deepEqual(r.files.sort(), ["commit.js", "graph.json", "pick-item.js"]);
+  assert.deepEqual(r.files.sort(), ["graph.json", "pick-item.js"]);
   const loaded = loadGraph(graphDir(project));
   assert.ok(loaded.ok);
   if (!loaded.ok) return;
@@ -22,9 +22,13 @@ test("installSeed: writes graph + node files, records approval, loads as approve
   assert.equal(loaded.graph.name, "flow");
   // node code files satisfy the engine contract (default export run() returning a declared output)
   const pick = await import(`${new URL(`file://${graphDir(project)}/pick-item.js`).href}?v=${Date.now()}`);
-  assert.equal((await pick.run({})).output, "complete");
-  const commit = await import(`${new URL(`file://${graphDir(project)}/commit.js`).href}?v=${Date.now()}`);
-  assert.equal((await commit.run({})).output, "committed");
+  const items = { "plan.items": { value: ["a", "b"], step: 1, visit: 1 } };
+  const first = await pick.run({ inputs: items, state: {} });
+  assert.equal(first.output, "item");
+  assert.deepEqual(first.artifacts, { item: "a", index: 0 });
+  const second = await pick.run({ inputs: items, state: { artifacts: { "pick-item.index": { value: 0, step: 5, visit: 1 } } } });
+  assert.deepEqual(second.artifacts, { item: "b", index: 1 });
+  assert.equal((await pick.run({ inputs: items, state: { artifacts: { "pick-item.index": { value: 1, step: 9, visit: 2 } } } })).output, "complete");
 });
 
 test("installSeed refuses to overwrite an existing layer", () => {
