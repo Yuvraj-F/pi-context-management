@@ -19,7 +19,8 @@ import { advance, checkOutput, nodeOf, planNode, startRun, type RunState } from 
 import { graphDir, recordsDir, loadGraph, hashFile } from "./src/loader.ts";
 import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges } from "./src/editFlow.ts";
 import { installSeed } from "./src/init.ts";
-import type { EditRecord } from "./src/types.ts";
+import { appendRunRecord, readVersion } from "./src/records.ts";
+import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
 
 /** Run state lives in the records dir: run-state.json. Absent or node=null → not running. */
@@ -234,7 +235,9 @@ export default function (pi: ExtensionAPI) {
     const run = openRuns.get(project);
     if (!run) return;
     openRuns.delete(project);
-    const rec: RunRecord = {
+    let rec: RunRecord;
+    try {
+      rec = {
       id: `run-${Date.now()}`,
       date: state.startedAt,
       version: readVersion(recordsDir(project)),
@@ -253,8 +256,12 @@ export default function (pi: ExtensionAPI) {
       gitStart: run.gitStart,
       gitEnd: gitHash(project),
       trace: run.trace,
-    };
-    appendRunRecord(recordsDir(project), rec);
+      };
+      appendRunRecord(recordsDir(project), rec);
+    } catch (e) {
+      // never let record-writing break the run completion or swallow the completion notify
+      return void console.error("[flow-graphs] writing runs.jsonl failed:", (e as Error).message);
+    }
   }
 
   /** Drive the graph: perform the current node's action; loop over non-LLM nodes, pause on LLM (waits for node_done). */
