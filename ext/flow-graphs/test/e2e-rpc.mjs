@@ -24,6 +24,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const goal = process.argv[2] ?? "Write a tiny hello.py command line tool that greets a name";
@@ -141,7 +142,7 @@ const logStream = (kind, s) => {
   }
 };
 
-const pi = spawn("pi", ["--mode", "rpc", "--no-session", "-nc", "-ne", "--model", model, "-e", join(repo, "index.ts")], { cwd, stdio: ["pipe", "pipe", "inherit"] });
+const pi = spawn("pi", ["--mode", "rpc", "--no-session", "-nc", "-ne", "--model", model, "-e", join(repo, "index.ts"), "-e", join(homedir(), ".pi/agent/extensions/pi-local-router")], { cwd, stdio: ["pipe", "pipe", "inherit"] });
 pi.on("error", (err) => { console.error(`pi spawn error: ${err.message}`); process.exit(1); });
 pi.on("exit", (code, signal) => {
   if (!exiting) { console.error(`pi exited early (code=${code} signal=${signal}) after ${Math.round((Date.now() - t0) / 1000)}s`); process.exit(1); }
