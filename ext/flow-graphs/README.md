@@ -10,7 +10,7 @@ makes the workflow a data file the agent can propose edits to, with code-validat
 | framework | `src/*.ts` | Pure modules: `types.ts`, `loader.ts` (parse + validate + hash check), `validators.ts` (validation runner, imports the active lists), `validators/` (one file per validator; `index.ts` = the registry lists), `scan.ts` (node import scan), `records.ts` (attempt records + approval hashes), `seed.ts` (flow's loop as the first graph). No `ExtensionAPI` imports — tested with fakes |
 | adapter | `index.ts` | pi wiring: `/graph` status (more commands/hooks as slices land) |
 | editable layer | `<project>/.pi/graph-nodes/` | `graph.json` + node code. Agent-writable; pi never auto-loads it |
-| records | `<project>/.pi/graph-records/` | `records.jsonl` attempt records (SIM fields), `approved-hashes.json` |
+| records | `<project>/.pi/graph-records/` | `records.jsonl` attempt records (SIM fields), `approved-hashes.json`, `edits.jsonl` approved edit proposals |
 
 ## Safety model
 
@@ -49,8 +49,11 @@ registered.
 
 Built: types, loader + validators + scan + hash gate, seed graph (flow's plan→approval→implement loop, also the test
 fixture), records module, `/graph` status, pure walk engine (`src/engine.ts`: advance/planNode, sink completion) + adapter
-(`/graph run|stop`, `node_done` tool for LLM-node exits, settle-boundary advance). Next: edit proposal/validation/approval
-flow, first full improvement cycle (run→record→propose→validate→approve→measure→record).
+(`/graph run|stop`, `node_done` tool for LLM-node exits, settle-boundary advance), edit proposal flow (`src/editFlow.ts`
++ `graph_edit_propose`/`graph_edit_submit` tools: stage a copy to `.pi/graph-nodes-staging/` — unguarded, agent-writable —
+edit it with normal tools, `graph_edit_submit` validates the copy and asks the user; on approval it swaps in atomically,
+records approval hashes and appends the `EditRecord` to `edits.jsonl`). Next: first full improvement cycle
+(run→record→propose→validate→approve→measure→record — attempt records not yet written by the engine).
 
 Keep-forever interfaces: node contract, trace schema, edits-as-data (`EditRecord`), evaluator interface. Decisions and
 open questions: `.pi/memory/tasks/self-modifying-flow-graphs/`.
