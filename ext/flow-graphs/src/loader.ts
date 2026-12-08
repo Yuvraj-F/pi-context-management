@@ -1,4 +1,4 @@
-/** Loader: parse + validate + hash-check the editable layer (.pi/graph-nodes/). Runs on every load, not only on edit. */
+/** Loader: parse + validate + hash-check the editable layer (.pi/graph/nodes/). Runs on every load, not only on edit. */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,8 +6,8 @@ import { runGraphValidators } from "./validators.ts";
 import { scanNodeFile } from "./scan.ts";
 import type { GraphFile, Issue } from "./types.ts";
 
-export const graphDir = (project: string) => join(project, ".pi/graph-nodes");
-export const recordsDir = (project: string) => join(project, ".pi/graph-records");
+export const graphDir = (project: string) => join(project, ".pi/graph/nodes");
+export const recordsDir = (project: string) => join(project, ".pi/graph/records");
 export const hashFile = (p: string) => createHash("sha256").update(readFileSync(p)).digest("hex");
 
 export interface Hashes {
@@ -17,7 +17,7 @@ export interface Hashes {
 
 export const hashesPath = (dir: string) => join(recordsDir_of(dir), "approved-hashes.json");
 // recordsDir() takes the project root; the loader works from the graph dir, so derive it
-const recordsDir_of = (graphDirPath: string) => join(graphDirPath, "..", "graph-records");
+const recordsDir_of = (graphDirPath: string) => join(graphDirPath, "..", "records");
 
 export type LoadResult =
   | { ok: false; error: string }

@@ -6,9 +6,9 @@
 // `pi -e <repo>/ext/flow-graphs/index.ts` — NOT installed globally, no copying, no symlinks (sibling-import pitfall).
 //
 // Scratch setup (recreated every run, tmp/smoke-graph-rpc):
-//   .pi/graph-nodes/graph.json   the seed graph (inlined here; seed.ts is TS, this script is plain mjs)
-//   .pi/graph-nodes/pick-item.js / commit.js   no-op code nodes (scan forbids fs/child_process imports)
-//   .pi/graph-records/approved-hashes.json     hashes computed here = graph pre-approved, so `/graph run` works
+//   .pi/graph/nodes/graph.json   the seed graph (inlined here; seed.ts is TS, this script is plain mjs)
+//   .pi/graph/nodes/pick-item.js / commit.js   no-op code nodes (scan forbids fs/child_process imports)
+//   .pi/graph/records/approved-hashes.json     hashes computed here = graph pre-approved, so `/graph run` works
 //
 // Plays the user across the whole run:
 //   /graph run → approval nodes answered from APPROVALS ("|"-separated, last sticks; default ok/repeat)
@@ -29,8 +29,8 @@ const cwd = resolve("tmp/smoke-graph-rpc");
 
 // --- scratch setup --------------------------------------------------------------------------------------------
 rmSync(cwd, { recursive: true, force: true });
-mkdirSync(join(cwd, ".pi/graph-nodes"), { recursive: true });
-mkdirSync(join(cwd, ".pi/graph-records"), { recursive: true });
+mkdirSync(join(cwd, ".pi/graph/nodes"), { recursive: true });
+mkdirSync(join(cwd, ".pi/graph/records"), { recursive: true });
 const graph = {
   name: "flow",
   start: "plan",
@@ -63,9 +63,9 @@ const graph = {
   ],
 };
 const put = (rel, content) => writeFileSync(join(cwd, rel), content);
-put(".pi/graph-nodes/graph.json", JSON.stringify(graph, null, 2));
+put(".pi/graph/nodes/graph.json", JSON.stringify(graph, null, 2));
 put(
-  ".pi/graph-nodes/pick-item.js",
+  ".pi/graph/nodes/pick-item.js",
   `// e2e no-op: first visit picks an item (walk continues through implement/verify/commit and loops back
 // here); only after the loop has run (steps >= 6: plan, approval, pick, implement, verify, commit)
 // does it complete, so the e2e actually exercises every node type.
@@ -76,7 +76,7 @@ export async function run({ state }) {
 `,
 );
 put(
-  ".pi/graph-nodes/commit.js",
+  ".pi/graph/nodes/commit.js",
   `// e2e no-op commit: cannot touch git from node code (import scan forbids child_process).
 export async function run() {
   return { output: "committed", note: "e2e: commit skipped" };
@@ -84,9 +84,9 @@ export async function run() {
 `,
 );
 const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
-const graphDir = join(cwd, ".pi/graph-nodes");
+const graphDir = join(cwd, ".pi/graph/nodes");
 put(
-  ".pi/graph-records/approved-hashes.json",
+  ".pi/graph/records/approved-hashes.json",
   JSON.stringify(
     { files: { "graph.json": sha(join(graphDir, "graph.json")), "pick-item.js": sha(join(graphDir, "pick-item.js")), "commit.js": sha(join(graphDir, "commit.js")) } },
     null,
@@ -96,7 +96,7 @@ put(
 writeFileSync(join(cwd, "GOAL.txt"), goal + "\n");
 
 // --- run the session -------------------------------------------------------------------------------------------
-const runStatePath = join(cwd, ".pi/graph-records/run-state.json");
+const runStatePath = join(cwd, ".pi/graph/records/run-state.json");
 const readRun = () => {
   try {
     return JSON.parse(readFileSync(runStatePath, "utf8"));
@@ -231,9 +231,9 @@ async function finish(why) {
   const r = readRun();
   log(`FINISH: ${why} (ui requests: ${uiCount}, node_done calls: ${nodeDones}, run state: ${r ? `node=${r.node} steps=${r.steps} lastLabel=${r.lastLabel}` : "none"})`);
   pi.kill();
-  if (existsSync(join(cwd, ".pi/graph-records"))) {
+  if (existsSync(join(cwd, ".pi/graph/records"))) {
     for (const f of ["run-state.json", "pending-exit.json", "approved-hashes.json"]) {
-      const p = join(cwd, ".pi/graph-records", f);
+      const p = join(cwd, ".pi/graph/records", f);
       if (existsSync(p)) console.log(`records/${f}: ${readFileSync(p, "utf8").slice(0, 300)}`);
     }
   }

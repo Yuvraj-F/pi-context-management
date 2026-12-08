@@ -1,7 +1,7 @@
 /** Edit proposal flow, pure module (no ExtensionAPI imports): stage → validate → approve → apply.
  *
- * The agent never writes into .pi/graph-nodes/ (guarded). Instead:
- *   1. propose    — stageCopy() copies the editable layer to .pi/graph-nodes-staging/ (unguarded, agent-writable)
+ * The agent never writes into .pi/graph/nodes/ (guarded). Instead:
+ *   1. propose    — stageCopy() copies the editable layer to .pi/graph/staging/ (unguarded, agent-writable)
  *   2. edit       — the agent changes the staging copy with normal write/edit tools
  *   3. validate   — validateStaged() runs the graph validators + import scan over the staging copy (loadGraph)
  *   4. approve    — the user judges; applyStaged() swaps staging in atomically, records approval hashes and the EditRecord
@@ -12,7 +12,7 @@ import { loadGraph, graphDir, hashFile } from "./loader.ts";
 import { appendEdit, approve } from "./records.ts";
 import type { EditRecord, Issue } from "./types.ts";
 
-export const stagingDir = (project: string) => join(project, ".pi/graph-nodes-staging");
+export const stagingDir = (project: string) => join(project, ".pi/graph/staging");
 
 /** Stage 1: replace the staging copy with a fresh copy of the editable layer. */
 export function stageCopy(project: string): void {
@@ -33,7 +33,7 @@ export function validateStaged(project: string): { ok: boolean; error?: string; 
 }
 
 /** Stage 4: swap the validated staging copy in. Caller must have validated and gotten user approval.
- * Records approval hashes (from the loader) and appends the EditRecord to .pi/graph-records/edits.jsonl. */
+ * Records approval hashes (from the loader) and appends the EditRecord to .pi/graph/records/edits.jsonl. */
 export function applyStaged(project: string, edit: EditRecord): void {
   const live = graphDir(project);
   const staged = stagingDir(project);
@@ -43,8 +43,8 @@ export function applyStaged(project: string, edit: EditRecord): void {
   rmSync(live, { recursive: true, force: true });
   cpSync(staged, live, { recursive: true });
   rmSync(staged, { recursive: true, force: true });
-  approve(live, join(live, "..", "graph-records"), r.graph);
-  appendEdit(join(live, "..", "graph-records"), edit);
+  approve(live, join(live, "..", "records"), r.graph);
+  appendEdit(join(live, "..", "records"), edit);
 }
 
 /** Diff helper for the approval dialog: files that differ (or exist on one side only), by content hash. */

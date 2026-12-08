@@ -1,4 +1,4 @@
-/** Attempt records (SIM fields) + approved-content hashes, stored in .pi/graph-records/ — sibling of the editable layer. */
+/** Attempt records (SIM fields) + approved-content hashes, stored in .pi/graph/records/ — sibling of the editable layer. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hashFile } from "./loader.ts";

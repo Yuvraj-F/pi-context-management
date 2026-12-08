@@ -4,10 +4,10 @@
  * Layers:
  *   framework (src/*.ts)   pure modules: types, loader, validators, scan, records — no ExtensionAPI imports, tested with fakes
  *   adapter (index.ts)     pi wiring: commands, hooks, node wrapper, dialogs
- *   editable layer         <project>/.pi/graph-nodes/  — graph file + node code; agent-writable, never auto-loaded by pi
- *   records                <project>/.pi/graph-records/ — attempt records (SIM fields) + approved-content hashes
+ *   editable layer         <project>/.pi/graph/nodes/  — graph file + node code; agent-writable, never auto-loaded by pi
+ *   records                <project>/.pi/graph/records/ — attempt records (SIM fields) + approved-content hashes
  *
- * Safety model: everything in .pi/graph-nodes/ is agent-writable, so validation runs on LOAD (not only on edit) and the
+ * Safety model: everything in .pi/graph/nodes/ is agent-writable, so validation runs on LOAD (not only on edit) and the
  * loader refuses files whose content hash differs from the hashes recorded at approval time.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -39,7 +39,7 @@ const text = (t: string, extra: Record<string, unknown> = {}) => ({ content: [{ 
 
 export default function (pi: ExtensionAPI) {
   // Effects-based guard on the editable layer (see src/guard.ts): direct write/edit blocked,
-  // bash mutations snapshot-and-restored. Active only once .pi/graph-nodes/ exists.
+  // bash mutations snapshot-and-restored. Active only once .pi/graph/nodes/ exists.
   const pendingSnaps = new Map<string, Snap[]>(); // toolCallId -> snapshot of the guarded dirs
   pi.on("tool_call", async (event: any, ctx: any) => {
     if (!guardActive(ctx.cwd)) return undefined;
@@ -87,7 +87,7 @@ export default function (pi: ExtensionAPI) {
     name: "graph_edit_propose",
     label: "Graph Edit Propose",
     description:
-      "Propose an edit to the workflow graph. Stages a copy of the graph layer at .pi/graph-nodes-staging/ — make your changes THERE with normal write/edit tools (the live layer is write-protected), then call graph_edit_submit. Provide a falsifiable prediction: what will measurably improve after the next run.",
+      "Propose an edit to the workflow graph. Stages a copy of the graph layer at .pi/graph/staging/ — make your changes THERE with normal write/edit tools (the live layer is write-protected), then call graph_edit_submit. Provide a falsifiable prediction: what will measurably improve after the next run.",
     parameters: {
       type: "object",
       properties: {
@@ -138,7 +138,7 @@ export default function (pi: ExtensionAPI) {
         ...(v.issues.length ? [`Warnings: ${v.issues.map((i) => i.message).join("; ")}`] : []),
       ].join("\n");
       const yes = await ctx.ui.confirm("Apply this graph edit?", desc);
-      if (!yes) return text("User declined the edit. The staging copy remains at .pi/graph-nodes-staging/ — revise and resubmit, or graph_edit_propose again.");
+      if (!yes) return text("User declined the edit. The staging copy remains at .pi/graph/staging/ — revise and resubmit, or graph_edit_propose again.");
       applyStaged(ctx.cwd, e);
       stagedEdit = null;
       return text(`Edit applied and approved: the live graph now matches the staged copy (${changes.length} change${changes.length === 1 ? "" : "s"}); approval hashes recorded. Run /graph run to test the prediction.`);

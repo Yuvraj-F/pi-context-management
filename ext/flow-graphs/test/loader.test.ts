@@ -63,7 +63,7 @@ test("hash gate: none → approved after approve() → unapproved after a post-a
   assert.equal(hashState(dir), "none");
   const loaded = loadGraph(dir);
   assert.ok(loaded.ok);
-  approve(dir, join(project, ".pi/graph-records"), loaded.graph);
+  approve(dir, join(project, ".pi/graph/records"), loaded.graph);
   assert.equal(hashState(dir), "approved");
   put("pick-item.js", "export const pick = () => 2;\n");
   assert.equal(hashState(dir), "unapproved");

@@ -10,7 +10,7 @@ import { loadGraph } from "../src/loader.ts";
 
 const project = () => {
   const p = mkdtempSync(join(tmpdir(), "fg-edit-"));
-  mkdirSync(join(p, ".pi/graph-nodes"), { recursive: true });
+  mkdirSync(join(p, ".pi/graph/nodes"), { recursive: true });
   return p;
 };
 
@@ -25,8 +25,8 @@ const seedGraph = (p: string, extra: Record<string, unknown> = {}) => {
     edges: [{ from: "a", to: "end", label: "ok" }],
     ...extra,
   };
-  writeFileSync(join(p, ".pi/graph-nodes/graph.json"), JSON.stringify(graph, null, 2));
-  writeFileSync(join(p, ".pi/graph-nodes/end.ts"), "export function run() { return { output: \"\" }; }\n");
+  writeFileSync(join(p, ".pi/graph/nodes/graph.json"), JSON.stringify(graph, null, 2));
+  writeFileSync(join(p, ".pi/graph/nodes/end.ts"), "export function run() { return { output: \"\" }; }\n");
 };
 
 test("stageCopy copies the live layer; staging is a sibling, not the live dir", () => {
@@ -34,7 +34,7 @@ test("stageCopy copies the live layer; staging is a sibling, not the live dir", 
   seedGraph(p);
   stageCopy(p);
   assert.ok(existsSync(join(stagingDir(p), "graph.json")));
-  assert.ok(!stagingDir(p).startsWith(join(p, ".pi/graph-nodes") + "/"));
+  assert.ok(!stagingDir(p).startsWith(join(p, ".pi/graph/nodes") + "/"));
   rmSync(p, { recursive: true, force: true });
 });
 
@@ -75,14 +75,14 @@ test("applyStaged swaps staging in, records hashes and the edit; loadGraph says 
   applyStaged(p, edit);
 
   // live layer now renamed; staging gone
-  assert.equal(JSON.parse(readFileSync(join(p, ".pi/graph-nodes/graph.json"), "utf8")).name, "renamed");
+  assert.equal(JSON.parse(readFileSync(join(p, ".pi/graph/nodes/graph.json"), "utf8")).name, "renamed");
   assert.ok(!existsSync(stagingDir(p)));
   // loader: valid + hashes approved (applyStaged recorded them)
-  const r = loadGraph(join(p, ".pi/graph-nodes"));
+  const r = loadGraph(join(p, ".pi/graph/nodes"));
   assert.equal(r.ok, true, r.ok ? "" : r.error);
   assert.equal((r as any).hashState, "approved");
   // edit recorded
-  assert.deepEqual(readEdits(join(p, ".pi/graph-records")), [edit]);
+  assert.deepEqual(readEdits(join(p, ".pi/graph/records")), [edit]);
   rmSync(p, { recursive: true, force: true });
 });
 
@@ -95,7 +95,7 @@ test("applyStaged refuses an invalid staging copy without touching the live laye
   g.edges.push({ from: "a", to: "nope", label: "ok" });
   writeFileSync(gp, JSON.stringify(g, null, 2));
   assert.throws(() => applyStaged(p, { id: "e2", date: "d", rootCause: "", change: "", rationale: "", prediction: "" }));
-  assert.equal(JSON.parse(readFileSync(join(p, ".pi/graph-nodes/graph.json"), "utf8")).name, "test");
+  assert.equal(JSON.parse(readFileSync(join(p, ".pi/graph/nodes/graph.json"), "utf8")).name, "test");
   rmSync(p, { recursive: true, force: true });
 });
 

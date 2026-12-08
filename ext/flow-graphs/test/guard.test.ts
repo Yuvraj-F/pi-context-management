@@ -10,27 +10,27 @@ const tmp = () => mkdtempSync(join(tmpdir(), "fg-guard-"));
 test("guardActive/guardDirs: active only once the graph layer exists", () => {
   const p = tmp();
   assert.equal(guardActive(p), false);
-  mkdirSync(join(p, ".pi/graph-nodes"), { recursive: true });
+  mkdirSync(join(p, ".pi/graph/nodes"), { recursive: true });
   assert.equal(guardActive(p), true);
-  assert.deepEqual(guardDirs(p), [join(p, ".pi/graph-nodes"), join(p, ".pi/graph-records")]);
+  assert.deepEqual(guardDirs(p), [join(p, ".pi/graph/nodes"), join(p, ".pi/graph/records")]);
   rmSync(p, { recursive: true, force: true });
 });
 
 test("graphPathReason: blocks write/edit into guarded dirs, not elsewhere, not reads", () => {
   const p = tmp();
-  mkdirSync(join(p, ".pi/graph-nodes"), { recursive: true });
-  assert.ok(graphPathReason(p, join(p, ".pi/graph-nodes/graph.json")));
-  assert.ok(graphPathReason(p, join(p, ".pi/graph-nodes/nodes/a.ts")));
-  assert.ok(graphPathReason(p, join(p, ".pi/graph-records/approved-hashes.json")));
-  assert.ok(graphPathReason(p, "@" + join(p, ".pi/graph-nodes/graph.json"))); // @-prefixed read form
+  mkdirSync(join(p, ".pi/graph/nodes"), { recursive: true });
+  assert.ok(graphPathReason(p, join(p, ".pi/graph/nodes/graph.json")));
+  assert.ok(graphPathReason(p, join(p, ".pi/graph/nodes/nodes/a.ts")));
+  assert.ok(graphPathReason(p, join(p, ".pi/graph/records/approved-hashes.json")));
+  assert.ok(graphPathReason(p, "@" + join(p, ".pi/graph/nodes/graph.json"))); // @-prefixed read form
   assert.equal(graphPathReason(p, join(p, "src/other.ts")), null);
-  assert.equal(graphPathReason(p, join(p, ".pi/graph-nodesX/graph.json")), null); // prefix, not dir
+  assert.equal(graphPathReason(p, join(p, ".pi/graph/nodesX/graph.json")), null); // prefix, not dir
   rmSync(p, { recursive: true, force: true });
 });
 
 test("snap/changed/restore: revert modifications, additions, deletions, created dir", () => {
   const p = tmp();
-  const dir = join(p, ".pi/graph-nodes");
+  const dir = join(p, ".pi/graph/nodes");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "graph.json"), '{"a":1}');
   writeFileSync(join(dir, "n.ts"), "export const x = 1;");
@@ -74,7 +74,7 @@ test("snap/changed/restore: revert modifications, additions, deletions, created 
 
 test("snap: missing dir snapshots as null; restore(null) removes it", () => {
   const p = tmp();
-  const dir = join(p, ".pi/graph-records");
+  const dir = join(p, ".pi/graph/records");
   assert.equal(snap(dir), null);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "x.json"), "1");

@@ -5,7 +5,7 @@ export type NodeType = "llm" | "code" | "approval" | "user";
 export interface NodeDef {
   name: string;
   type: NodeType;
-  /** code nodes: file name relative to the graph dir (.pi/graph-nodes/) */
+  /** code nodes: file name relative to the graph dir (.pi/graph/nodes/) */
   file?: string;
   /** edge labels this node may leave by; every outgoing edge label must be declared here */
   outputs: string[];
@@ -38,7 +38,7 @@ export type GraphValidator = (graph: GraphFile, ctx: ValidationCtx) => Issue[];
 export type EditValidator = (record: EditRecord, ctx: ValidationCtx) => Issue[];
 
 export interface ValidationCtx {
-  /** absolute path of the editable layer (.pi/graph-nodes/) */
+  /** absolute path of the editable layer (.pi/graph/nodes/) */
   dir: string;
 }
 

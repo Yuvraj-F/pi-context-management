@@ -1,5 +1,5 @@
 /**
- * Effects-based guard for the editable layer: `.pi/graph-nodes/` and `.pi/graph-records/`.
+ * Effects-based guard for the editable layer: `.pi/graph/nodes/` and `.pi/graph/records/`.
  *
  * Regex guards over bash command text proved unreliable (false positives on grep/python/heredocs
  * mentioning a path; bypasses via quoting, cd, for-loops — the same lesson comfyagent learned), so
@@ -95,10 +95,10 @@ export const restore = (dir: string, before: Snap | null): string[] => {
 };
 
 /** Snapshot helper for a whole call: [before, after] of every guarded dir. */
-export const guardDirs = (project: string) => [join(project, ".pi/graph-nodes"), join(project, ".pi/graph-records")];
+export const guardDirs = (project: string) => [join(project, ".pi/graph/nodes"), join(project, ".pi/graph/records")];
 
 /** True when the guard should run at all: only once the graph layer exists. */
-export const guardActive = (project: string) => existsSync(join(project, ".pi/graph-nodes"));
+export const guardActive = (project: string) => existsSync(join(project, ".pi/graph/nodes"));
 
 /** Blocks direct write/edit into the guarded dirs; reads are free. */
 export const graphPathReason = (project: string, rawPath: string): string | null => {

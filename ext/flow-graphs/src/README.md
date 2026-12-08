@@ -12,4 +12,4 @@ graph format, status) lives in [the extension README](../README.md); this file i
 | `scan.ts` | Import scan of node code (`require`, dynamic `import`, `fs`/`net`/`child_process`, `eval`, …) |
 | `records.ts` | Attempt records (`records.jsonl`, SIM fields) + approval hashes (`approved-hashes.json`) |
 | `seed.ts` | Flow's plan→approval→implement loop as the first graph (also the test fixture) |
-| `guard.ts` | Effects-based guard: bash snapshot/restore + blocking writes into `.pi/graph-nodes|graph-records` |
+| `guard.ts` | Effects-based guard: bash snapshot/restore + blocking writes into `.pi/graph/nodes|graph/records` |
