@@ -141,7 +141,7 @@ const logStream = (kind, s) => {
   }
 };
 
-const pi = spawn("pi", ["--mode", "rpc", "--no-session", "-nc", "--model", model, "-e", join(repo, "index.ts")], { cwd, stdio: ["pipe", "pipe", "inherit"] });
+const pi = spawn("pi", ["--mode", "rpc", "--no-session", "-nc", "-ne", "--model", model, "-e", join(repo, "index.ts")], { cwd, stdio: ["pipe", "pipe", "inherit"] });
 pi.on("error", (err) => { console.error(`pi spawn error: ${err.message}`); process.exit(1); });
 pi.on("exit", (code, signal) => {
   if (!exiting) { console.error(`pi exited early (code=${code} signal=${signal}) after ${Math.round((Date.now() - t0) / 1000)}s`); process.exit(1); }
