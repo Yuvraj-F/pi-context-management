@@ -46,3 +46,13 @@ test("sessionRef: file, exclusive start, last id, count, stable content hash tha
   assert.equal(sessionRef("/s.jsonl", es, "c").toId, "c"); // empty span keeps the anchor
   assert.equal(sessionRef("/s.jsonl", es, "c").entries, 0);
 });
+
+test("lastTurnText: only text after the last user-side entry counts", async () => {
+  const { lastTurnText } = await import("../src/capture.ts");
+  const a = (id: string, text: string) => ({ id, type: "message", message: { role: "assistant", content: text } });
+  assert.equal(lastTurnText([{ id: "u", type: "message", message: { role: "user", content: "go" } }, a("a", "work done")]), "work done");
+  // a checkpoint exchange before an injected reply: nothing after the reply → null (caller falls back to the summary)
+  assert.equal(lastTurnText([a("a", "Nothing to store"), { id: "m", type: "custom_message" }]), null);
+  assert.equal(lastTurnText([a("a", "old"), { id: "m", type: "custom_message" }, a("b", "new")]), "new");
+  assert.equal(lastTurnText([a("a", "no user entries at all")]), "no user entries at all");
+});

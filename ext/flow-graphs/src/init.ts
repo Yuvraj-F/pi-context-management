@@ -15,5 +15,7 @@ export function installSeed(project: string): InitResult {
   writeFileSync(join(gdir, "graph.json"), `${JSON.stringify(seedGraph(), null, 2)}\n`);
   for (const [name, content] of Object.entries(seedNodeFiles)) writeFileSync(join(gdir, name), content);
   approve(gdir, recordsDir(project), seedGraph());
+  // harness state the agent must not commit: it changes on every node
+  writeFileSync(join(recordsDir(project), ".gitignore"), "run-state.json\npending-exit.json\n");
   return { ok: true, files };
 }

@@ -20,7 +20,7 @@ import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges, grap
 import { runEditValidators } from "./src/validators.ts";
 import { installSeed } from "./src/init.ts";
 import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./src/artifacts.ts";
-import { entriesSince, lastAssistantText, sessionRef, type EntryLike } from "./src/capture.ts";
+import { entriesSince, lastTurnText, sessionRef, type EntryLike } from "./src/capture.ts";
 import { appendRunRecord, readVersion } from "./src/records.ts";
 import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
@@ -290,7 +290,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   /** Drive the graph: perform the current node's action; loop over non-LLM nodes, pause on LLM (waits for node_done). */
-  async function drive(project: string, ctx: any) {
+  async function drive(project: string, ctx: any): Promise<string | undefined> {
     const loaded = loadGraph(graphDir(project));
     if (!loaded.ok || loaded.hashState !== "approved") return void ctx.ui.notify(`graph: cannot run (${loaded.ok ? "changes since approval — re-approve first" : loaded.error})`, "warning");
     const { graph } = loaded;
@@ -316,8 +316,7 @@ export default function (pi: ExtensionAPI) {
         t.message = a.message;
         run.trace.push(t);
         run.nodesExecuted.push(a.node.name);
-        pi.sendUserMessage(a.message, { deliverAs: "followUp" }); // agent is mid-settle: queue, don't send inline (inline throws "already processing")
-        return;
+        return a.message; // the caller delivers it: at settle as a boundary entry (see deliver), from /graph run as a message
       } else if (a.kind === "approval") {
         const shownInputs = renderInputs(a.node, state);
         label = await ctx.ui.select(shownInputs ? `${a.prompt}\n${shownInputs}` : a.prompt, a.node.outputs);
@@ -435,7 +434,7 @@ export default function (pi: ExtensionAPI) {
       graphHash: hashFile(join(graphDir(project), "graph.json")),
     } as RunState);
     openRun(project, loaded.graph.start);
-    void drive(project, ctx);
+    void drive(project, ctx).then((m) => m && pi.sendUserMessage(m, { deliverAs: "followUp" })); // idle session: no settle boundary to hook
   }
 
   /** LLM nodes exit through node_done: validated here, applied at the settle boundary (flow's stage_done pattern). */
@@ -479,7 +478,7 @@ export default function (pi: ExtensionAPI) {
       const startLeaf = state.nodeStartLeaf; // undefined = not recorded (e.g. pi reloaded mid-run): never guess a span
       if (output !== "ask" && output !== "choose") {
         const span = startLeaf === undefined ? [] : entriesSince(entries, startLeaf);
-        const values: Record<string, unknown> = { response: lastAssistantText(span) ?? summary, ...(rawArtifacts as Record<string, unknown> | undefined) };
+        const values: Record<string, unknown> = { response: lastTurnText(span) ?? summary, ...(rawArtifacts as Record<string, unknown> | undefined) };
         const rec = recordArtifacts(state, node, values);
         if (!rec.ok) return text(`Not recorded: ${rec.error}. Call node_done again with valid artifacts.`, { isError: true });
         const lacking = missingRequiredFor(loaded.graph, node.name, output, rec.state);
@@ -511,7 +510,16 @@ export default function (pi: ExtensionAPI) {
     else if (existsSync(pendingPath(project))) writeFileSync(pendingPath(project), "");
   };
 
-  pi.on("agent_before_settle", async (_event, ctx) => {
+  /** Hand the next node prompt to the agent from the settle boundary: appended as an entry with `continue: true`, so it IS
+   * the next request. A queued sendUserMessage(followUp) is wrong here: when the thinker's ledger (a user-role entry) is
+   * appended at settle, pi's continue() makes a plain request that does not drain the queue, so the agent takes a stray
+   * turn on the OLD node's context first and the prompt arrives one turn late (seen live in ~/projects/improve). */
+  const deliver = (event: any, content: string) => ({
+    entries: [...(event.entries ?? []), { type: "custom_message" as const, customType: "graph-node", content, display: true }],
+    continue: true,
+  });
+
+  pi.on("agent_before_settle", async (event: any, ctx: any) => {
     const project = ctx.cwd;
     const state = readRunState(project);
     let pending: { output: string; summary: string; options?: string[] } | null = null;
@@ -539,14 +547,12 @@ export default function (pi: ExtensionAPI) {
       if (answer == null) {
         // dismissed: re-prompt the node as-is so the agent can decide what to do without an answer
         writeRunState(project, { ...state, lastLabel: null });
-        pi.sendUserMessage(`Your node_done exit was "${pending.output}", but the user dismissed the prompt. Continue node "${from}" as best you can without an answer, or use "ask"/"choose" again.`, { deliverAs: "followUp" });
-        return;
+        return deliver(event, `Your node_done exit was "${pending.output}", but the user dismissed the prompt. Continue node "${from}" as best you can without an answer, or use "ask"/"choose" again.`);
       }
       const planned = planNode(loaded.graph, { ...state, lastLabel: null });
       const nodeMsg = planned.ok && planned.action.kind === "llm" ? planned.action.message : `Continue node "${from}".`;
       writeRunState(project, { ...state, lastLabel: null });
-      pi.sendUserMessage(`${nodeMsg}\n\nThe user was asked "${pending.summary}" and answered: ${answer}\nIncorporate this answer and continue the node, then call node_done again.`, { deliverAs: "followUp" });
-      return;
+      return deliver(event, `${nodeMsg}\n\nThe user was asked "${pending.summary}" and answered: ${answer}\nIncorporate this answer and continue the node, then call node_done again.`);
     }
     const r = advance(loaded.graph, { ...state, lastLabel: null }, pending.output);
     if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
@@ -558,6 +564,7 @@ export default function (pi: ExtensionAPI) {
       finishRun(project, r.state, { node: from, label: pending.output });
       return void ctx.ui.notify(`graph: ${r.note} (${r.state.steps} steps).`, "info");
     }
-    await drive(project, ctx);
+    const next = await drive(project, ctx);
+    if (next) return deliver(event, next);
   });
 }

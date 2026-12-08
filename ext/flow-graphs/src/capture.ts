@@ -39,6 +39,21 @@ export function lastAssistantText(entries: EntryLike[]): string | null {
   return null;
 }
 
+/** Final-answer text of the node's CURRENT turn: only entries after the last user-side entry (a user message or an
+ * injected custom message — the node prompt, the user's reply, a memory checkpoint) count, so text from before it
+ * (e.g. a checkpoint exchange after an earlier "ask") is never mistaken for this node's response. */
+export function lastTurnText(entries: EntryLike[]): string | null {
+  let from = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.type === "custom_message" || (e.type === "message" && e.message?.role === "user")) {
+      from = i + 1;
+      break;
+    }
+  }
+  return lastAssistantText(entries.slice(from));
+}
+
 export interface SessionRef {
   file: string;
   /** leaf entry id when the node started (exclusive); null = from the beginning of the session */

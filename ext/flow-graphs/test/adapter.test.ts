@@ -37,7 +37,19 @@ const ctx: any = {
   },
   sessionManager: { getLeafId: () => entries[entries.length - 1].id, getEntries: () => entries, getSessionFile: () => "/s/session.jsonl" },
 };
-const settle = async () => { for (const h of handlers.get("agent_before_settle") ?? []) await h({}, ctx); };
+/** Run the settle boundary like pi: handlers chain `entries`; a node prompt arrives as an appended graph-node entry + continue. */
+const settle = async () => {
+  let proposed: any[] = [];
+  let cont = false;
+  for (const h of handlers.get("agent_before_settle") ?? []) {
+    const r = await h({ entries: proposed }, ctx);
+    if (r?.entries) proposed = r.entries;
+    if (r?.continue) cont = true;
+  }
+  const msgs = proposed.filter((e) => e.type === "custom_message" && e.customType === "graph-node");
+  assert.equal(msgs.length > 0, cont, "a delivered node prompt must come with continue:true, and vice versa");
+  for (const m of msgs) { sent.push(m.content); entries.push({ id: `m${entries.length}`, type: "custom_message" }); }
+};
 const nodeDone = (params: any) => tools.get("node_done").execute("id", params, null, null, ctx);
 const readState = () => JSON.parse(readFileSync(join(recordsDir(project), "run-state.json"), "utf8"));
 
@@ -50,8 +62,11 @@ test("seed walk: artifacts, response capture, refused exit, session ref, run rec
   assert.equal(readState().nodeStartLeaf, "e0");
   assert.equal(readState().visits.plan, 1);
 
-  // the agent works: an assistant message with text lands in the session after the node started
+  // the node starts with an ask exit; a memory checkpoint exchange follows, then the user's reply and the real work.
+  // Text from before the user-side entries must not become the node's response.
   entries.push({ id: "e1", type: "message", message: { role: "user", content: sent[0] } });
+  entries.push({ id: "e1a", type: "message", message: { role: "assistant", content: [{ type: "text", text: "Nothing to store — ask only." }] } });
+  entries.push({ id: "e1b", type: "custom_message" });
   entries.push({ id: "e2", type: "message", message: { role: "assistant", content: [{ type: "text", text: "Plan: do A." }] } });
 
   // plan-approval needs plan.items: exit refused as a normal tool error
@@ -110,6 +125,11 @@ test("seed walk: artifacts, response capture, refused exit, session ref, run rec
   await doStep("Built B.", { output: "done", summary: "impl B" });
   await doStep("Committed B.", { output: "committed", summary: "commit B" });
   assert.equal(readState().node, "finish"); // pick-item: no items left
+  // reserved ask exit: the answer comes back into the SAME node as a delivered node prompt
+  assert.notEqual((await nodeDone({ output: "ask", summary: "which format?" })).isError, true);
+  await settle();
+  assert.equal(readState().node, "finish");
+  assert.match(sent[sent.length - 1], /node "finish"[\s\S]*answered: typed/);
   await doStep("All done.", { output: "done", summary: "finished" });
 
   const runs = readFileSync(join(recordsDir(project), "runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -120,7 +140,7 @@ test("seed walk: artifacts, response capture, refused exit, session ref, run rec
   assert.equal(plan.artifactsOut["plan.items"].visit, 1);
   assert.equal(plan.session.file, "/s/session.jsonl");
   assert.equal(plan.session.fromId, "e0");
-  assert.equal(plan.session.entries, 2);
+  assert.equal(plan.session.entries, 4);
   assert.equal(plan.session.toId, "e2");
   const picks = trace.filter((t: any) => t.node === "pick-item");
   assert.equal(picks.length, 3);
