@@ -50,6 +50,9 @@ test("load refuses: broken JSON, unreachable node, loop without approval, bad ed
   put("graph.json", JSON.stringify(seedGraph()));
   const nf = loadGraph(dir);
   assert.match(nf.ok === false ? nf.error : "", /missing|not valid|no graph|file .* is missing/);
+  // duplicate (from, label) edge: only the first would ever fire
+  const dup = bad((g) => { g.edges.push({ from: "verify", to: "finish", label: "ok" }); });
+  assert.match(dup.ok === false ? dup.error : "", /duplicate edge/);
   // dangerous import in node code
   const r2 = bad((g) => g, { "pick-item.js": "import fs from 'node:fs';\nexport const pick = () => fs;\n" });
   assert.match(r2.ok === false ? r2.error : "", /fs\/net\/child_process/);

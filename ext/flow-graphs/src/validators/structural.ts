@@ -13,8 +13,12 @@ export const structural: GraphValidator = (g: GraphFile): Issue[] => {
     if (!known.has(n.type)) out.push({ validator: "structure", severity: "error", message: `${n.name}: unknown type "${n.type}"` });
     if (!Array.isArray(n.outputs)) out.push({ validator: "structure", severity: "error", message: `${n.name}: outputs must be a list` });
   }
+  const seenEdges = new Set<string>();
   for (const [i, e] of g.edges.entries()) {
     if (!names.has(e.from) || !names.has(e.to)) out.push({ validator: "structure", severity: "error", message: `edge ${i}: ${e.from} → ${e.to} references an unknown node` });
+    const key = `${e.from}\u0000${e.label}`;
+    if (seenEdges.has(key)) out.push({ validator: "structure", severity: "error", message: `edge ${i}: duplicate edge ${e.from} —"${e.label}"→ ${e.to} (only the first would ever fire)` });
+    else seenEdges.add(key);
   }
   return out;
 };
