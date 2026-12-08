@@ -188,6 +188,8 @@ pi.stdout.on("data", (d) => {
         log(`notify: ${m.slice(0, 160)}`);
         if (/changes since approval|not approved yet/.test(m) && postAttempted) finish("HASH GATE REFUSED POST-EDIT RUN (expected)");
         if (/cannot run|refus/i.test(m) && postAttempted) finish(`unexpected refusal: ${m}`);
+        if (editStarted && editPhase === "proposing" && /INVALID|not submitted/.test(m))
+          finish("EDIT CYCLE FAILED: agent staged an invalid graph — the validation gate refused it (model-authoring quality, not a pipeline bug)");
       } else {
         log(`ui ${e.method}: cancelled`);
         send({ type: "extension_ui_response", id: e.id, cancelled: true });
