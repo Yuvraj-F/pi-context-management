@@ -93,7 +93,7 @@ const graphDir = join(cwd, ".pi/graph/nodes");
 put(
   ".pi/graph/records/approved-hashes.json",
   JSON.stringify(
-    { files: { "graph.json": sha(join(graphDir, "graph.json")), "pick-item.js": sha(join(graphDir, "pick-item.js")), "commit.js": sha(join(graphDir, "commit.js")) } },
+    { version: 1, files: { "graph.json": sha(join(graphDir, "graph.json")), "pick-item.js": sha(join(graphDir, "pick-item.js")), "commit.js": sha(join(graphDir, "commit.js")) } },
     null,
     2,
   ) + "\n",
