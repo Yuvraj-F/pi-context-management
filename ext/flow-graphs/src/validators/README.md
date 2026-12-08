@@ -10,7 +10,7 @@ The recipe (details in [the extension README](../../README.md#adding-a-validator
 
 | File | Checks |
 |---|---|
-| `structural.ts` | Known node types, single start, edges reference existing nodes/outputs |
+| `structural.ts` | Known node types, single start, edges reference existing nodes/outputs, no duplicate (from, label) edges |
 | `reachability.ts` | Every node reachable from `start` |
 | `loop-through-approval.ts` | Every cycle passes a human node (`approval`/`user`) — no unattended loops |
 | `outputs-match-edges.ts` | Declared node outputs match the labels of outgoing edges |
