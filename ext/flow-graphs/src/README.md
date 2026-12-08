@@ -5,11 +5,16 @@ graph format, status) lives in [the extension README](../README.md); this file i
 
 | File | What it does |
 |---|---|
-| `types.ts` | `Graph`, `Node`, `Edge`, `Issue`, `EditRecord` — the keep-forever contracts |
-| `loader.ts` | Parse `graph.json`, run validation, enforce the approval hash gate |
-| `validators.ts` | Validation runner: imports the registry lists from `validators/index.ts` and runs them. Never changes when validators are added |
+| `types.ts` | The contracts: `GraphFile`/`NodeDef` (incl. `prompt`, `inputs`, `inputsOptional`, `produces`, `context`), `Artifact`, `EditRecord` (+ `Prediction`), `RunRecord`, `NodeTrace`, `EvaluationRecord` (schema only), `Issue` |
+| `loader.ts` | Parse `graph.json`, run the graph validators + node-code scan, enforce the hash gate over every file in `nodes/`; `importApprovedNode` (read once, check against the approved hash, import from a `data:` URL) |
+| `engine.ts` | Pure walk: `startRun`, `advance` (declared labels only; a declared output with no edge ends the run), `planNode` (llm message incl. node prompt, rendered inputs and the reserved-escape line) |
+| `artifacts.ts` | Node data: namespaced `recordArtifacts` with step/visit provenance and a size cap, `resolveInputs`, `missingRequiredFor` (checks only the edge taken), `renderInputs`; llm/user nodes implicitly produce `response`. Not yet used by the adapter |
+| `capture.ts` | From pi session entries: `lastAssistantText` (skips tool-call-only messages), `entriesSince`, `sessionRef` (file, from/to ids, count, content hash). Not yet used by the adapter |
+| `validators.ts` | Validation runner: imports the lists from `validators/index.ts` and runs them with crash protection. Never changes when validators are added |
 | `validators/` | One file per validator; [adding a validator](validators/README.md) |
-| `scan.ts` | Import scan of node code (`require`, dynamic `import`, `fs`/`net`/`child_process`, `eval`, …) |
-| `records.ts` | Attempt records (`records.jsonl`, SIM fields) + approval hashes (`approved-hashes.json`) |
-| `seed.ts` | Flow's plan→approval→implement loop as the first graph (also the test fixture) |
-| `guard.ts` | Effects-based guard: bash snapshot/restore + blocking writes into `.pi/graph/nodes|graph/records` |
+| `scan.ts` | Node-code scan: module references only for `ALLOWED_MODULES` (empty), no computed specifiers, no `eval`/`new Function`/`globalThis`/`process` access |
+| `guard.ts` | Effects-based guard: writes into `.pi/graph/nodes|records` blocked; bash calls snapshot those dirs and any change is restored and reported |
+| `records.ts` | `runs.jsonl` (run records), `edits.jsonl`, `version.json` (monotonic), `approve()` (bumps the version, stores approval hashes) |
+| `editFlow.ts` | Stage → validate → apply: `stageCopy`, `validateStaged`, `stagingHashes`, `applyStaged` (verifies staging, rename-swap, version-stamps the edit), `graphDiff` (coverage ops), `stagedChanges` |
+| `init.ts` | `/graph init`: installs the seed graph and records the first approval; refuses to overwrite |
+| `seed.ts` | Flow's plan→approval→implement loop as the first graph (also the test fixture) and its stub node files |
