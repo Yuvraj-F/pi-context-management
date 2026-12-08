@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { loadGraph, graphDir, hashState } from "../src/loader.ts";
 import { approve } from "../src/records.ts";
 import { seedGraph } from "../src/seed.ts";
-import { runEditValidators } from "../src/validators.ts";
+import { runEditValidators } from "../src/validators/index.ts";
 
 const project = join(import.meta.dirname, "../../tmp-test-project");
 const dir = graphDir(project);
@@ -74,4 +74,18 @@ test("edit validators require prediction and rationale", () => {
   assert.deepEqual(runEditValidators(base as any, { dir: "/x" }), []);
   assert.match(runEditValidators({ ...base, prediction: "" } as any, { dir: "/x" })[0].message, /prediction/);
   assert.match(runEditValidators({ ...base, rationale: "" } as any, { dir: "/x" })[0].message, /rationale/);
+});
+
+import { graphValidators, editValidators } from "../src/validators/index.ts";
+import { structural } from "../src/validators/structural.ts";
+import { reachability } from "../src/validators/reachability.ts";
+import { loopThroughApproval } from "../src/validators/loop-through-approval.ts";
+import { outputsMatchEdges } from "../src/validators/outputs-match-edges.ts";
+import { nodeFilesExist } from "../src/validators/node-files-exist.ts";
+import { editPrediction } from "../src/validators/edit-prediction.ts";
+import { editRationale } from "../src/validators/edit-rationale.ts";
+
+test("registry holds exactly the expected validators (a dropped file shows up here)", () => {
+  assert.deepEqual(graphValidators, [structural, reachability, loopThroughApproval, outputsMatchEdges, nodeFilesExist]);
+  assert.deepEqual(editValidators, [editPrediction, editRationale]);
 });
