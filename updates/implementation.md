@@ -1,24 +1,32 @@
 # Implementation map (ext/flow-graphs/)
 
-Layout follows the agreed layering: `src/*.ts` pure modules (no ExtensionAPI imports, tested
-with fakes); `index.ts` is the only pi-facing adapter. Project state lives under one root:
-`.pi/graph/` with `nodes/` (editable layer), `staging/` (unguarded proposal copy), `records/`
-(engine-only).
+Layout (2026-12-10): `index.ts` is a ~105-line wiring-only entrypoint; the code is split into
+`src/core/` (pure framework — no ExtensionAPI imports, tested with fakes) and `src/adapter/`
+(the pi-facing layer: run-state I/O, the loop, settle boundary, guard, commands, tools).
+Project state lives under one root: `.pi/graph/` with `nodes/` (editable layer), `staging/`
+(unguarded proposal copy), `records/` (engine-only). Full architecture and known debts:
+`ext/flow-graphs/ARCHITECTURE.md`; module map: `ext/flow-graphs/src/README.md`.
 
 | File | What it does |
 |---|---|
-| `src/types.ts` | GraphFile/NodeDef/Edge, Issue, EditRecord (version, rootCauseId, structured `predictions[]`), RunRecord + NodeTrace, EvaluationRecord (schema only, deferred phase) |
-| `src/loader.ts` | The gate: every load parses + validates + hash-checks vs `records/approved-hashes.json`; refuses mismatches. `approve()` bumps a monotonic version counter |
-| `src/validators/` | One file per validator + registry lists in `index.ts` (identity test fails if a file is unregistered). structural, reachability, loop-through-approval, outputs-match-edges, node-files-exist + two edit validators |
-| `src/scan.ts` | Static scan of node code: fs/net/child_process imports, require/dynamic-import, eval, new Function, globalThis, process access |
-| `src/guard.ts` | Effects-based guard: write/edit blocked by path; bash calls snapshot `nodes/`+`records/` and any change is restored + reported in the tool result (regex-on-bash rejected, per comfyagent's lesson) |
-| `src/engine.ts` | Pure walk: startRun/advance/planNode. LLM nodes pause the run (message + node_done tool); sink outputs complete legally. `NodeDef.prompt` injected as "Node instructions" + standing "exit question if unclear" escape |
-| `src/records.ts` | runs.jsonl (RunRecord append/read), edits.jsonl, version.json, approve() → versioned approved-hashes |
-| `src/editFlow.ts` | stage → validate → user-approves → apply. `graphDiff()` derives coverage ops from the live↔staged diff (node add/remove/change incl. node-file hash; edge key includes `to` so retargets are visible) |
-| `src/init.ts` | `/graph init`: installs the seed graph + stub code nodes, records the first approval (this path didn't exist before — nothing could ever run a first graph) |
-| `src/seed.ts` | flow's plan→implement loop as the first graph; code nodes are named-`run()` stubs the agent is expected to replace via edit proposals |
-| `index.ts` | Adapter: guard hooks, graph_edit_propose/submit tools (approval dialog shows file changes + graph ops + SIM fields + per-metric predictions), `/graph init|run|stop`, node_done, settle-boundary advance, run-record accumulation |
-| `test/` | 30 unit tests (fakes) + e2e-rpc.mjs (real pi over RPC, plays the user, EDIT=1 improvement-cycle mode, POST=1 hash-gate probe) |
+| `src/core/types.ts` | GraphFile/NodeDef/Edge, Issue, EditRecord (version, rootCauseId, structured `predictions[]`), RunRecord + NodeTrace, EvaluationRecord (schema only, deferred phase) |
+| `src/core/loader.ts` | The gate: every load parses + validates + hash-checks vs `records/approved-hashes.json`; refuses mismatches. `approve()` bumps a monotonic version counter |
+| `src/core/validators/` (+ `validators.ts` runner) | One file per validator + registry lists in `validators/index.ts` (identity test fails if a file is unregistered). structural, reachability, loop-through-approval, outputs-match-edges, node-files-exist + edit validators incl. per-metric edit-prediction checks |
+| `src/core/scan.ts` | Static scan of node code: any module reference unless allowlisted (empty), computed specifiers, eval, Function, globalThis, process, `.constructor(...)` |
+| `src/core/engine.ts` | Pure walk: startRun/advance/planNode. LLM nodes pause the run (message + node_done tool); sink outputs complete legally. `NodeDef.prompt` injected as "Node instructions" + standing "exit question if unclear" escape |
+| `src/core/records.ts` | Completed runs derived from `run-end` events in `events.jsonl` (append-only, written as the run goes), edits.jsonl, version.json, approve() → versioned approved-hashes |
+| `src/core/editFlow.ts` | stage → validate → user-approves → apply. `graphDiff()` derives coverage ops from the live↔staged diff (node add/remove/change incl. node-file hash; edge key includes `to` so retargets are visible) |
+| `src/core/init.ts` + `seed.ts` | `/graph init`: installs the seed graph (flow's plan→implement loop; stub code nodes) + records the first approval; refuses overwrite |
+| `src/core/artifacts.ts` + `capture.ts` | Node data (recordArtifacts/resolveInputs, size cap) and session capture — tested, NOT yet wired into the adapter |
+| `src/core/collectors.ts` + `coverage.ts` | Pure per-run metric collectors (collectAll/metricsKnown) and coverage ops on edit records |
+| `src/adapter/guard.ts` | Effects-based guard: write/edit blocked on `nodes/`; bash snapshots `nodes/` only (`records/` exempt so the guard never reverts live run appends) — regex-on-bash rejected per comfyagent's lesson |
+| `src/adapter/runtime.ts` | run-state.json I/O, open-run accumulators, event helpers, finishRun record building (steers/asks stamping) |
+| `src/adapter/drive.ts` | The engine loop per node kind: llm (planNode + pause), code (approved bytes → worker_threads worker, timeout), user (reserved `ask`/`choose` escapes) |
+| `src/adapter/settle.ts` | Settle-boundary advance + followUp queue (arrives next turn) |
+| `src/adapter/commands/` + `commands.ts` | `/graph init|run|stop|resume|status` — registry pattern (one file per command) |
+| `src/adapter/tools/` | `graph_edit_propose`/`graph_edit_submit` (approval dialog shows file changes + graph ops + SIM fields + per-metric predictions), `node_done`, `graph_reference` |
+| `index.ts` | Wiring only: registers the above with pi (~105 lines) |
+| `test/` | 91 unit tests (fakes) + e2e-rpc.mjs (real pi over RPC, plays the user, EDIT=1 improvement-cycle mode, POST=1 hash-gate probe) |
 
 ## Deviations / refinements vs the earlier spec
 

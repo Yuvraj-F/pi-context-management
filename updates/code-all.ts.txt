@@ -1,5 +1,5 @@
 
-/* ==================== FILE: src/types.ts ==================== */
+/* ==================== FILE: src/core/types.ts ==================== */
 
 /** Core types. JSON graph format for the MVP (YAML deferred; format is not a keep-forever interface). */
 
@@ -183,7 +183,7 @@ export interface EvaluationRecord {
   verdicts: Array<{ metric: string; verdict: "held" | "failed" | "inconclusive"; note?: string }>;
 }
 
-/* ==================== FILE: src/loader.ts ==================== */
+/* ==================== FILE: src/core/loader.ts ==================== */
 
 /** Loader: parse + validate + hash-check the editable layer (.pi/graph/nodes/). Runs on every load, not only on edit. */
 import { createHash } from "node:crypto";
@@ -328,7 +328,7 @@ export async function importApprovedNode(dir: string, rel: string): Promise<Code
   }
 }
 
-/* ==================== FILE: src/code-worker.ts ==================== */
+/* ==================== FILE: src/core/code-worker.ts ==================== */
 
 /**
  * Code nodes run in a worker_threads Worker.
@@ -402,7 +402,7 @@ export function runCodeNode(src: string, rel: string, ctx: unknown, timeoutMs: n
   });
 }
 
-/* ==================== FILE: src/engine.ts ==================== */
+/* ==================== FILE: src/core/engine.ts ==================== */
 
 /**
  * Pure graph-walk engine: no pi imports, no I/O (tested with fakes, like flow's src/engine.ts).
@@ -551,7 +551,7 @@ export function planNode(graph: GraphFile, state: RunState): { ok: true; action:
   }
 }
 
-/* ==================== FILE: src/artifacts.ts ==================== */
+/* ==================== FILE: src/core/artifacts.ts ==================== */
 
 /** Artifacts: the data nodes pass to each other. Pure module (no pi imports, no I/O), tested with fakes.
  *
@@ -638,7 +638,7 @@ export function renderInputs(node: NodeDef, state: ArtifactState): string | null
   return lines.join("\n");
 }
 
-/* ==================== FILE: src/capture.ts ==================== */
+/* ==================== FILE: src/core/capture.ts ==================== */
 
 /** Capture an LLM node's natural output and trace reference from the pi session entries. Pure (entries in, data out),
  * tested with fake entries. The adapter records the session's leaf entry id when a node starts; at node_done the
@@ -719,7 +719,7 @@ export function sessionRef(file: string, entries: EntryLike[], fromId: string | 
   };
 }
 
-/* ==================== FILE: src/records.ts ==================== */
+/* ==================== FILE: src/core/records.ts ==================== */
 
 /** Run records + edit records + approved-content hashes, stored in .pi/graph/records/ — sibling of the editable layer.
  * Measurement design (README "Planned"): run records are facts only; the SIM "attempt" is the deferred evaluation record.
@@ -784,7 +784,7 @@ export function approve(graphDir: string, recordsDir: string, graph: GraphFile):
   return version;
 }
 
-/* ==================== FILE: src/coverage.ts ==================== */
+/* ==================== FILE: src/core/coverage.ts ==================== */
 
 /** Coverage: which earlier edits a run exercised (pure, no I/O — tested with fakes).
  *
@@ -852,7 +852,7 @@ export function coveredEditsFromEvents(edits: EditRecord[], events: RunEvent[]):
   return out;
 }
 
-/* ==================== FILE: src/events.ts ==================== */
+/* ==================== FILE: src/core/events.ts ==================== */
 
 /** Run event log: records/events.jsonl, one JSON line per event, appended AS THINGS HAPPEN.
  * Why: everything about a run lives in one append-only event stream (a run's completion is one `run-end`
@@ -893,7 +893,7 @@ export function unfinishedRuns(events: RunEvent[]): string[] {
   return order.filter((r) => open.has(r));
 }
 
-/* ==================== FILE: src/jsonl.ts ==================== */
+/* ==================== FILE: src/core/jsonl.ts ==================== */
 
 /** Shared JSON-lines I/O for the records directory (events.jsonl, edits.jsonl).
  * One implementation instead of the two that grew apart: append-only writes, and reads that tolerate
@@ -918,7 +918,7 @@ export function readJsonl<T>(path: string): T[] {
   });
 }
 
-/* ==================== FILE: src/collectors.ts ==================== */
+/* ==================== FILE: src/core/collectors.ts ==================== */
 
 /** Collectors: pure functions from per-run facts to metric observations. NO I/O inside a collector and
  * NO stored observations — they are EXECUTED ONLY WHEN A METRIC IS NEEDED (status request, edit
@@ -1029,14 +1029,14 @@ export function metricsKnown(collectors: Collector[] = defaultCollectors): Set<s
   return new Set(collectors.flatMap((c) => c.metrics));
 }
 
-/* ==================== FILE: src/reference.ts ==================== */
+/* ==================== FILE: src/core/reference.ts ==================== */
 
 /** The capability reference the agent reads (tool `graph_reference`) before proposing any improvement.
  * Now BUILT from the sources of truth (src/reference-gen.ts: node types/fields tables doc-tested against
  * types.ts, scan rules from scan.ts, caps from artifacts.ts) — see test/reference.test.ts. */
 export { GRAPH_REFERENCE } from "./reference-gen.ts";
 
-/* ==================== FILE: src/reference-gen.ts ==================== */
+/* ==================== FILE: src/core/reference-gen.ts ==================== */
 
 /** Builds the capability reference the agent reads (tool `graph_reference`) from the sources of truth:
  * the node-type union and NodeDef fields in types.ts (declared below as tables, doc-tested against the
@@ -1152,7 +1152,7 @@ export function buildGraphReference(): string {
 
 export const GRAPH_REFERENCE = buildGraphReference();
 
-/* ==================== FILE: src/scan.ts ==================== */
+/* ==================== FILE: src/core/scan.ts ==================== */
 
 /** Static scan (LINT, not a sandbox) of node code. Node code computes and returns labels.
  *
@@ -1219,415 +1219,7 @@ export function scanNodeFile(path: string): string[] {
   return out;
 }
 
-/* ==================== FILE: src/guard.ts ==================== */
-
-/**
- * Effects-based guard for the editable layer: `.pi/graph/nodes/`.
- *
- * Regex guards over bash command text proved unreliable (false positives on grep/python/heredocs
- * mentioning a path; bypasses via quoting, cd, for-loops — the same lesson comfyagent learned), so
- * we do not try to judge bash at all: when a bash call starts we snapshot the guarded dir, and
- * after it finishes we restore anything it changed. Read-only commands are never blocked; any
- * mutation, however made, is rolled back and reported in the tool result.
- *
- * `.pi/graph/records/` is deliberately NOT snapshotted: it is extension-owned and appended while
- * runs are live (events.jsonl, run-state.json, pending-exit.json, edits.jsonl) — snapshot/restore
- * would revert the extension's own writes and silently lose run records. It stays in the blocked
- * set for direct write/edit (cheap path check), but bash mutations there are allowed.
- *
- * Direct write/edit into the blocked dirs IS blocked (cheap, reliable — those tools carry a path).
- * The graph layer is changed only through the graph edit tools, which validate and record
- * approval hashes. Pure module: no ExtensionAPI imports, tested with fakes.
- */
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-
-export const SNAP_CAP = 5 * 1024 * 1024; // files up to 5 MB are restored in full; larger only reported
-
-export type Snap = Map<string, { hash: string; content: Buffer | null }>;
-
-const walkFiles = (dir: string, base = ""): string[] => {
-  const out: string[] = [];
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const e of entries) {
-    const rel = base ? `${base}/${e.name}` : e.name;
-    if (e.isDirectory()) out.push(...walkFiles(join(dir, e.name), rel));
-    else if (e.isFile()) out.push(rel);
-  }
-  return out;
-};
-
-export const snap = (dir: string): Snap | null => {
-  if (!existsSync(dir)) return null;
-  const m: Snap = new Map();
-  for (const rel of walkFiles(dir)) {
-    const buf = readFileSync(join(dir, rel));
-    m.set(rel, { hash: createHash("sha256").update(buf).digest("hex"), content: buf.length <= SNAP_CAP ? buf : null });
-  }
-  return m;
-};
-
-export const changed = (before: Snap, after: Snap) =>
-  before.size !== after.size || [...before].some(([k, v]) => after.get(k)?.hash !== v.hash);
-
-/** restore(dir, before) reverts dir to the snapshot; returns human-readable notes. */
-export const restore = (dir: string, before: Snap | null): string[] => {
-  const notes: string[] = [];
-  const after = snap(dir);
-  if (before === null) {
-    if (after !== null) {
-      rmSync(dir, { recursive: true, force: true });
-      notes.push(`removed created directory ${dir}`);
-    }
-    return notes;
-  }
-  if (after === null) {
-    // whole dir deleted
-    for (const [rel, old] of before) {
-      if (old.content) {
-        mkdirSync(dirname(join(dir, rel)), { recursive: true });
-        writeFileSync(join(dir, rel), old.content);
-        notes.push(`restored deleted ${rel}`);
-      } else notes.push(`NOT restored (>${SNAP_CAP} bytes, deleted): ${rel}`);
-    }
-    return notes;
-  }
-  for (const [rel, cur] of after) {
-    const old = before.get(rel);
-    if (!old) {
-      rmSync(join(dir, rel));
-      notes.push(`removed added file ${rel}`);
-    } else if (old.hash !== cur.hash) {
-      if (old.content) {
-        writeFileSync(join(dir, rel), old.content);
-        notes.push(`restored modified ${rel}`);
-      } else notes.push(`NOT restored (>${SNAP_CAP} bytes, modified): ${rel}`);
-    }
-  }
-  for (const [rel, old] of before) {
-    if (!after.has(rel)) {
-      if (old.content) {
-        mkdirSync(dirname(join(dir, rel)), { recursive: true });
-        writeFileSync(join(dir, rel), old.content);
-        notes.push(`restored deleted ${rel}`);
-      } else notes.push(`NOT restored (>${SNAP_CAP} bytes, deleted): ${rel}`);
-    }
-  }
-  return notes;
-};
-
-/** Snapshot/revert scope: the editable layer only — see the header on why records/ is exempt. */
-export const guardDirs = (project: string) => [join(project, ".pi/graph/nodes")];
-
-/** Direct write/edit is blocked into the editable layer AND the extension-owned records dir. */
-export const blockedDirs = (project: string) => [...guardDirs(project), join(project, ".pi/graph/records")];
-
-/** True when the guard should run at all: only once the graph layer exists. */
-export const guardActive = (project: string) => existsSync(join(project, ".pi/graph/nodes"));
-
-/** Blocks direct write/edit into the blocked dirs; reads are free. */
-export const graphPathReason = (project: string, rawPath: string): string | null => {
-  const p = resolve(project, String(rawPath ?? "").replace(/^@/, ""));
-  return blockedDirs(project).some((g) => p === g || p.startsWith(g + "/"))
-    ? "The graph layer is changed only through the graph edit tools (validated, approval hashes recorded); direct writes are blocked. Reading is fine."
-    : null;
-};
-
-/* ==================== FILE: src/runtime.ts ==================== */
-
-/** Shared runtime state for the graph extension: everything the commands, tools and event handlers
- * need that is not a pure graph operation (src/loader, src/engine). One module so the per-command
- * files stay single-purpose like the validators (see src/commands.ts / src/commands/). */
-import { execSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import type { RunState } from "./engine.ts";
-import { recordsDir, graphDir, hashFile } from "./loader.ts";
-import { appendEvent, readEvents, type RunEnd } from "./events.ts";
-import { readEdits, readVersion } from "./records.ts";
-import { coveredEditsForRun } from "./coverage.ts";
-import type { EditRecord, NodeTrace, RunRecord } from "./types.ts";
-
-/** Run state lives in the records dir: run-state.json. Absent or node=null → not running. */
-const runStatePath = (project: string) => join(recordsDir(project), "run-state.json");
-export const readRunState = (project: string): RunState | null => {
-  try {
-    const s = JSON.parse(readFileSync(runStatePath(project), "utf8")) as RunState;
-    return s.node ? s : null;
-  } catch {
-    return null;
-  }
-};
-export const writeRunState = (project: string, s: RunState | null) => {
-  if (!existsSync(recordsDir(project))) return;
-  writeFileSync(runStatePath(project), JSON.stringify(s ?? { node: null, startedAt: "", steps: 0, lastLabel: null }, null, 2));
-};
-
-/** Append a run event; logging must never break a run. */
-export const logEvent = (project: string, runId: string | undefined, type: string, data: Record<string, unknown> = {}) => {
-  if (!runId) return;
-  try {
-    appendEvent(recordsDir(project), runId, type, data);
-  } catch (e) {
-    console.error("[flow-graphs] writing events.jsonl failed:", (e as Error).message);
-  }
-};
-export const stoppedPath = (project: string) => join(recordsDir(project), "run-state.stopped.json");
-export const pendingPath = (project: string) => join(recordsDir(project), "pending-exit.json");
-export const writePending = (project: string, v: { output: string; summary: string } | null) => {
-  if (!existsSync(recordsDir(project))) return;
-  if (v) writeFileSync(pendingPath(project), JSON.stringify(v));
-  else if (existsSync(pendingPath(project))) writeFileSync(pendingPath(project), "");
-};
-
-/** Uniform tool/command result shape. */
-export const text = (t: string, extra: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text: t }], details: {}, ...extra });
-
-/** Run-record accumulation, keyed by project. Survives the settle boundary (module state); a session crash
- * mid-run loses the in-memory trace — the run record is only written on completion anyway. */
-export type OpenRun = { entry: string; rebuilt?: boolean; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string; version: number; edits?: EditRecord[]; coverageKey?: string };
-export const openRuns = new Map<string, OpenRun>();
-
-const gitHash = (project: string): string | undefined => {
-  try {
-    return execSync("git rev-parse HEAD", { cwd: project, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
-  } catch {
-    return undefined;
-  }
-};
-
-export const openRun = (project: string, entry?: string): OpenRun => {
-  if (!openRuns.has(project)) {
-    // rebuilding the accumulator while run-state shows an active run means pi reloaded mid-run:
-    // the trace so far is gone, so the eventual run record must be marked partial
-    const resumed = readRunState(project) != null && entry === undefined;
-    openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", rebuilt: resumed, trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project), version: (readRunState(project) as (RunState & { version?: number }) | null)?.version ?? 0 });
-  }
-  return openRuns.get(project)!;
-};
-
-/** Coverage AS THE RUN GOES: every time the covered-edit set changes, append a `coverage` event.
- * Mid-run consumers (and aborted runs — which never write a run record) get the facts from events. */
-export const logCoverage = (project: string, runId: string | undefined, run: OpenRun) => {
-  if (!runId) return;
-  try {
-    run.edits ??= readEdits(recordsDir(project));
-    const covered = coveredEditsForRun(run.edits, { version: run.version, nodesExecuted: run.nodesExecuted, edgesCrossed: run.edgesCrossed });
-    const key = JSON.stringify(covered ?? null);
-    if (key !== run.coverageKey) {
-      run.coverageKey = key;
-      logEvent(project, runId, "coverage", { covered: covered ?? [] });
-    }
-  } catch {
-    // coverage logging must never break a run
-  }
-};
-
-/** Interruption counts for the record, from the event log: the user's mid-node messages (steers) and
- * the agent's ask/choose consultations (asks) — collected here so the collectors stay pure functions. */
-const countInterventions = (project: string, runId: string | undefined): Pick<RunRecord, "steers" | "asks"> => {
-  let steers = 0;
-  let asks = 0;
-  for (const e of readEvents(recordsDir(project))) {
-    if (e.run !== runId) continue;
-    if (e.type === "intervention" && (e.kind as string) === "user-message") steers++;
-    else if (e.type === "node-ask") asks++;
-  }
-  return { steers, asks };
-};
-
-/** Write the run record when a run completes; clears the accumulator. Completion is ONE run-end event
- * and the whole record rides on it (no runs.jsonl); on record-building failure the event still goes out,
- * just without the record payload. */
-export function finishRun(project: string, state: RunState, exit: { node: string; label: string } | null) {
-  const run = openRuns.get(project);
-  openRuns.delete(project);
-  if (!run) {
-    logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
-    return;
-  }
-  let rec: RunRecord;
-  try {
-    rec = {
-      id: state.runId ?? `run-${Date.now()}`,
-      date: state.startedAt,
-      // captured at run start (run-state.json) — the run is attributed to the version it STARTED on,
-      // even if an edit was approved mid-run
-      version: (state as RunState & { version?: number }).version ?? readVersion(recordsDir(project)),
-      graphHash: (state as RunState & { graphHash?: string }).graphHash ?? (() => {
-        try {
-          return hashFile(join(graphDir(project), "graph.json"));
-        } catch {
-          return "";
-        }
-      })(),
-      entry: run.entry,
-      // pi reloaded mid-run: the trace was rebuilt from the current node, so this record is incomplete
-      partial: run.rebuilt || undefined,
-      exit,
-      steps: state.steps,
-      nodesExecuted: run.nodesExecuted,
-      edgesCrossed: run.edgesCrossed,
-      ...countInterventions(project, state.runId),
-      gitStart: run.gitStart,
-      gitEnd: gitHash(project),
-      trace: run.trace,
-    };
-    // measurement design: which earlier edits this run exercised (pure fn, computed here once per run)
-    rec.coveredEdits = coveredEditsForRun(readEdits(recordsDir(project)), rec);
-    logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps, record: rec });
-  } catch (e) {
-    // never let record-writing break the run completion or swallow the completion notify
-    logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
-    return void console.error("[flow-graphs] building the run record failed:", (e as Error).message);
-  }
-}
-
-
-/* ==================== FILE: src/drive.ts ==================== */
-
-/** Drive the graph: perform the current node's action; loop over non-LLM nodes, pause on LLM (waits for node_done). */
-import { loadGraph, graphDir, readApprovedNode } from "./loader.ts";
-import { advance, planNode, renderInputs, type RunState } from "./engine.ts";
-import { runCodeNode, DEFAULT_CODE_TIMEOUT_MS } from "./code-worker.ts";
-import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./artifacts.ts";
-import { readRunState, writeRunState, logEvent, openRun, logCoverage, finishRun } from "./runtime.ts";
-import type { NodeTrace } from "./types.ts";
-
-export async function drive(project: string, ctx: any): Promise<string | undefined> {
-  const loaded = loadGraph(graphDir(project));
-  if (!loaded.ok || loaded.hashState !== "approved") return void ctx.ui.notify(`graph: cannot run (${loaded.ok ? "changes since approval — re-approve first" : loaded.error})`, "warning");
-  const { graph } = loaded;
-  let state = readRunState(project);
-  if (!state) return void ctx.ui.notify("graph: no run in progress.", "info");
-  // every "run paused" notification is also logged: a paused run is unfinished, and the reason is the failure
-  const notify = (msg: string, level: string) => {
-    if (/paused/.test(msg)) logEvent(project, state?.runId, "run-paused", { node: state?.node, reason: msg.slice(0, 300) });
-    ctx.ui.notify(msg, level);
-  };
-  for (;;) {
-    state = enterNode(state); // bump the visit count: which visit of a node produced an artifact
-    logEvent(project, state.runId, "node-enter", { node: state.node, visit: state.visits?.[state.node ?? ""], step: state.steps });
-    const planned = planNode(graph, state);
-    if (!planned.ok) return void ctx.ui.notify(`graph: ${planned.error}`, "error");
-    const a = planned.action;
-    const run = openRun(project);
-    const enteredAt = new Date().toISOString();
-    let label: string | null = null;
-    const t: NodeTrace = { node: a.node.name, type: a.node.type, enteredAt };
-    let produced: Record<string, unknown> | undefined; // artifacts a non-llm node wrote this visit
-    const inputsNow = resolveInputs(a.node, state);
-    const seen = Object.fromEntries(Object.entries(inputsNow).filter(([, v]) => v != null));
-    if (Object.keys(seen).length) t.artifactsIn = seen as NodeTrace["artifactsIn"];
-    if (a.kind === "llm") {
-      // entries after this leaf id are the node's span (response capture + trace session reference)
-      state = { ...state, nodeStartLeaf: ctx.sessionManager?.getLeafId?.() ?? null };
-      writeRunState(project, state);
-      t.message = a.message;
-      run.trace.push(t);
-      run.nodesExecuted.push(a.node.name);
-      logCoverage(project, state.runId, run);
-      return a.message; // the caller delivers it: at settle as a boundary entry (see deliver), from /graph run as a message
-    } else if (a.kind === "approval") {
-      const shownInputs = renderInputs(a.node, state);
-      label = await ctx.ui.select(shownInputs ? `${a.prompt}\n${shownInputs}` : a.prompt, a.node.outputs);
-      if (label == null) return void notify("graph: paused — approval dismissed.", "warning");
-      t.human = { prompt: a.prompt, chosen: label };
-    } else if (a.kind === "user") {
-      const reply = await ctx.ui.input(a.prompt, "");
-      if (reply == null) return void notify("graph: paused — user input dismissed.", "warning");
-      label = a.node.outputs.length === 1 ? a.node.outputs[0] : await ctx.ui.select(`Node "${a.node.name}" — which exit?`, a.node.outputs);
-      if (label == null) return void notify("graph: paused.", "warning");
-      t.human = { prompt: a.prompt, chosen: label };
-      produced = { response: reply };
-    } else {
-      // code node: read its file once, check the bytes against the approved hash, and run() them in a
-      // worker_threads Worker (see src/code-worker.ts): a hung run() is terminate()d after the node's
-      // timeoutMs (default 10s) instead of freezing the whole run. Worker-per-call: no module-level
-      // state survives between calls, including across "ask" re-runs. NOT a security boundary.
-      const imp = readApprovedNode(graphDir(project), a.file);
-      if (!imp.ok) return void notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
-      const timeoutMs = typeof a.node.timeoutMs === "number" && a.node.timeoutMs > 0 ? a.node.timeoutMs : DEFAULT_CODE_TIMEOUT_MS;
-      try {
-        const call = (userAnswer: string | undefined) =>
-          runCodeNode(imp.src, a.file, { project, graph, state, userAnswer, inputs: inputsNow, node: a.node }, timeoutMs);
-        // reserved "ask" escape: run() may return { output: "ask", note: <question> } — the user is
-        // asked and the node re-runs with their answer in the context (max 3 asks per step visit)
-        let userAnswer: string | undefined;
-        let out: { output?: unknown; note?: unknown } | undefined;
-        for (let asks = 0; ; asks++) {
-          const r = await call(userAnswer);
-          if (!r.ok) return void notify(`graph: code node ${a.node.name} failed — ${r.error}; run paused.`, "error");
-          out = r.result as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
-          const kind = String(out?.output ?? "");
-          if ((kind !== "ask" && kind !== "choose") || asks >= 3) break;
-          const q = String(out?.note ?? "(no question given)");
-          let answer: string | null;
-          if (kind === "choose") {
-            const opts = Array.isArray(out?.options) ? (out!.options as unknown[]).map((o) => String(o)) : [];
-            if (!opts.length) { userAnswer = undefined; break; }
-            answer = await ctx.ui.select(`Graph "${graph.name}", code node "${a.node.name}" asks: ${q}`, opts);
-          } else {
-            answer = await ctx.ui.input(`Graph "${graph.name}", code node "${a.node.name}" asks: ${q}`, "");
-          }
-          if (answer == null) {
-            userAnswer = undefined; // dismissed — tell the node, and stop it asking again this visit
-            out = { output: kind, note: undefined };
-            break;
-          }
-          userAnswer = answer;
-        }
-        if (String(out?.output ?? "") === "ask" || String(out?.output ?? "") === "choose") {
-          t.human = { prompt: "ask (dismissed)", chosen: "(no answer)" };
-          run.trace.push(t);
-          return void notify(`graph: code node ${a.node.name} asked but the user dismissed it; run paused.`, "warning");
-        }
-        t.code = { result: out, userAnswer };
-        label = String(out?.output ?? "");
-        if (out?.artifacts != null) {
-          if (typeof out.artifacts !== "object" || Array.isArray(out.artifacts)) return void notify(`graph: code node ${a.node.name} returned \`artifacts\` that is not an object; run paused.`, "error");
-          produced = out.artifacts as Record<string, unknown>;
-        }
-        if (label === "ask") {
-          return void notify(`graph: code node ${a.node.name} still returned "ask" after 3 asks; run paused.`, "error");
-        }
-        if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${String(out.note)}`, "info");
-      } catch (e) {
-        return void notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
-      }
-    }
-    const from = state.node!;
-    const rec = recordArtifacts(state, a.node, produced);
-    if (!rec.ok) return void notify(`graph: ${rec.error}; run paused at "${state.node}".`, "error");
-    const lacking = missingRequiredFor(graph, from, label, rec.state);
-    if (lacking.length) return void notify(`graph: node "${from}" exited "${label}" but the next node needs missing artifact(s) ${lacking.join(", ")}; run paused.`, "error");
-    if (Object.keys(rec.written).length) t.artifactsOut = rec.written;
-    state = rec.state;
-    const r = advance(graph, state, label);
-    if (!r.ok) return void notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
-    t.output = label;
-    t.exitedAt = new Date().toISOString();
-    logEvent(project, state.runId, "node-exit", { node: from, label, to: r.state.node ?? "", step: r.state.steps, note: t.code ? String((t.code.result as any)?.note ?? "").slice(0, 200) : undefined });
-    run.trace.push(t);
-    if (!run.nodesExecuted.includes(a.node.name) || run.nodesExecuted[run.nodesExecuted.length - 1] !== a.node.name) run.nodesExecuted.push(a.node.name);
-    run.edgesCrossed.push({ from, label: label!, to: r.state.node ?? "" });
-    logCoverage(project, state.runId, run);
-    state = r.state;
-    writeRunState(project, state);
-    if (r.done) {
-      finishRun(project, state, { node: from, label: label! });
-      return void ctx.ui.notify(`graph: ${r.note} (${state.steps} steps).`, "info");
-    }
-  }
-}
-
-/* ==================== FILE: src/editFlow.ts ==================== */
+/* ==================== FILE: src/core/editFlow.ts ==================== */
 
 /** Edit proposal flow, pure module (no ExtensionAPI imports): stage → validate → approve → apply.
  *
@@ -1789,7 +1381,7 @@ const diffHashes = (a: Record<string, string>, b: Record<string, string>): strin
   return out.sort();
 };
 
-/* ==================== FILE: src/init.ts ==================== */
+/* ==================== FILE: src/core/init.ts ==================== */
 
 /** /graph init: install the seed graph as the first (approved) graph. Refuses to clobber an existing layer. */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -1813,7 +1405,7 @@ export function installSeed(project: string): InitResult {
   return { ok: true, files };
 }
 
-/* ==================== FILE: src/seed.ts ==================== */
+/* ==================== FILE: src/core/seed.ts ==================== */
 
 /** Seed graph: a working plan → approval → implement → verify → commit loop (also the validator test fixture).
  * Per item: pick-item (code) hands out the next item, implement (llm) builds it, verify (approval) shows the agent's
@@ -1882,7 +1474,7 @@ export const seedNodeFiles: Record<string, string> = {
     `}\n`,
 };
 
-/* ==================== FILE: src/validators.ts ==================== */
+/* ==================== FILE: src/core/validators.ts ==================== */
 
 /** Validation logic: runs the active validators listed in ./validators/index.ts over a graph or edit record.
  * Graph validators run on a copy after applying an edit (and on load); edit validators run on the record. */
@@ -1909,33 +1501,422 @@ export function runEditValidators(record: EditRecord, ctx: ValidationCtx): Issue
   });
 }
 
-/* ==================== FILE: src/commands.ts ==================== */
+/* ==================== FILE: src/adapter/guard.ts ==================== */
 
-/** The /graph command runner (validators pattern): common work — registration, project/ctx wiring and
- * dispatch — lives here once; each subcommand is one file in src/commands/ collected by that index. */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { commands } from "./commands/index.ts";
+/**
+ * Effects-based guard for the editable layer: `.pi/graph/nodes/`.
+ *
+ * Regex guards over bash command text proved unreliable (false positives on grep/python/heredocs
+ * mentioning a path; bypasses via quoting, cd, for-loops — the same lesson comfyagent learned), so
+ * we do not try to judge bash at all: when a bash call starts we snapshot the guarded dir, and
+ * after it finishes we restore anything it changed. Read-only commands are never blocked; any
+ * mutation, however made, is rolled back and reported in the tool result.
+ *
+ * `.pi/graph/records/` is deliberately NOT snapshotted: it is extension-owned and appended while
+ * runs are live (events.jsonl, run-state.json, pending-exit.json, edits.jsonl) — snapshot/restore
+ * would revert the extension's own writes and silently lose run records. It stays in the blocked
+ * set for direct write/edit (cheap path check), but bash mutations there are allowed.
+ *
+ * Direct write/edit into the blocked dirs IS blocked (cheap, reliable — those tools carry a path).
+ * The graph layer is changed only through the graph edit tools, which validate and record
+ * approval hashes. Pure module: no ExtensionAPI imports, tested with fakes.
+ */
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
-export function registerGraphCommand(pi: ExtensionAPI) {
-  pi.registerCommand("graph", {
-    description: "Graph: `/graph` status, `/graph init` (install + approve the seed graph), `/graph run` (approved graphs only), `/graph stop`, `/graph resume` (continue a stopped run).",
-    handler: (args: string, ctx: any) => {
-      const sub = args.trim();
-      const project = ctx.cwd;
-      const cmd = commands[sub] ?? commands.status; // unknown text falls back to status
-      return cmd(pi, project, ctx);
-    },
-  });
+export const SNAP_CAP = 5 * 1024 * 1024; // files up to 5 MB are restored in full; larger only reported
+
+export type Snap = Map<string, { hash: string; content: Buffer | null }>;
+
+const walkFiles = (dir: string, base = ""): string[] => {
+  const out: string[] = [];
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    const rel = base ? `${base}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...walkFiles(join(dir, e.name), rel));
+    else if (e.isFile()) out.push(rel);
+  }
+  return out;
+};
+
+export const snap = (dir: string): Snap | null => {
+  if (!existsSync(dir)) return null;
+  const m: Snap = new Map();
+  for (const rel of walkFiles(dir)) {
+    const buf = readFileSync(join(dir, rel));
+    m.set(rel, { hash: createHash("sha256").update(buf).digest("hex"), content: buf.length <= SNAP_CAP ? buf : null });
+  }
+  return m;
+};
+
+export const changed = (before: Snap, after: Snap) =>
+  before.size !== after.size || [...before].some(([k, v]) => after.get(k)?.hash !== v.hash);
+
+/** restore(dir, before) reverts dir to the snapshot; returns human-readable notes. */
+export const restore = (dir: string, before: Snap | null): string[] => {
+  const notes: string[] = [];
+  const after = snap(dir);
+  if (before === null) {
+    if (after !== null) {
+      rmSync(dir, { recursive: true, force: true });
+      notes.push(`removed created directory ${dir}`);
+    }
+    return notes;
+  }
+  if (after === null) {
+    // whole dir deleted
+    for (const [rel, old] of before) {
+      if (old.content) {
+        mkdirSync(dirname(join(dir, rel)), { recursive: true });
+        writeFileSync(join(dir, rel), old.content);
+        notes.push(`restored deleted ${rel}`);
+      } else notes.push(`NOT restored (>${SNAP_CAP} bytes, deleted): ${rel}`);
+    }
+    return notes;
+  }
+  for (const [rel, cur] of after) {
+    const old = before.get(rel);
+    if (!old) {
+      rmSync(join(dir, rel));
+      notes.push(`removed added file ${rel}`);
+    } else if (old.hash !== cur.hash) {
+      if (old.content) {
+        writeFileSync(join(dir, rel), old.content);
+        notes.push(`restored modified ${rel}`);
+      } else notes.push(`NOT restored (>${SNAP_CAP} bytes, modified): ${rel}`);
+    }
+  }
+  for (const [rel, old] of before) {
+    if (!after.has(rel)) {
+      if (old.content) {
+        mkdirSync(dirname(join(dir, rel)), { recursive: true });
+        writeFileSync(join(dir, rel), old.content);
+        notes.push(`restored deleted ${rel}`);
+      } else notes.push(`NOT restored (>${SNAP_CAP} bytes, deleted): ${rel}`);
+    }
+  }
+  return notes;
+};
+
+/** Snapshot/revert scope: the editable layer only — see the header on why records/ is exempt. */
+export const guardDirs = (project: string) => [join(project, ".pi/graph/nodes")];
+
+/** Direct write/edit is blocked into the editable layer AND the extension-owned records dir. */
+export const blockedDirs = (project: string) => [...guardDirs(project), join(project, ".pi/graph/records")];
+
+/** True when the guard should run at all: only once the graph layer exists. */
+export const guardActive = (project: string) => existsSync(join(project, ".pi/graph/nodes"));
+
+/** Blocks direct write/edit into the blocked dirs; reads are free. */
+export const graphPathReason = (project: string, rawPath: string): string | null => {
+  const p = resolve(project, String(rawPath ?? "").replace(/^@/, ""));
+  return blockedDirs(project).some((g) => p === g || p.startsWith(g + "/"))
+    ? "The graph layer is changed only through the graph edit tools (validated, approval hashes recorded); direct writes are blocked. Reading is fine."
+    : null;
+};
+
+/* ==================== FILE: src/adapter/runtime.ts ==================== */
+
+/** Shared runtime state for the graph extension: everything the commands, tools and event handlers
+ * need that is not a pure graph operation (src/loader, src/engine). One module so the per-command
+ * files stay single-purpose like the validators (see src/commands.ts / src/commands/). */
+import { execSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { RunState } from "../core/engine.ts";
+import { recordsDir, graphDir, hashFile } from "../core/loader.ts";
+import { appendEvent, readEvents, type RunEnd } from "../core/events.ts";
+import { readEdits, readVersion } from "../core/records.ts";
+import { coveredEditsForRun } from "../core/coverage.ts";
+import type { EditRecord, NodeTrace, RunRecord } from "../core/types.ts";
+
+/** Run state lives in the records dir: run-state.json. Absent or node=null → not running. */
+const runStatePath = (project: string) => join(recordsDir(project), "run-state.json");
+export const readRunState = (project: string): RunState | null => {
+  try {
+    const s = JSON.parse(readFileSync(runStatePath(project), "utf8")) as RunState;
+    return s.node ? s : null;
+  } catch {
+    return null;
+  }
+};
+export const writeRunState = (project: string, s: RunState | null) => {
+  if (!existsSync(recordsDir(project))) return;
+  writeFileSync(runStatePath(project), JSON.stringify(s ?? { node: null, startedAt: "", steps: 0, lastLabel: null }, null, 2));
+};
+
+/** Append a run event; logging must never break a run. */
+export const logEvent = (project: string, runId: string | undefined, type: string, data: Record<string, unknown> = {}) => {
+  if (!runId) return;
+  try {
+    appendEvent(recordsDir(project), runId, type, data);
+  } catch (e) {
+    console.error("[flow-graphs] writing events.jsonl failed:", (e as Error).message);
+  }
+};
+export const stoppedPath = (project: string) => join(recordsDir(project), "run-state.stopped.json");
+export const pendingPath = (project: string) => join(recordsDir(project), "pending-exit.json");
+export const writePending = (project: string, v: { output: string; summary: string } | null) => {
+  if (!existsSync(recordsDir(project))) return;
+  if (v) writeFileSync(pendingPath(project), JSON.stringify(v));
+  else if (existsSync(pendingPath(project))) writeFileSync(pendingPath(project), "");
+};
+
+/** Uniform tool/command result shape. */
+export const text = (t: string, extra: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text: t }], details: {}, ...extra });
+
+/** Run-record accumulation, keyed by project. Survives the settle boundary (module state); a session crash
+ * mid-run loses the in-memory trace — the run record is only written on completion anyway. */
+export type OpenRun = { entry: string; rebuilt?: boolean; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string; version: number; edits?: EditRecord[]; coverageKey?: string };
+export const openRuns = new Map<string, OpenRun>();
+
+const gitHash = (project: string): string | undefined => {
+  try {
+    return execSync("git rev-parse HEAD", { cwd: project, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  } catch {
+    return undefined;
+  }
+};
+
+export const openRun = (project: string, entry?: string): OpenRun => {
+  if (!openRuns.has(project)) {
+    // rebuilding the accumulator while run-state shows an active run means pi reloaded mid-run:
+    // the trace so far is gone, so the eventual run record must be marked partial
+    const resumed = readRunState(project) != null && entry === undefined;
+    openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", rebuilt: resumed, trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project), version: (readRunState(project) as (RunState & { version?: number }) | null)?.version ?? 0 });
+  }
+  return openRuns.get(project)!;
+};
+
+/** Coverage AS THE RUN GOES: every time the covered-edit set changes, append a `coverage` event.
+ * Mid-run consumers (and aborted runs — which never write a run record) get the facts from events. */
+export const logCoverage = (project: string, runId: string | undefined, run: OpenRun) => {
+  if (!runId) return;
+  try {
+    run.edits ??= readEdits(recordsDir(project));
+    const covered = coveredEditsForRun(run.edits, { version: run.version, nodesExecuted: run.nodesExecuted, edgesCrossed: run.edgesCrossed });
+    const key = JSON.stringify(covered ?? null);
+    if (key !== run.coverageKey) {
+      run.coverageKey = key;
+      logEvent(project, runId, "coverage", { covered: covered ?? [] });
+    }
+  } catch {
+    // coverage logging must never break a run
+  }
+};
+
+/** Interruption counts for the record, from the event log: the user's mid-node messages (steers) and
+ * the agent's ask/choose consultations (asks) — collected here so the collectors stay pure functions. */
+const countInterventions = (project: string, runId: string | undefined): Pick<RunRecord, "steers" | "asks"> => {
+  let steers = 0;
+  let asks = 0;
+  for (const e of readEvents(recordsDir(project))) {
+    if (e.run !== runId) continue;
+    if (e.type === "intervention" && (e.kind as string) === "user-message") steers++;
+    else if (e.type === "node-ask") asks++;
+  }
+  return { steers, asks };
+};
+
+/** Write the run record when a run completes; clears the accumulator. Completion is ONE run-end event
+ * and the whole record rides on it (no runs.jsonl); on record-building failure the event still goes out,
+ * just without the record payload. */
+export function finishRun(project: string, state: RunState, exit: { node: string; label: string } | null) {
+  const run = openRuns.get(project);
+  openRuns.delete(project);
+  if (!run) {
+    logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
+    return;
+  }
+  let rec: RunRecord;
+  try {
+    rec = {
+      id: state.runId ?? `run-${Date.now()}`,
+      date: state.startedAt,
+      // captured at run start (run-state.json) — the run is attributed to the version it STARTED on,
+      // even if an edit was approved mid-run
+      version: (state as RunState & { version?: number }).version ?? readVersion(recordsDir(project)),
+      graphHash: (state as RunState & { graphHash?: string }).graphHash ?? (() => {
+        try {
+          return hashFile(join(graphDir(project), "graph.json"));
+        } catch {
+          return "";
+        }
+      })(),
+      entry: run.entry,
+      // pi reloaded mid-run: the trace was rebuilt from the current node, so this record is incomplete
+      partial: run.rebuilt || undefined,
+      exit,
+      steps: state.steps,
+      nodesExecuted: run.nodesExecuted,
+      edgesCrossed: run.edgesCrossed,
+      ...countInterventions(project, state.runId),
+      gitStart: run.gitStart,
+      gitEnd: gitHash(project),
+      trace: run.trace,
+    };
+    // measurement design: which earlier edits this run exercised (pure fn, computed here once per run)
+    rec.coveredEdits = coveredEditsForRun(readEdits(recordsDir(project)), rec);
+    logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps, record: rec });
+  } catch (e) {
+    // never let record-writing break the run completion or swallow the completion notify
+    logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
+    return void console.error("[flow-graphs] building the run record failed:", (e as Error).message);
+  }
 }
 
-/* ==================== FILE: src/settle.ts ==================== */
+
+/* ==================== FILE: src/adapter/drive.ts ==================== */
+
+/** Drive the graph: perform the current node's action; loop over non-LLM nodes, pause on LLM (waits for node_done). */
+import { loadGraph, graphDir, readApprovedNode } from "../core/loader.ts";
+import { advance, planNode, renderInputs, type RunState } from "../core/engine.ts";
+import { runCodeNode, DEFAULT_CODE_TIMEOUT_MS } from "../core/code-worker.ts";
+import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "../core/artifacts.ts";
+import { readRunState, writeRunState, logEvent, openRun, logCoverage, finishRun } from "./runtime.ts";
+import type { NodeTrace } from "../core/types.ts";
+
+export async function drive(project: string, ctx: any): Promise<string | undefined> {
+  const loaded = loadGraph(graphDir(project));
+  if (!loaded.ok || loaded.hashState !== "approved") return void ctx.ui.notify(`graph: cannot run (${loaded.ok ? "changes since approval — re-approve first" : loaded.error})`, "warning");
+  const { graph } = loaded;
+  let state = readRunState(project);
+  if (!state) return void ctx.ui.notify("graph: no run in progress.", "info");
+  // every "run paused" notification is also logged: a paused run is unfinished, and the reason is the failure
+  const notify = (msg: string, level: string) => {
+    if (/paused/.test(msg)) logEvent(project, state?.runId, "run-paused", { node: state?.node, reason: msg.slice(0, 300) });
+    ctx.ui.notify(msg, level);
+  };
+  for (;;) {
+    state = enterNode(state); // bump the visit count: which visit of a node produced an artifact
+    logEvent(project, state.runId, "node-enter", { node: state.node, visit: state.visits?.[state.node ?? ""], step: state.steps });
+    const planned = planNode(graph, state);
+    if (!planned.ok) return void ctx.ui.notify(`graph: ${planned.error}`, "error");
+    const a = planned.action;
+    const run = openRun(project);
+    const enteredAt = new Date().toISOString();
+    let label: string | null = null;
+    const t: NodeTrace = { node: a.node.name, type: a.node.type, enteredAt };
+    let produced: Record<string, unknown> | undefined; // artifacts a non-llm node wrote this visit
+    const inputsNow = resolveInputs(a.node, state);
+    const seen = Object.fromEntries(Object.entries(inputsNow).filter(([, v]) => v != null));
+    if (Object.keys(seen).length) t.artifactsIn = seen as NodeTrace["artifactsIn"];
+    if (a.kind === "llm") {
+      // entries after this leaf id are the node's span (response capture + trace session reference)
+      state = { ...state, nodeStartLeaf: ctx.sessionManager?.getLeafId?.() ?? null };
+      writeRunState(project, state);
+      t.message = a.message;
+      run.trace.push(t);
+      run.nodesExecuted.push(a.node.name);
+      logCoverage(project, state.runId, run);
+      return a.message; // the caller delivers it: at settle as a boundary entry (see deliver), from /graph run as a message
+    } else if (a.kind === "approval") {
+      const shownInputs = renderInputs(a.node, state);
+      label = await ctx.ui.select(shownInputs ? `${a.prompt}\n${shownInputs}` : a.prompt, a.node.outputs);
+      if (label == null) return void notify("graph: paused — approval dismissed.", "warning");
+      t.human = { prompt: a.prompt, chosen: label };
+    } else if (a.kind === "user") {
+      const reply = await ctx.ui.input(a.prompt, "");
+      if (reply == null) return void notify("graph: paused — user input dismissed.", "warning");
+      label = a.node.outputs.length === 1 ? a.node.outputs[0] : await ctx.ui.select(`Node "${a.node.name}" — which exit?`, a.node.outputs);
+      if (label == null) return void notify("graph: paused.", "warning");
+      t.human = { prompt: a.prompt, chosen: label };
+      produced = { response: reply };
+    } else {
+      // code node: read its file once, check the bytes against the approved hash, and run() them in a
+      // worker_threads Worker (see src/code-worker.ts): a hung run() is terminate()d after the node's
+      // timeoutMs (default 10s) instead of freezing the whole run. Worker-per-call: no module-level
+      // state survives between calls, including across "ask" re-runs. NOT a security boundary.
+      const imp = readApprovedNode(graphDir(project), a.file);
+      if (!imp.ok) return void notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
+      const timeoutMs = typeof a.node.timeoutMs === "number" && a.node.timeoutMs > 0 ? a.node.timeoutMs : DEFAULT_CODE_TIMEOUT_MS;
+      try {
+        const call = (userAnswer: string | undefined) =>
+          runCodeNode(imp.src, a.file, { project, graph, state, userAnswer, inputs: inputsNow, node: a.node }, timeoutMs);
+        // reserved "ask" escape: run() may return { output: "ask", note: <question> } — the user is
+        // asked and the node re-runs with their answer in the context (max 3 asks per step visit)
+        let userAnswer: string | undefined;
+        let out: { output?: unknown; note?: unknown } | undefined;
+        for (let asks = 0; ; asks++) {
+          const r = await call(userAnswer);
+          if (!r.ok) return void notify(`graph: code node ${a.node.name} failed — ${r.error}; run paused.`, "error");
+          out = r.result as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
+          const kind = String(out?.output ?? "");
+          if ((kind !== "ask" && kind !== "choose") || asks >= 3) break;
+          const q = String(out?.note ?? "(no question given)");
+          let answer: string | null;
+          if (kind === "choose") {
+            const opts = Array.isArray(out?.options) ? (out!.options as unknown[]).map((o) => String(o)) : [];
+            if (!opts.length) { userAnswer = undefined; break; }
+            answer = await ctx.ui.select(`Graph "${graph.name}", code node "${a.node.name}" asks: ${q}`, opts);
+          } else {
+            answer = await ctx.ui.input(`Graph "${graph.name}", code node "${a.node.name}" asks: ${q}`, "");
+          }
+          if (answer == null) {
+            userAnswer = undefined; // dismissed — tell the node, and stop it asking again this visit
+            out = { output: kind, note: undefined };
+            break;
+          }
+          userAnswer = answer;
+        }
+        if (String(out?.output ?? "") === "ask" || String(out?.output ?? "") === "choose") {
+          t.human = { prompt: "ask (dismissed)", chosen: "(no answer)" };
+          run.trace.push(t);
+          return void notify(`graph: code node ${a.node.name} asked but the user dismissed it; run paused.`, "warning");
+        }
+        t.code = { result: out, userAnswer };
+        label = String(out?.output ?? "");
+        if (out?.artifacts != null) {
+          if (typeof out.artifacts !== "object" || Array.isArray(out.artifacts)) return void notify(`graph: code node ${a.node.name} returned \`artifacts\` that is not an object; run paused.`, "error");
+          produced = out.artifacts as Record<string, unknown>;
+        }
+        if (label === "ask") {
+          return void notify(`graph: code node ${a.node.name} still returned "ask" after 3 asks; run paused.`, "error");
+        }
+        if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${String(out.note)}`, "info");
+      } catch (e) {
+        return void notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
+      }
+    }
+    const from = state.node!;
+    const rec = recordArtifacts(state, a.node, produced);
+    if (!rec.ok) return void notify(`graph: ${rec.error}; run paused at "${state.node}".`, "error");
+    const lacking = missingRequiredFor(graph, from, label, rec.state);
+    if (lacking.length) return void notify(`graph: node "${from}" exited "${label}" but the next node needs missing artifact(s) ${lacking.join(", ")}; run paused.`, "error");
+    if (Object.keys(rec.written).length) t.artifactsOut = rec.written;
+    state = rec.state;
+    const r = advance(graph, state, label);
+    if (!r.ok) return void notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
+    t.output = label;
+    t.exitedAt = new Date().toISOString();
+    logEvent(project, state.runId, "node-exit", { node: from, label, to: r.state.node ?? "", step: r.state.steps, note: t.code ? String((t.code.result as any)?.note ?? "").slice(0, 200) : undefined });
+    run.trace.push(t);
+    if (!run.nodesExecuted.includes(a.node.name) || run.nodesExecuted[run.nodesExecuted.length - 1] !== a.node.name) run.nodesExecuted.push(a.node.name);
+    run.edgesCrossed.push({ from, label: label!, to: r.state.node ?? "" });
+    logCoverage(project, state.runId, run);
+    state = r.state;
+    writeRunState(project, state);
+    if (r.done) {
+      finishRun(project, state, { node: from, label: label! });
+      return void ctx.ui.notify(`graph: ${r.note} (${state.steps} steps).`, "info");
+    }
+  }
+}
+
+/* ==================== FILE: src/adapter/settle.ts ==================== */
 
 /** The settle-boundary handler: applies the exit node_done stashed, then hands the next node prompt to
  * the agent. Also implements the reserved "ask"/"choose" escapes (involve the user, re-enter the node). */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
-import { graphDir, loadGraph } from "./loader.ts";
-import { advance, planNode } from "./engine.ts";
+import { graphDir, loadGraph } from "../core/loader.ts";
+import { advance, planNode } from "../core/engine.ts";
 import { readRunState, writeRunState, logEvent, pendingPath, openRun, logCoverage, finishRun, writePending } from "./runtime.ts";
 import { drive } from "./drive.ts";
 
@@ -2009,6 +1990,25 @@ export function registerSettle(pi: ExtensionAPI) {
 }
 
 
+/* ==================== FILE: src/adapter/commands.ts ==================== */
+
+/** The /graph command runner (validators pattern): common work — registration, project/ctx wiring and
+ * dispatch — lives here once; each subcommand is one file in src/commands/ collected by that index. */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { commands } from "./commands/index.ts";
+
+export function registerGraphCommand(pi: ExtensionAPI) {
+  pi.registerCommand("graph", {
+    description: "Graph: `/graph` status, `/graph init` (install + approve the seed graph), `/graph run` (approved graphs only), `/graph stop`, `/graph resume` (continue a stopped run).",
+    handler: (args: string, ctx: any) => {
+      const sub = args.trim();
+      const project = ctx.cwd;
+      const cmd = commands[sub] ?? commands.status; // unknown text falls back to status
+      return cmd(pi, project, ctx);
+    },
+  });
+}
+
 /* ==================== FILE: index.ts (the pi adapter) ==================== */
 
 /** flow-graphs extension entry point: wires the event handlers (graph-layer guard, intervention logging)
@@ -2016,13 +2016,13 @@ export function registerSettle(pi: ExtensionAPI) {
  * (registry pattern, like validators), the engine loop in src/drive.ts, shared runtime state in
  * src/runtime.ts, the settle boundary in src/settle.ts, tools in src/tools/. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { graphPathReason, guardActive, guardDirs, snap, restore, changed, type Snap } from "./src/guard.ts";
-import { readRunState, logEvent } from "./src/runtime.ts";
-import { registerGraphCommand } from "./src/commands.ts";
-import { registerGraphEditTools } from "./src/tools/graph-edit.ts";
-import { registerReferenceTool } from "./src/tools/reference.ts";
-import { registerNodeDoneTool } from "./src/tools/node-done.ts";
-import { registerSettle } from "./src/settle.ts";
+import { graphPathReason, guardActive, guardDirs, snap, restore, changed, type Snap } from "./src/adapter/guard.ts";
+import { readRunState, logEvent } from "./src/adapter/runtime.ts";
+import { registerGraphCommand } from "./src/adapter/commands.ts";
+import { registerGraphEditTools } from "./src/adapter/tools/graph-edit.ts";
+import { registerReferenceTool } from "./src/adapter/tools/reference.ts";
+import { registerNodeDoneTool } from "./src/adapter/tools/node-done.ts";
+import { registerSettle } from "./src/adapter/settle.ts";
 
 export default function (pi: ExtensionAPI) {
   // Effects-based guard on the editable layer (see src/guard.ts): direct write/edit blocked,
@@ -2492,7 +2492,7 @@ export const editValidators: EditValidator[] = [
 /* ---------- commands/init.ts ---------- */
 
 /** `/graph init`: install the seed graph and record its approval, so it can run immediately. */
-import { installSeed } from "../init.ts";
+import { installSeed } from "../../core/init.ts";
 
 export async function initCommand(_pi: unknown, project: string, ctx: any) {
   const yes = await ctx.ui.confirm(
@@ -2510,8 +2510,8 @@ export async function initCommand(_pi: unknown, project: string, ctx: any) {
 /** `/graph resume`: continue the run `/graph stop` set aside, from the node it stopped at. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import { graphDir, loadGraph } from "../loader.ts";
-import { nodeOf, type RunState } from "../engine.ts";
+import { graphDir, loadGraph } from "../../core/loader.ts";
+import { nodeOf, type RunState } from "../../core/engine.ts";
 import { readRunState, writeRunState, logEvent, stoppedPath, writePending, openRun } from "../runtime.ts";
 import { drive } from "../drive.ts";
 
@@ -2542,10 +2542,10 @@ export function resumeCommand(pi: ExtensionAPI, project: string, ctx: any) {
 /** `/graph run`: approved graph + fresh run state, then drive. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
-import { startRun, type RunState } from "../engine.ts";
-import { graphDir, recordsDir, loadGraph, hashFile } from "../loader.ts";
-import { readEvents, unfinishedRuns, type RunEnd } from "../events.ts";
-import { readVersion } from "../records.ts";
+import { startRun, type RunState } from "../../core/engine.ts";
+import { graphDir, recordsDir, loadGraph, hashFile } from "../../core/loader.ts";
+import { readEvents, unfinishedRuns, type RunEnd } from "../../core/events.ts";
+import { readVersion } from "../../core/records.ts";
 import { readRunState, writeRunState, logEvent, openRun } from "../runtime.ts";
 import { drive } from "../drive.ts";
 
@@ -2576,7 +2576,7 @@ export function runCommand(pi: ExtensionAPI, project: string, ctx: any) {
 /* ---------- commands/status.ts ---------- */
 
 /** `/graph` (no subcommand): status — graph shape, approval state, run state. */
-import { graphDir, recordsDir, loadGraph } from "../loader.ts";
+import { graphDir, recordsDir, loadGraph } from "../../core/loader.ts";
 import { readRunState } from "../runtime.ts";
 
 export function statusCommand(_pi: unknown, project: string, ctx: any) {
@@ -2600,9 +2600,9 @@ export function statusCommand(_pi: unknown, project: string, ctx: any) {
 
 /** `/graph stop`: park the current run at its node (`/graph resume` continues it); the run is recorded as stopped. */
 import { existsSync, writeFileSync } from "node:fs";
-import { recordsDir } from "../loader.ts";
+import { recordsDir } from "../../core/loader.ts";
 import { readRunState, writeRunState, logEvent, stoppedPath, openRuns, writePending } from "../runtime.ts";
-import type { RunEnd } from "../events.ts";
+import type { RunEnd } from "../../core/events.ts";
 
 export function stopCommand(_pi: unknown, project: string, ctx: any) {
   const cur = readRunState(project);
@@ -2644,11 +2644,11 @@ export const commands: Record<string, GraphCommand> = {
  * copy, ask the user, apply). They share one module-level `stagedEdit` — a re-propose re-stages. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
-import { graphDir } from "../loader.ts";
-import { stageCopy, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes, stagingDir } from "../editFlow.ts";
-import { runEditValidators } from "../validators.ts";
+import { graphDir } from "../../core/loader.ts";
+import { stageCopy, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes, stagingDir } from "../../core/editFlow.ts";
+import { runEditValidators } from "../../core/validators.ts";
 import { readRunState, text } from "../runtime.ts";
-import type { EditRecord, Prediction } from "../types.ts";
+import type { EditRecord, Prediction } from "../../core/types.ts";
 
 export function registerGraphEditTools(pi: ExtensionAPI) {
   let stagedEdit: EditRecord | null = null;
@@ -2773,12 +2773,12 @@ export function registerGraphEditTools(pi: ExtensionAPI) {
 /** node_done: how an LLM node exits. Validated here; the chosen exit is stashed (pending-exit.json)
  * and applied at the settle boundary (src/settle.ts). */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { graphDir, loadGraph } from "../loader.ts";
-import { checkOutput, nodeOf, type RunState } from "../engine.ts";
-import { missingRequiredFor, recordArtifacts } from "../artifacts.ts";
-import { entriesSince, lastTurnText, sessionRef, type EntryLike } from "../capture.ts";
+import { graphDir, loadGraph } from "../../core/loader.ts";
+import { checkOutput, nodeOf, type RunState } from "../../core/engine.ts";
+import { missingRequiredFor, recordArtifacts } from "../../core/artifacts.ts";
+import { entriesSince, lastTurnText, sessionRef, type EntryLike } from "../../core/capture.ts";
 import { readRunState, writeRunState, text, openRun, writePending } from "../runtime.ts";
-import type { NodeTrace } from "../types.ts";
+import type { NodeTrace } from "../../core/types.ts";
 
 export function registerNodeDoneTool(pi: ExtensionAPI) {
   pi.registerTool({
@@ -2851,7 +2851,7 @@ export function registerNodeDoneTool(pi: ExtensionAPI) {
 
 /** graph_reference: the capability reference (generated once at build time, see src/reference-gen.ts). */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { GRAPH_REFERENCE } from "../reference.ts";
+import { GRAPH_REFERENCE } from "../../core/reference.ts";
 import { text } from "../runtime.ts";
 
 export function registerReferenceTool(pi: ExtensionAPI) {
