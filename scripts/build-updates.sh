@@ -10,8 +10,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ext=ext/flow-graphs
 out="${1:-updates/code-all.ts.txt}"
 
-src_order=(types loader code-worker engine artifacts capture records coverage events jsonl collectors reference reference-gen scan guard editFlow init seed validators)
+src_order=(types loader code-worker engine artifacts capture records coverage events jsonl collectors reference reference-gen scan guard runtime drive editFlow init seed validators commands settle)
 validator_files=$(cd "$ext/src/validators" && ls *.ts | grep -vx 'index.ts' | grep -vx 'util.ts' | sort)
+command_files=$(cd "$ext/src/commands" && ls *.ts | grep -vx 'index.ts' | sort)
+tool_files=$(cd "$ext/src/tools" && ls *.ts | sort)
 
 # every source file must be accounted for
 listed=" ${src_order[*]/%/.ts} "
@@ -34,6 +36,15 @@ mkdir -p "$(dirname "$out")"
   for b in util.ts $validator_files index.ts; do
     printf '\n/* ---------- validators/%s ---------- */\n\n' "$b"
     cat "$ext/src/validators/$b"
+  done
+  printf '\n/* ==================== FILE: src/commands/ (%s files) + src/tools/ (%s files) ==================== */\n' "$(echo $command_files | wc -w | tr -d ' ')" "$(echo $tool_files | wc -w | tr -d ' ')"
+  for b in $command_files index.ts; do
+    printf '\n/* ---------- commands/%s ---------- */\n\n' "$b"
+    cat "$ext/src/commands/$b"
+  done
+  for b in $tool_files; do
+    printf '\n/* ---------- tools/%s ---------- */\n\n' "$b"
+    cat "$ext/src/tools/$b"
   done
 } > "$out"
 echo "wrote $out ($(wc -l < "$out") lines)"
