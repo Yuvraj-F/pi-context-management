@@ -132,6 +132,11 @@ export interface RunRecord {
   nodesExecuted: string[];
   /** edges crossed, in order */
   edgesCrossed: Array<{ from: string; label: string; to: string }>;
+  /** user messages sent while a node was working (intervention events, counted at run end);
+   * absent on records written before this field existed (collectors treat it as 0) */
+  steers?: number;
+  /** ask/choose consultations (node-ask events, counted at run end); same caveat as steers */
+  asks?: number;
   /** git commit hash at run start and end (repo state the run worked in) */
   gitStart?: string;
   gitEnd?: string;
@@ -925,7 +930,7 @@ import { readRunRecords } from "./records.ts";
 import type { RunRecord } from "./types.ts";
 
 /** The per-run input a collector sees (a completed run's record; more sources later if ever needed). */
-export type RunFact = Pick<RunRecord, "id" | "version" | "exit" | "steps" | "nodesExecuted" | "edgesCrossed" | "coveredEdits">;
+export type RunFact = Pick<RunRecord, "id" | "version" | "exit" | "steps" | "nodesExecuted" | "edgesCrossed" | "coveredEdits" | "steers" | "asks">;
 
 export interface Collector {
   /** stable collector id (namespace for its metrics) */
@@ -961,7 +966,40 @@ export const nodesToFinish: Collector = {
   },
 };
 
-export const defaultCollectors: Collector[] = [reworkCount, nodesToFinish];
+/** Backtrack exits from the edge list, one metric per interesting label: rework (the user sent work
+ * back) and rejected (the user rejected the plan). Ask/choose are NOT edges (the node stays current),
+ * they are counted from node-ask events instead (ask-count, below). Other labels are not counted. */
+const LABEL_METRICS: Record<string, string> = {
+  rework: "rework-exits",
+  rejected: "plan-rejection-exits",
+};
+
+export const labelExits: Collector = {
+  id: "label-exits",
+  metrics: Object.values(LABEL_METRICS),
+  collect(run) {
+    const out: Record<string, number> = {};
+    for (const m of Object.values(LABEL_METRICS)) out[m] = 0;
+    for (const e of run.edgesCrossed) {
+      const metric = LABEL_METRICS[e.label];
+      if (metric) out[metric]++;
+    }
+    return out;
+  },
+};
+
+/** User interruptions of one run: steers = the user sent a message while a node was working
+ * (intervention events, counted at run end); asks = the agent consulted the user via the reserved
+ * ask/choose escapes (node-ask events, counted at run end). Absent on pre-field records → 0. */
+export const interruptions: Collector = {
+  id: "interruptions",
+  metrics: ["steer-count", "ask-count"],
+  collect(run) {
+    return { "steer-count": run.steers ?? 0, "ask-count": run.asks ?? 0 };
+  },
+};
+
+export const defaultCollectors: Collector[] = [reworkCount, nodesToFinish, labelExits, interruptions];
 
 /** One run's observations: identity + coverage context + the metric values. */
 export interface Observation {
@@ -1943,6 +1981,18 @@ export default function (pi: ExtensionAPI) {
       steps: state.steps,
       nodesExecuted: run.nodesExecuted,
       edgesCrossed: run.edgesCrossed,
+      // interruption counts from the event log: the user's mid-node messages (steers) and the
+      // agent's ask/choose consultations (asks) — stamped here so collectors stay pure functions
+      ...((): Pick<RunRecord, "steers" | "asks"> => {
+        let steers = 0;
+        let asks = 0;
+        for (const e of readEvents(recordsDir(project))) {
+          if (e.run !== state.runId) continue;
+          if (e.type === "intervention" && (e.kind as string) === "user-message") steers++;
+          else if (e.type === "node-ask") asks++;
+        }
+        return { steers, asks };
+      })(),
       gitStart: run.gitStart,
       gitEnd: gitHash(project),
       trace: run.trace,
