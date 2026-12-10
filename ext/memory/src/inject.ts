@@ -12,7 +12,8 @@
  * ../index.ts. Tested in ../test/bindings.test.ts.
  */
 import { readFileSync } from "node:fs";
-import { appendFileSync } from "node:fs";
+import { appendJsonl } from "../../shared/jsonl.ts";
+import { clip, clipTail } from "../../shared/text.ts";
 import { INJECTION_LOG_NAME } from "./constants.ts";
 import { ENTRY_BULLET_RE, collectPaths, displayPath, lookupPath, type BindingsData, type NoteRecord } from "./bindings.ts";
 
@@ -29,10 +30,7 @@ export interface InjectionHit {
 /** Budget for one packet, in characters (~4 chars/token). */
 export const PACKET_BUDGET_CHARS = 1600;
 
-const clip = (s: string, n: number) => {
-  const t = s.replace(/\s+$/, "");
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
+
 
 function priority(h: InjectionHit): number {
   return (
@@ -72,7 +70,7 @@ export function buildPacket(cwd: string, hits: InjectionHit[], root: string, bud
     const stale = h.stale ? " · stale? file changed since this note — verify" : "";
     const head = `[${h.id} · ${h.note.kind} · ${h.note.created}${stale}] ${via}${h.note.retryWhen ? ` · retry-when: ${h.note.retryWhen}` : ""}`;
     const prose = noteProse(root, h.note.file, h.id) ?? "(entry text missing — it may have been edited; re-run memory_search)";
-    const body = clip(prose, 700);
+    const body = clipTail(prose, 700);
     const block = `${head}\n${body}`;
     if (used + block.length > budget && parts.length) break; // lowest priority drops first
     parts.push(block);
@@ -93,7 +91,7 @@ export interface LogLine {
 /** Append-only injection log (isolated file; nothing else reads it). Never throws. */
 export function logInjection(root: string, line: LogLine): void {
   try {
-    appendFileSync(`${root}/${INJECTION_LOG_NAME}`, `${JSON.stringify(line)}\n`);
+    appendJsonl(`${root}/${INJECTION_LOG_NAME}`, line);
   } catch {
     // logging must never break a turn
   }

@@ -2,7 +2,7 @@
  * Why: the run record (runs.jsonl) is written only when a run completes, but the runs that need improving are the ones
  * that were stopped, paused or abandoned. Events survive all of those. No pi imports; callers never let logging throw. */
 import { join } from "node:path";
-import { appendJsonl, readJsonl } from "./jsonl.ts";
+import { appendJsonl, readJsonl } from "../../shared/jsonl.ts";
 
 export type RunEnd = "complete" | "stopped" | "abandoned" | "error";
 

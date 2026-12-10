@@ -11,6 +11,7 @@ ext=ext/flow-graphs
 out="${1:-updates/code-all.ts.txt}"
 
 src_order=(types loader engine artifacts capture records coverage events reference reference-gen scan guard editFlow init seed validators)
+# jsonl.ts moved to ext/shared/jsonl.ts (shared across extensions); bundled explicitly below
 validator_files=$(cd "$ext/src/validators" && ls *.ts | grep -vx 'index.ts' | grep -vx 'util.ts' | sort)
 
 # every source file must be accounted for
@@ -24,6 +25,8 @@ for b in "${src_order[@]}"; do [ -f "$ext/src/$b.ts" ] || { echo "build-updates:
 nval=$(( $(echo "$validator_files" | wc -l) + 2 ))
 mkdir -p "$(dirname "$out")"
 {
+  printf '\n/* ==================== FILE: ../shared/jsonl.ts (shared across extensions) ==================== */\n\n'
+  cat ext/shared/jsonl.ts
   for b in "${src_order[@]}"; do
     printf '\n/* ==================== FILE: src/%s.ts ==================== */\n\n' "$b"
     cat "$ext/src/$b.ts"
