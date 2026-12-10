@@ -14,7 +14,7 @@ graph format, status) lives in [the extension README](../README.md); this file i
 | `validators/` | One file per validator; [adding a validator](validators/README.md) |
 | `scan.ts` | Node-code scan: module references only for `ALLOWED_MODULES` (empty), no computed specifiers, no `eval`/`new Function`/`globalThis`/`process` access |
 | `guard.ts` | Effects-based guard: writes into `.pi/graph/nodes|records` blocked; bash calls snapshot those dirs and any change is restored and reported |
-| `records.ts` | `runs.jsonl` (run records), `edits.jsonl`, `version.json` (monotonic), `approve()` (bumps the version, stores approval hashes) |
+| `records.ts` | completed runs derived from `run-end` events (`readRunRecords`), `edits.jsonl`, `version.json` (monotonic), `approve()` (bumps the version, stores approval hashes) |
 | `editFlow.ts` | Stage → validate → apply: `stageCopy`, `validateStaged`, `stagingHashes`, `applyStaged` (verifies staging, rename-swap, version-stamps the edit), `graphDiff` (coverage ops), `stagedChanges` |
 | `init.ts` | `/graph init`: installs the seed graph and records the first approval; refuses to overwrite |
 | `seed.ts` | Flow's plan→approval→implement loop as the first graph (also the test fixture) and its stub node files |

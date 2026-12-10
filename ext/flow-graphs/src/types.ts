@@ -108,7 +108,8 @@ export interface EditRecord {
   coverage?: CoverageOps;
 }
 
-/** One completed run, facts only — no judgment (the SIM measurement design). */
+/** One completed run, facts only — no judgment (the SIM measurement design). Rides on the run's `run-end`
+ * event as the `record` payload (no separate runs.jsonl; readers derive records from events). */
 export interface RunRecord {
   id: string;
   date: string;

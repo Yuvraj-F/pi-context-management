@@ -23,7 +23,7 @@ import { appendEvent, readEvents, unfinishedRuns, type RunEnd } from "./src/even
 import { GRAPH_REFERENCE } from "./src/reference.ts";
 import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./src/artifacts.ts";
 import { entriesSince, lastTurnText, sessionRef, type EntryLike } from "./src/capture.ts";
-import { appendRunRecord, readEdits, readVersion } from "./src/records.ts";
+import { readEdits, readVersion } from "./src/records.ts";
 import { coveredEditsForRun } from "./src/coverage.ts";
 import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
@@ -323,12 +323,16 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  /** Write the run record when a run completes; clears the accumulator. */
+  /** Write the run record when a run completes; clears the accumulator. Completion is ONE run-end event
+   * and the whole record rides on it (no runs.jsonl); on record-building failure the event still goes out,
+   * just without the record payload. */
   function finishRun(project: string, state: RunState, exit: { node: string; label: string } | null) {
-    logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
     const run = openRuns.get(project);
-    if (!run) return;
     openRuns.delete(project);
+    if (!run) {
+      logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
+      return;
+    }
     let rec: RunRecord;
     try {
       rec = {
@@ -357,10 +361,11 @@ export default function (pi: ExtensionAPI) {
       };
       // measurement design: which earlier edits this run exercised (pure fn, computed here once per run)
       rec.coveredEdits = coveredEditsForRun(readEdits(recordsDir(project)), rec);
-      appendRunRecord(recordsDir(project), rec);
+      logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps, record: rec });
     } catch (e) {
       // never let record-writing break the run completion or swallow the completion notify
-      return void console.error("[flow-graphs] writing runs.jsonl failed:", (e as Error).message);
+      logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
+      return void console.error("[flow-graphs] building the run record failed:", (e as Error).message);
     }
   }
 

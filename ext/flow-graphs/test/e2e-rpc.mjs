@@ -267,14 +267,16 @@ async function finish(why) {
   // EDIT=1 assertions: two run records at versions 1 and 2; edit record with rootCauseId + structured predictions
   if (editStarted) {
     try {
-      const runs = existsSync(join(cwd, ".pi/graph/records/runs.jsonl"))
-        ? readFileSync(join(cwd, ".pi/graph/records/runs.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+      // run records ride on run-end events (no runs.jsonl)
+      const events = existsSync(join(cwd, ".pi/graph/records/events.jsonl"))
+        ? readFileSync(join(cwd, ".pi/graph/records/events.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
         : [];
+      const runs = events.filter((e) => e.type === "run-end" && e.record).map((e) => e.record);
       const edits = existsSync(join(cwd, ".pi/graph/records/edits.jsonl"))
         ? readFileSync(join(cwd, ".pi/graph/records/edits.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
         : [];
       const versions = runs.map((r) => r.version);
-      log(`runs.jsonl: ${runs.length} record(s) at versions [${versions}]; edits.jsonl: ${edits.length} record(s)`);
+      log(`events.jsonl: ${runs.length} run record(s) at versions [${versions}]; edits.jsonl: ${edits.length} record(s)`);
       if (editPhase === "run2" || why === "EDIT CYCLE COMPLETE") {
         if (versions.join(",") !== "1,2") { console.error(`ASSERT FAIL: expected run versions [1,2], got [${versions}]`); fail2 = true; }
         else log("assert ok: run records at versions 1 and 2");
@@ -298,7 +300,7 @@ async function finish(why) {
   log(`FINISH: ${why} (ui requests: ${uiCount}, node_done calls: ${nodeDones}, run state: ${r ? `node=${r.node} steps=${r.steps} lastLabel=${r.lastLabel}` : "none"})`);
   pi.kill();
   if (existsSync(join(cwd, ".pi/graph/records"))) {
-    for (const f of ["run-state.json", "pending-exit.json", "approved-hashes.json", "version.json", "runs.jsonl"]) {
+    for (const f of ["run-state.json", "pending-exit.json", "approved-hashes.json", "version.json", "events.jsonl"]) {
       const p = join(cwd, ".pi/graph/records", f);
       if (existsSync(p)) console.log(`records/${f}: ${readFileSync(p, "utf8").slice(0, 300)}`);
     }

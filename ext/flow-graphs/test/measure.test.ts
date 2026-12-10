@@ -4,7 +4,8 @@ import { mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { graphDiff, stagingDir } from "../src/editFlow.ts";
 import { graphDir } from "../src/loader.ts";
-import { approve, appendRunRecord, readRunRecords, readVersion } from "../src/records.ts";
+import { approve, readRunRecords, readVersion } from "../src/records.ts";
+import { appendEvent } from "../src/events.ts";
 import { seedGraph } from "../src/seed.ts";
 import type { RunRecord } from "../src/types.ts";
 
@@ -43,7 +44,7 @@ test("approve bumps the version; runs record the version they executed", () => {
     ],
     trace: [{ node: "plan", type: "llm", enteredAt: "2026-12-08", exitedAt: "2026-12-08", output: "done", summary: "planned" }],
   };
-  appendRunRecord(join(project, ".pi/graph/records"), rec);
+  appendEvent(join(project, ".pi/graph/records"), rec.id, "run-end", { how: "complete", record: rec });
   const runs = readRunRecords(join(project, ".pi/graph/records"));
   assert.equal(runs.length, 1);
   assert.equal(runs[0].version, 2);

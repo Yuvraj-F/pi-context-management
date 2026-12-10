@@ -133,9 +133,10 @@ test("seed walk: artifacts, response capture, refused exit, session ref, run rec
   assert.match(sent[sent.length - 1], /node "finish"[\s\S]*answered: typed/);
   await doStep("All done.", { output: "done", summary: "finished" });
 
-  const runs = readFileSync(join(recordsDir(project), "runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.equal(runs.length, 1);
-  const trace = runs[0].trace;
+  // the record rides on the run-end event (no runs.jsonl)
+  const endEvents = readEventLog().filter((e: any) => e.type === "run-end" && e.record);
+  assert.equal(endEvents.length, 1);
+  const trace = endEvents[0].record.trace;
   const plan = trace.find((t: any) => t.node === "plan");
   assert.deepEqual(Object.keys(plan.artifactsOut).sort(), ["plan.items", "plan.response"]);
   assert.equal(plan.artifactsOut["plan.items"].visit, 1);

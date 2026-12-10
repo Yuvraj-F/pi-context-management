@@ -1,4 +1,4 @@
-/** Shared JSON-lines I/O for the records directory (events.jsonl, runs.jsonl, edits.jsonl).
+/** Shared JSON-lines I/O for the records directory (events.jsonl, edits.jsonl).
  * One implementation instead of the two that grew apart: append-only writes, and reads that tolerate
  * a torn last line (a crash mid-write must not hide everything written before it). No pi imports. */
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";

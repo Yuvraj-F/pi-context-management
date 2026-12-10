@@ -5,17 +5,18 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hashFile } from "./loader.ts";
 import { appendJsonl, readJsonl } from "./jsonl.ts";
+import { readEvents } from "./events.ts";
 import type { EditRecord, GraphFile, RunRecord } from "./types.ts";
 
-const runRecordsPath = (recordsDir: string) => join(recordsDir, "runs.jsonl");
 const editsPath = (dir: string) => join(dir, "edits.jsonl");
 
-export function appendRunRecord(recordsDir: string, r: RunRecord) {
-  appendJsonl(runRecordsPath(recordsDir), r);
-}
-
+/** Completed runs, DERIVED from events.jsonl: a run's completion is one `run-end` event and the whole
+ * RunRecord rides on it as `record` (there is no separate runs.jsonl). Unfinished runs (stopped, paused,
+ * abandoned) have no run-end event and are absent here — their facts live in the raw event stream. */
 export function readRunRecords(recordsDir: string): RunRecord[] {
-  return readJsonl<RunRecord>(runRecordsPath(recordsDir));
+  return readEvents(recordsDir)
+    .filter((e) => e.type === "run-end" && e.record && typeof e.record === "object")
+    .map((e) => e.record as RunRecord);
 }
 
 /** Append an approved edit proposal; one JSON object per line. */

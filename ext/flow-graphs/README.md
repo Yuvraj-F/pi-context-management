@@ -10,7 +10,7 @@ makes the workflow a data file the agent can propose edits to, with code-validat
 | framework | `src/*.ts` | Pure modules, no `ExtensionAPI` imports, tested with fakes: `types.ts`, `loader.ts` (parse + validate + hash gate, `importApprovedNode`), `engine.ts` (walk: advance/planNode), `artifacts.ts` + `capture.ts` (node data and session capture — see Artifacts), `validators.ts` + `validators/` (runner + one file per validator), `scan.ts` (node-code scan), `guard.ts` (effects-based guard), `records.ts` (run/edit records, versions, approval hashes), `editFlow.ts` (stage → validate → approve → apply), `init.ts` (`/graph init`), `seed.ts` (flow's loop as the first graph) |
 | adapter | `index.ts` | pi wiring: `/graph` status, `/graph init\|run\|stop\|resume`; tools `node_done`, `graph_edit_propose`, `graph_edit_submit`, `graph_reference`; guard hooks; settle-boundary advance; run-record accumulation |
 | editable layer | `<project>/.pi/graph/nodes/` | `graph.json` + node code. Agent-writable; pi never auto-loads it |
-| records | `<project>/.pi/graph/records/` | engine-only: `events.jsonl` (append-only run events, written as they happen: also stopped/paused/abandoned runs, plus interventions — see Run events), `runs.jsonl` (one run record per completed run), `edits.jsonl` (approved edits), `version.json` (monotonic graph version), `approved-hashes.json`, `run-state.json` / `pending-exit.json` |
+| records | `<project>/.pi/graph/records/` | engine-only: `events.jsonl` (append-only run events, written as they happen: also stopped/paused/abandoned runs, plus interventions; a completed run's record rides on its `run-end` event — see Run events), `edits.jsonl` (approved edits), `version.json` (monotonic graph version), `approved-hashes.json`, `run-state.json` / `pending-exit.json` |
 
 ## Safety model
 
@@ -109,8 +109,10 @@ is designed, not built.
 - **Run events** (`src/events.ts`, `records/events.jsonl`): `run-start`, `node-enter`, `node-exit`, `node-ask`, `run-paused`,
   `run-resume`, `run-end` (`how`: complete / stopped / abandoned / error), and `intervention` events logged against the
   current node: the user's typed messages during a run, tool errors (including blocked and aborted calls) and aborts. The
-  runs that need improving are the ones that did not finish, which `runs.jsonl` never sees. A run found unfinished when the
-  next one starts is marked `abandoned`. `node-exit` events carry `to` so the crossed edge is reconstructible.
+  runs that need improving are the ones that did not finish; they simply have no `run-end` event, so everything about them
+  stays visible in the stream. A run found unfinished when the next one starts is marked `abandoned`. `node-exit` events
+  carry `to` so the crossed edge is reconstructible. A run's completion is one `run-end` event carrying the full run
+  record as its `record` payload (there is no separate runs.jsonl).
 - **Coverage as the run goes**: whenever the set of earlier edits a run has exercised changes, a `coverage` event is
   appended (`covered`: the list). Mid-run consumers can read it live, and aborted runs keep their coverage — `src/jsonl.ts`
   (shared JSONL append/read, torn-line tolerant) backs this, and `coveredEditsFromEvents` (`src/coverage.ts`) scores every
@@ -132,8 +134,8 @@ is designed, not built.
 Built: loader + validators + scan + hash gate, seed graph (flow's loop; also the test fixture), `/graph init|run|stop`,
 pure walk engine with sink completion, `node_done` for llm-node exits with a settle-boundary advance, the edit flow
 (`graph_edit_propose` / `graph_edit_submit`), reserved `ask`/`choose`, and the measurement now-phase: **run records**
-(`runs.jsonl`, written when a run completes; `partial: true` if pi reloaded mid-run; attributed to the version the run
-started on), **graph versions** (`version.json`, bumped at each approval), **edit records** with `rootCauseId` and
+(riding on the run's `run-end` event, derived from events by `readRunRecords`; `partial: true` if pi reloaded mid-run;
+attributed to the version the run started on), **graph versions** (`version.json`, bumped at each approval), **edit records** with `rootCauseId` and
 structured `predictions` (`{metric, direction, size, window}`), and **coverage ops**: `applyStaged` derives the touched
 nodes/edges from the live↔staged diff and stores them on the edit record (`coverage`); each completed run records which
 earlier edits it covered (`coveredEdits`, computed by the pure `src/coverage.ts`). Unknown prediction metrics (no earlier

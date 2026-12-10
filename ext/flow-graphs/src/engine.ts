@@ -36,7 +36,7 @@ export interface RunState {
   nodeStartLeaf?: string | null;
   /** the node the run just came from (set by advance; unchanged by the ask/choose self-loop) */
   prevNode?: string | null;
-  /** id of this run in events.jsonl and runs.jsonl */
+  /** id of this run in events.jsonl (run-start … run-end) */
   runId?: string;
 }
 

@@ -1,5 +1,6 @@
 /** Run event log: records/events.jsonl, one JSON line per event, appended AS THINGS HAPPEN.
- * Why: the run record (runs.jsonl) is written only when a run completes, but the runs that need improving are the ones
+ * Why: everything about a run lives in one append-only event stream (a run's completion is one `run-end`
+ * event carrying the full run record), but the runs that need improving are the ones
  * that were stopped, paused or abandoned. Events survive all of those. No pi imports; callers never let logging throw. */
 import { join } from "node:path";
 import { appendJsonl, readJsonl } from "./jsonl.ts";
@@ -9,7 +10,7 @@ export type RunEnd = "complete" | "stopped" | "abandoned" | "error";
 export interface RunEvent {
   t: string;
   run: string;
-  /** run-start | node-enter | node-exit | node-ask | intervention | run-paused | run-resume | run-end */
+  /** run-start | node-enter | node-exit | node-ask | intervention | coverage | run-paused | run-resume | run-end */
   type: string;
   [key: string]: unknown;
 }

@@ -58,7 +58,7 @@ const SECTION_1_AND_2 = `# How you can improve how you work
 Read this before proposing an improvement. Do not guess what a node can do or which fields exist: this is the full list.
 
 ## 1. Find the failure first
-- Records: \`.pi/graph/records/events.jsonl\` has EVERY run, including stopped, paused and abandoned ones: run-start, node-enter/exit, node-ask, run-paused, run-end (how: complete|stopped|abandoned|error) and "intervention" events (the user's messages during a node, tool errors, aborts) — the user's interjections and tool errors are where failures show. \`runs.jsonl\` has completed runs with a per-node trace; llm nodes carry a \`session\` reference (file + entry ids) into the full session, and each run lists which earlier edits it covered (\`coveredEdits\`). \`edits.jsonl\` has approved graph edits, their predictions and the nodes/edges each edit touched (\`coverage\`).
+- Records: \`.pi/graph/records/events.jsonl\` has EVERY run, including stopped, paused and abandoned ones: run-start, node-enter/exit, node-ask, run-paused, run-end (how: complete|stopped|abandoned|error) and "intervention" events (the user's messages during a node, tool errors, aborts) — the user's interjections and tool errors are where failures show. A run's completion is one run-end event and the full run record rides on it as \`record\`: per-node trace with llm nodes carrying a \`session\` reference (file + entry ids) into the full session, plus which earlier edits the run covered (\`coveredEdits\`). \`edits.jsonl\` has approved graph edits, their predictions and the nodes/edges each edit touched (\`coverage\`).
 - Name the failure concretely (what happened, at which node, what the user had to do) before choosing a method.
 
 ## 2. Choose the method (each has limits)
