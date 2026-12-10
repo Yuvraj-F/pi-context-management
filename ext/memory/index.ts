@@ -171,7 +171,7 @@ export default function (pi: ExtensionAPI) {
       try { saveBindings(root, data); } catch { /* best effort */ }
       for (const h of fresh) logInjection(root, { ts: new Date().toISOString(), note: h.id, path: h.via, mode: "inject", stale: h.stale });
       telemetry(pi, "inject", { tool: event.toolName, notes: fresh.map((h) => h.id) });
-      pi.sendMessage({ customType: "memory-bind", content: packet, display: false });
+      pi.sendMessage({ customType: "memory-bind", content: packet, display: true });
     } catch {
       // injection must never break a tool call
     }
