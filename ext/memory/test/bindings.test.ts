@@ -177,3 +177,62 @@ test("collectPaths: declared params, bash path-shaped strings, plain string args
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+// ---- injection wiring (fake pi) ----
+import { fakePi } from "./helpers.ts";
+import memory from "../index.ts";
+
+test("injection wiring: block-on-edit re-sends through, read injects once per prompt, log lines written", async () => {
+  const cwd = tmpProject();
+  const root = storeRootOf(cwd);
+  try {
+    ensureStore(root);
+    put(cwd, { "src/a.ts": "v1\n" });
+    const added = addEntry(root, {
+      kind: "pitfall", title: "trap in a.ts", text: "Symptom: boom. Cause: X. Fix: Y.",
+      provenance: "user", paths: ["src/a.ts"],
+    }, T, cwd);
+    assert.equal(added.ok, true, added.message);
+
+    const h = fakePi();
+    memory(h.pi);
+    const ctx = { cwd, ui: { notify() {} } };
+    await h.fire("before_agent_start", { systemPromptOptions: { sections: {} }, messageType: "user", prompt: "go" }, ctx);
+
+    // Edit is blocked once with the packet, and carries the note prose.
+    const blocked = await h.fire("tool_call", { toolName: "edit", input: { path: join(cwd, "src/a.ts") } }, ctx);
+    assert.equal(blocked?.block, true);
+    assert.match(blocked.reason, /NOT executed/);
+    assert.match(blocked.reason, /P-1/);
+    assert.match(blocked.reason, /Symptom: boom/);
+    assert.match(blocked.reason, /learned notes, may be outdated/);
+
+    // The re-send passes (loop guard).
+    assert.equal(await h.fire("tool_call", { toolName: "edit", input: { path: join(cwd, "src/a.ts") } }, ctx), undefined);
+
+    // A read injects a message once; the second read of the same file stays quiet.
+    await h.fire("tool_call", { toolName: "read", input: { path: join(cwd, "src/a.ts") } }, ctx);
+    const sent = h.sent.filter((m: any) => m.customType === "memory-bind");
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].content, /P-1/);
+    await h.fire("tool_call", { toolName: "read", input: { path: join(cwd, "src/a.ts") } }, ctx);
+    assert.equal(h.sent.filter((m: any) => m.customType === "memory-bind").length, 1);
+
+    // Unbound paths fire nothing.
+    assert.equal(await h.fire("tool_call", { toolName: "edit", input: { path: join(cwd, "other.ts") } }, ctx), undefined);
+
+    // Log lines exist for the block and the inject.
+    const log = readFileSync(join(root, "injection-log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(log.map((l: any) => l.mode), ["block", "inject"]);
+    assert.equal(log[0].note, "P-1");
+    // Sidecar hit counters bumped.
+    assert.equal(loadBindings(root).notes["P-1"].hits.injected, 2);
+
+    // New user prompt resets the once-per-prompt dedup.
+    await h.fire("before_agent_start", { systemPromptOptions: { sections: {} }, messageType: "user", prompt: "next" }, ctx);
+    await h.fire("tool_call", { toolName: "read", input: { path: join(cwd, "src/a.ts") } }, ctx);
+    assert.equal(h.sent.filter((m: any) => m.customType === "memory-bind").length, 2);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

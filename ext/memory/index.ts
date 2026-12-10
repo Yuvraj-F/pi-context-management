@@ -12,6 +12,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BUDGET_BYTES, BUDGET_LINES, LINT_CAP_PER_PROMPT, LINT_CAP_PER_SIGNATURE } from "./src/constants.ts";
 import { MEMORY_WRITE_TOOLS, checkpointText, callKey, isMutating, type Call } from "./src/checkpoint.ts";
+import { collectPaths, loadBindings, lookupPath } from "./src/bindings.ts";
+import { buildPacket, countHits, logInjection, type InjectionHit } from "./src/inject.ts";
 import { resetGate } from "./src/gate.ts";
 import { WRITE_TRIGGER_RE, WRITE_TRIGGER_TEXT, loadRules } from "./src/contract.ts";
 import { inactiveReason, setOff } from "./src/enabled.ts";
@@ -23,6 +25,7 @@ import { migrateStore } from "./src/migrate.ts";
 import { activeTaskBlock } from "./src/taskstate.ts";
 import { rollup } from "./src/rollup.ts";
 import { backlogList, memoryStatus } from "./src/status.ts";
+import { saveBindings } from "./src/bindings.ts";
 import { diffSnapshots, localDate, scanArchive, scanStore, snapshotStore, storeRootOf } from "./src/store.ts";
 import { TOOL_NAMES, createTools } from "./src/tools.ts";
 import type { Snapshot } from "./src/types.ts";
@@ -70,6 +73,11 @@ export default function (pi: ExtensionAPI) {
   let sentThisPrompt = 0;
   let checkpointAsked = false; // the end-of-run checkpoint is asked at most once per prompt
 
+  // File-tied memory: paths already injected this prompt (once-per-file-per-turn) and paths whose
+  // bound notes were shown via a block (the re-send always passes). Reset per user prompt.
+  const injectedPaths = new Set<string>();
+  const presentedPaths = new Set<string>();
+
   pi.on("session_start", (_event, ctx) => {
     toolsOn = null;
     lastSnap = null;
@@ -81,6 +89,10 @@ export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     sentThisPrompt = 0;
     checkpointAsked = false;
+    if (event.messageType === "user") {
+      injectedPaths.clear();
+      presentedPaths.clear();
+    }
     const sections = event.systemPromptOptions.sections;
     const reason = refresh(ctx.cwd);
     if (reason !== null) {
@@ -114,6 +126,55 @@ export default function (pi: ExtensionAPI) {
     telemetry(pi, "inject", { bytes: Buffer.byteLength(sections.memory, "utf8") });
     if (event.messageType === "user" && WRITE_TRIGGER_RE.test(event.prompt ?? "")) sections.memory_write_hint = WRITE_TRIGGER_TEXT;
     else delete sections.memory_write_hint;
+  });
+
+  // File-tied memory: surface notes bound to paths a tool call touches. Edit/write calls are
+  // BLOCKED once with the notes attached (re-send passes); reads and bash get a non-blocking
+  // message. Once per file per prompt; every injection lands in the injection log.
+  pi.on("tool_call", (event, ctx) => {
+    try {
+      if (unlocked() || inactiveReason(ctx.cwd) !== null) return;
+      const root = storeRootOf(ctx.cwd);
+      const data = loadBindings(root);
+      if (!Object.keys(data.notes).length) return;
+      const touched = collectPaths(event.toolName, event.input, ctx.cwd);
+      if (!touched.length) return;
+      const hits: InjectionHit[] = [];
+      const seenIds = new Set<string>();
+      for (const p of touched) {
+        for (const h of lookupPath(data, ctx.cwd, p)) {
+          if (!seenIds.has(h.id)) {
+            seenIds.add(h.id);
+            hits.push({ ...h, via: p });
+          }
+        }
+      }
+      if (!hits.length) return;
+      const today = localDate();
+      const mutatingFileTool = isMutating(event.toolName, event.input) && event.toolName !== "bash";
+      const packet = buildPacket(ctx.cwd, hits, root);
+      if (mutatingFileTool && !hits.every((h) => presentedPaths.has(h.via))) {
+        for (const h of hits) {
+          presentedPaths.add(h.via);
+          logInjection(root, { ts: new Date().toISOString(), note: h.id, path: h.via, mode: "block", stale: h.stale });
+        }
+        countHits(data, hits, today);
+        try { saveBindings(root, data); } catch { /* best effort */ }
+        telemetry(pi, "block", { tool: event.toolName, notes: hits.map((h) => h.id) });
+        return { block: true, reason: `NOT executed — file-tied memory notes about the file(s) you are about to change follow. Re-send the call unchanged if it is still appropriate.\n\n${packet}` };
+      }
+      // Non-blocking: once per touched file per prompt.
+      const fresh = hits.filter((h) => !injectedPaths.has(h.via));
+      if (!fresh.length) return;
+      for (const h of fresh) injectedPaths.add(h.via);
+      countHits(data, fresh, today);
+      try { saveBindings(root, data); } catch { /* best effort */ }
+      for (const h of fresh) logInjection(root, { ts: new Date().toISOString(), note: h.id, path: h.via, mode: "inject", stale: h.stale });
+      telemetry(pi, "inject", { tool: event.toolName, notes: fresh.map((h) => h.id) });
+      pi.sendMessage({ customType: "memory-bind", content: packet, display: false });
+    } catch {
+      // injection must never break a tool call
+    }
   });
 
   // Lock-down: the agent changes the store only through the memory_* tools.
