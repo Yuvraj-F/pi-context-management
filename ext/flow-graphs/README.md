@@ -110,7 +110,11 @@ is designed, not built.
   `run-resume`, `run-end` (`how`: complete / stopped / abandoned / error), and `intervention` events logged against the
   current node: the user's typed messages during a run, tool errors (including blocked and aborted calls) and aborts. The
   runs that need improving are the ones that did not finish, which `runs.jsonl` never sees. A run found unfinished when the
-  next one starts is marked `abandoned`.
+  next one starts is marked `abandoned`. `node-exit` events carry `to` so the crossed edge is reconstructible.
+- **Coverage as the run goes**: whenever the set of earlier edits a run has exercised changes, a `coverage` event is
+  appended (`covered`: the list). Mid-run consumers can read it live, and aborted runs keep their coverage — `src/jsonl.ts`
+  (shared JSONL append/read, torn-line tolerant) backs this, and `coveredEditsFromEvents` (`src/coverage.ts`) scores every
+  run in the event stream, finished or not.
 - **Stop / resume**: `/graph stop` records `stopped` and keeps the position in `records/run-state.stopped.json`;
   `/graph resume` restores it and re-sends the current node's prompt (refuses if the node no longer exists or the graph has
   unapproved changes). The resumed run's record is marked partial (the in-memory trace is gone).

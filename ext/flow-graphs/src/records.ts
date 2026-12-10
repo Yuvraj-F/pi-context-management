@@ -4,20 +4,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hashFile } from "./loader.ts";
+import { appendJsonl, readJsonl } from "./jsonl.ts";
 import type { EditRecord, GraphFile, RunRecord } from "./types.ts";
 
 const runRecordsPath = (recordsDir: string) => join(recordsDir, "runs.jsonl");
 const editsPath = (dir: string) => join(dir, "edits.jsonl");
-
-const appendJsonl = (path: string, r: unknown) => {
-  mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(r)}\n`, { flag: "a" });
-};
-
-const readJsonl = <T>(path: string): T[] => {
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as T);
-};
 
 export function appendRunRecord(recordsDir: string, r: RunRecord) {
   appendJsonl(runRecordsPath(recordsDir), r);

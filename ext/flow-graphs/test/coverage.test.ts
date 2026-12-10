@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { applyStaged, graphDiff, stageCopy, stagingDir } from "../src/editFlow.ts";
 import { graphDir } from "../src/loader.ts";
 import { appendEdit, readEdits } from "../src/records.ts";
-import { runCoverage, coveredEditsForRun } from "../src/coverage.ts";
+import { runCoverage, coveredEditsForRun, coveredEditsFromEvents } from "../src/coverage.ts";
 import { editPredictionMetrics } from "../src/validators/edit-prediction-metrics.ts";
 import { seedGraph } from "../src/seed.ts";
 import type { CoverageOps, EditRecord } from "../src/types.ts";
@@ -105,4 +105,22 @@ test("editPredictionMetrics warns on a metric no earlier edit measured", () => {
   assert.equal(unknown.length, 1);
   assert.equal(unknown[0].severity, "warning");
   assert.ok(unknown[0].message.includes("typo-metric"));
+});
+
+test("coveredEditsFromEvents: coverage for every run in the event stream, aborted ones included", () => {
+  const e = edit({ id: "e1", version: 2, coverage: { addedNodes: ["test"], removedNodes: [], changedNodes: [], addedEdges: [], removedEdges: [] } });
+  const events = [
+    { t: "1", run: "r1", type: "run-start", version: 2, entry: "plan" },
+    { t: "2", run: "r1", type: "node-enter", node: "plan" },
+    { t: "3", run: "r1", type: "node-exit", node: "plan", label: "ok", to: "pick-item" },
+    { t: "4", run: "r1", type: "node-enter", node: "test" },
+    { t: "5", run: "r1", type: "run-paused", reason: "stopped by user" }, // never completes — no run record
+    { t: "6", run: "r2", type: "run-start", version: 1, entry: "plan" }, // older graph version: edit not yet live
+    { t: "7", run: "r2", type: "node-enter", node: "test" },
+  ] as never[];
+  const out = coveredEditsFromEvents([e], events as Parameters<typeof coveredEditsFromEvents>[1]);
+  // r1 covered the edit even though the run was aborted; r2 did not (edit is version 2, run was on 1)
+  assert.deepEqual([...out.keys()], ["r1"]);
+  assert.deepEqual(out.get("r1")!.map((c) => c.editId), ["e1"]);
+  assert.deepEqual(out.get("r1")![0].nodes, ["test"]);
 });

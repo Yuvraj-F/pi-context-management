@@ -288,7 +288,7 @@ export default function (pi: ExtensionAPI) {
 
   /** Run-record accumulation, keyed by project. Survives the settle boundary (module state); a session crash
    * mid-run loses the in-memory trace — the run record is only written on completion anyway. */
-  const openRuns = new Map<string, { entry: string; rebuilt?: boolean; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string }>();
+  const openRuns = new Map<string, { entry: string; rebuilt?: boolean; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string; version: number; edits?: EditRecord[]; coverageKey?: string }>();
   const gitHash = (project: string): string | undefined => {
     try {
       return execSync("git rev-parse HEAD", { cwd: project, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -301,9 +301,26 @@ export default function (pi: ExtensionAPI) {
       // rebuilding the accumulator while run-state shows an active run means pi reloaded mid-run:
       // the trace so far is gone, so the eventual run record must be marked partial
       const resumed = readRunState(project) != null && entry === undefined;
-      openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", rebuilt: resumed, trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project) });
+      openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", rebuilt: resumed, trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project), version: (readRunState(project) as (RunState & { version?: number }) | null)?.version ?? 0 });
     }
     return openRuns.get(project)!;
+  };
+
+  /** Coverage AS THE RUN GOES: every time the covered-edit set changes, append a `coverage` event.
+   * Mid-run consumers (and aborted runs — which never write a run record) get the facts from events. */
+  const logCoverage = (project: string, runId: string | undefined, run: (typeof openRuns extends Map<string, infer V> ? V : never)) => {
+    if (!runId) return;
+    try {
+      run.edits ??= readEdits(recordsDir(project));
+      const covered = coveredEditsForRun(run.edits, { version: run.version, nodesExecuted: run.nodesExecuted, edgesCrossed: run.edgesCrossed });
+      const key = JSON.stringify(covered ?? null);
+      if (key !== run.coverageKey) {
+        run.coverageKey = key;
+        logEvent(project, runId, "coverage", { covered: covered ?? [] });
+      }
+    } catch {
+      // coverage logging must never break a run
+    }
   };
 
   /** Write the run record when a run completes; clears the accumulator. */
@@ -380,6 +397,7 @@ export default function (pi: ExtensionAPI) {
         t.message = a.message;
         run.trace.push(t);
         run.nodesExecuted.push(a.node.name);
+        logCoverage(project, state.runId, run);
         return a.message; // the caller delivers it: at settle as a boundary entry (see deliver), from /graph run as a message
       } else if (a.kind === "approval") {
         const shownInputs = renderInputs(a.node, state);
@@ -455,10 +473,11 @@ export default function (pi: ExtensionAPI) {
       if (!r.ok) return void notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
       t.output = label;
       t.exitedAt = new Date().toISOString();
-      logEvent(project, state.runId, "node-exit", { node: from, label, step: r.state.steps, note: t.code ? String((t.code.result as any)?.note ?? "").slice(0, 200) : undefined });
+      logEvent(project, state.runId, "node-exit", { node: from, label, to: r.state.node ?? "", step: r.state.steps, note: t.code ? String((t.code.result as any)?.note ?? "").slice(0, 200) : undefined });
       run.trace.push(t);
       if (!run.nodesExecuted.includes(a.node.name) || run.nodesExecuted[run.nodesExecuted.length - 1] !== a.node.name) run.nodesExecuted.push(a.node.name);
       run.edgesCrossed.push({ from, label: label!, to: r.state.node ?? "" });
+      logCoverage(project, state.runId, run);
       state = r.state;
       writeRunState(project, state);
       if (r.done) {
@@ -654,10 +673,11 @@ export default function (pi: ExtensionAPI) {
       logEvent(project, state.runId, "run-paused", { node: state.node, reason: r.error.slice(0, 300) });
       return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
     }
-    logEvent(project, state.runId, "node-exit", { node: from, label: pending.output, step: r.state.steps, summary: pending.summary.slice(0, 300) });
+    logEvent(project, state.runId, "node-exit", { node: from, label: pending.output, to: r.state.node ?? "", step: r.state.steps, summary: pending.summary.slice(0, 300) });
     // close the LLM trace entry (exitedAt/output set in node_done); record the crossed edge
     if (!run.nodesExecuted.includes(from)) run.nodesExecuted.push(from);
     run.edgesCrossed.push({ from, label: pending.output, to: r.state.node ?? "" });
+    logCoverage(project, state.runId, run);
     writeRunState(project, r.state);
     if (r.done) {
       finishRun(project, r.state, { node: from, label: pending.output });

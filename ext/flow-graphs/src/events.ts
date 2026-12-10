@@ -1,8 +1,8 @@
 /** Run event log: records/events.jsonl, one JSON line per event, appended AS THINGS HAPPEN.
  * Why: the run record (runs.jsonl) is written only when a run completes, but the runs that need improving are the ones
  * that were stopped, paused or abandoned. Events survive all of those. No pi imports; callers never let logging throw. */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { appendJsonl, readJsonl } from "./jsonl.ts";
 
 export type RunEnd = "complete" | "stopped" | "abandoned" | "error";
 
@@ -17,19 +17,11 @@ export interface RunEvent {
 const eventsPath = (recordsDir: string) => join(recordsDir, "events.jsonl");
 
 export function appendEvent(recordsDir: string, run: string, type: string, data: Record<string, unknown> = {}, now = new Date()) {
-  mkdirSync(recordsDir, { recursive: true });
-  appendFileSync(eventsPath(recordsDir), `${JSON.stringify({ t: now.toISOString(), run, type, ...data })}\n`);
+  appendJsonl(eventsPath(recordsDir), { t: now.toISOString(), run, type, ...data });
 }
 
 export function readEvents(recordsDir: string): RunEvent[] {
-  if (!existsSync(eventsPath(recordsDir))) return [];
-  return readFileSync(eventsPath(recordsDir), "utf8").split("\n").filter(Boolean).flatMap((l) => {
-    try {
-      return [JSON.parse(l) as RunEvent];
-    } catch {
-      return []; // a torn last line (crash mid-write) must not hide the rest
-    }
-  });
+  return readJsonl<RunEvent>(eventsPath(recordsDir));
 }
 
 /** Run ids that have a run-start but no run-end, oldest first. */
