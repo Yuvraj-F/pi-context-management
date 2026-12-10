@@ -3,7 +3,14 @@
 Part of the [`context-management` bundle](../context-management/README.md). After each run only
 the final answer stays in the model's context; everything else (thinking, tool calls, tool
 results) is removed with persisted `context_edit` entries. Durable knowledge lives in project
-memory (`ext/memory`), and what was dropped verbatim stays searchable with the `recall` tool.
+memory (`ext/memory`); dropped tool results are saved verbatim as snippet files that can be
+searched directly.
+
+> **Ledger and recall are parked** (2026-12-11): observation showed agents rarely used the
+> run ledger and re-ran commands instead of calling `recall`. Both are disabled by default —
+> code kept, `PI_THINKER_LEDGER=1` re-enables. Snippet capture is unaffected: the verbatim
+> files keep accumulating, so a future replacement (file-tied memory injection) or a
+> re-enabled recall can use them with no data loss.
 
 ## How it works
 
@@ -33,16 +40,19 @@ memory (`ext/memory`), and what was dropped verbatim stays searchable with the `
 
 ## Run ledger, snippets and recall
 
-- **Ledger** (`src/ledger.ts`): when a run collapses, a record of it (goal, result, tools, files,
+- **Ledger** (`src/ledger.ts`, parked): when a run collapses, a record of it (goal, result, tools, files,
   whether verbatim snippets were captured) is kept in a bounded rolling ledger — the last
-  `MAX_LEDGER_RUNS` (4) runs as ONE `custom_message` in context; older entries are dropped.
+  `MAX_LEDGER_RUNS` runs as ONE `custom_message` in context; older entries are dropped. Off unless
+  `PI_THINKER_LEDGER=1`; its prompt sentence is owned by this module (`LEDGER_PROMPT_NOTE`) and only
+  injected while active.
 - **Snippets** (`src/snippets.ts`): the collapsed tool results are saved VERBATIM under
   `.pi/think/snippets/<runId>/` (project-local pi state, truncated per file at a bound). Both the per-run
   directory and the snippets root itself are `lstat`-guarded: symlinked paths are skipped, so
   recall never reads outside the project.
-- **Recall** (`src/recall.ts`): a read-only tool that substring-searches the saved snippets and
+- **Recall** (`src/recall.ts`, parked): a read-only tool that substring-searches the saved snippets and
   returns matching files/lines, so the model can look up earlier work instead of redoing it.
-  Registered once at startup; refused in code while the thinker is off.
+  Off unless `PI_THINKER_LEDGER=1` (not registered at all); its prompt sentence is owned by this module
+  (`RECALL_PROMPT_NOTE`).
 
 No report tool, no child process, no extra LLM request. Replaces the old `index.native.ts`
 approach — don't load them together.
@@ -53,6 +63,7 @@ approach — don't load them together.
   (`/cm init` creates it).
 - `PI_THINKER_KEEP` — exchanges kept by the sliding window (default 2; 0 = keep all).
 - `PI_THINKER_VERBOSE=1` — notify when entries are collapsed / interrupted-run entries dropped.
+- `PI_THINKER_LEDGER=1` — re-enable the parked run ledger and `recall` tool (default off).
 
 ## Files
 

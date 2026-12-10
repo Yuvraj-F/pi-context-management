@@ -74,7 +74,11 @@ test("summary: no assistant message, or a huge tail → null (pi's default compa
 
 const enable = () => {
   process.env.PI_THINKER = "1";
-  return () => void delete process.env.PI_THINKER;
+  process.env.PI_THINKER_LEDGER = "1"; // ledger+recall tests opt in (parked by default in production)
+  return () => {
+    delete process.env.PI_THINKER;
+    delete process.env.PI_THINKER_LEDGER;
+  };
 };
 const start = () => ({ systemPrompt: "sys", systemPromptOptions: { sections: {} as Record<string, string> } });
 const ctxOf = (cwd: string) => ({ cwd, ui: { notify() {} } });

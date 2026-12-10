@@ -36,3 +36,6 @@ function createRecallTool(isEnabled: (cwd: string) => boolean) {
 }
 
 export { RECALL_TOOL_NAME, createRecallTool, runSlug, textOfResult };
+
+/** The prompt sentences describing recall — owned here so the model is only told about it while it is active. */
+export const RECALL_PROMPT_NOTE = "- Their full verbatim tool results are saved under .pi/think/snippets/<runId>/ — use the `recall` tool (or read those files) to search them before re-reading files or re-running commands.";

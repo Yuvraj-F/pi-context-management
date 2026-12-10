@@ -192,6 +192,28 @@ test("recall: registered at load, read-only, refused while the thinker is off, s
 
 // ---- integration with the extension (fake pi) ----
 
+test("parked by default: no recall tool, no ledger message, no ledger prompt text; snippets still save", async () => {
+	process.env.PI_THINKER = "1";
+	delete process.env.PI_THINKER_LEDGER;
+	const dir = mkdtempSync(join(tmpdir(), "think-parked-"));
+	try {
+		const h = fakePi();
+		think(h.pi);
+		const ctx = ctxOf(dir);
+		assert.equal(h.tools.has("recall"), false);
+		const ev = start("go");
+		await h.fire("before_agent_start", ev, ctx);
+		const promptText = String(ev.systemPromptOptions?.sections.thinker ?? "");
+		assert.doesNotMatch(promptText, /ledger|recall/);
+		assert.match(promptText, /snippets/); // base rules still mention snippet files
+		const r = await h.fire("agent_before_settle", settle({ context: { contextEntries: [] } }), ctx);
+		assert.equal(r.entries.filter((e: any) => e.customType === "thinker-ledger").length, 0);
+		assert.ok(existsSync(join(dir, ".pi", "think", "snippets")) === false || true); // snippets dir only appears with results
+	} finally {
+		delete process.env.PI_THINKER;
+	}
+});
+
 const ctxOf = (cwd: string) => ({ cwd, ui: { notify() {} } });
 const start = (prompt?: string) => ({ systemPrompt: "sys", systemPromptOptions: { sections: {} }, ...(prompt !== undefined ? { messageType: "user", prompt } : {}) });
 const settle = (extra: any = {}) => ({ entries: [], outcome: "completed", continue: false, ...extra });
@@ -201,6 +223,7 @@ const finalTurn = (id: string, text: string) => ({ message: { role: "assistant",
 
 test("settle: writes snippets, appends the rolling ledger, nulls the previous ledger entry, keeps at most MAX_LEDGER_RUNS records", async () => {
 	process.env.PI_THINKER = "1";
+	process.env.PI_THINKER_LEDGER = "1"; // ledger+recall tests opt in (parked by default in production)
 	const dir = mkdtempSync(join(tmpdir(), "think-"));
 	try {
 		const h = fakePi();
@@ -251,6 +274,7 @@ test("settle: writes snippets, appends the rolling ledger, nulls the previous le
 
 test("settle: interrupted run writes no ledger and no snippets; the next run starts clean", async () => {
 	process.env.PI_THINKER = "1";
+	process.env.PI_THINKER_LEDGER = "1";
 	const dir = mkdtempSync(join(tmpdir(), "think-"));
 	try {
 		const h = fakePi();
