@@ -81,6 +81,16 @@ export interface Prediction {
   window: string;
 }
 
+/** Which nodes/edges an edit touches, derived from the live↔staged diff at approval time (editFlow.graphDiff).
+ * A run "covers" the edit when it executes a touched node or crosses an added edge. */
+export interface CoverageOps {
+  addedNodes: string[];
+  removedNodes: string[];
+  changedNodes: string[];
+  addedEdges: Array<{ from: string; label: string; to: string }>;
+  removedEdges: Array<{ from: string; label: string; to: string }>;
+}
+
 /** An agent-proposed graph edit, as data (keep-forever interface). */
 export interface EditRecord {
   id: string;
@@ -97,6 +107,8 @@ export interface EditRecord {
   prediction: string;
   /** structured, mechanically judgeable predictions (the SIM measurement design) */
   predictions: Prediction[];
+  /** touched nodes/edges at approval time (applyStaged derives it from graphDiff); absent on seed installs */
+  coverage?: CoverageOps;
 }
 
 /** One completed run, facts only — no judgment (the SIM measurement design). */
@@ -122,6 +134,8 @@ export interface RunRecord {
   gitEnd?: string;
   /** per-node trace detail, sufficient for later collector backfill */
   trace: NodeTrace[];
+  /** which earlier edits this run covered (executed a touched node / crossed an added edge), computed at run end */
+  coveredEdits?: Array<{ editId: string; nodes: string[]; edges: string[] }>;
 }
 
 /** Per-node execution detail. LLM nodes reference the pi session (no prompt duplication); code nodes keep before/after. */
@@ -684,6 +698,44 @@ export function approve(graphDir: string, recordsDir: string, graph: GraphFile):
   return version;
 }
 
+/* ==================== FILE: src/coverage.ts ==================== */
+
+/** Coverage: which earlier edits a run exercised (pure, no I/O — tested with fakes).
+ *
+ * A run COVERS an edit when it executes a node the edit added or changed, or crosses an edge the edit
+ * added. This is the write path for the measurement design's coverage question ("did later runs actually
+ * exercise the change?") — the adapter computes it once per completed run and stores it on the RunRecord
+ * (append-only: nothing on the edit or run records is rewritten). Windows/evaluation come later; this only
+ * records facts. */
+import type { CoverageOps, EditRecord, RunRecord } from "./types.ts";
+
+const edgeKey = (e: { from: string; label: string; to: string }) => `${e.from}\u0000${e.label}\u0000${e.to}`;
+
+/** Coverage of one edit's ops by one run. */
+export function runCoverage(
+  ops: CoverageOps,
+  run: Pick<RunRecord, "nodesExecuted" | "edgesCrossed">,
+): { covered: boolean; nodes: string[]; edges: string[] } {
+  const touched = new Set([...ops.addedNodes, ...ops.changedNodes]);
+  const nodes = run.nodesExecuted.filter((n) => touched.has(n));
+  const addedEdges = new Set(ops.addedEdges.map(edgeKey));
+  const edges = run.edgesCrossed.filter((e) => addedEdges.has(edgeKey(e))).map(edgeKey);
+  return { covered: nodes.length > 0 || edges.length > 0, nodes, edges };
+}
+
+/** Every edit this run covered (edit version must be ≤ the version the run executed). Edits without
+ * coverage ops (seed installs) are skipped; an edit whose touched nodes/edges were not exercised is
+ * simply absent — absence is the fact "not covered yet". */
+export function coveredEditsForRun(edits: EditRecord[], run: Pick<RunRecord, "version" | "nodesExecuted" | "edgesCrossed">): RunRecord["coveredEdits"] {
+  const out: NonNullable<RunRecord["coveredEdits"]> = [];
+  for (const edit of edits) {
+    if (!edit.coverage || edit.version > run.version) continue;
+    const c = runCoverage(edit.coverage, run);
+    if (c.covered) out.push({ editId: edit.id, nodes: c.nodes, edges: c.edges });
+  }
+  return out.length ? out : undefined;
+}
+
 /* ==================== FILE: src/events.ts ==================== */
 
 /** Run event log: records/events.jsonl, one JSON line per event, appended AS THINGS HAPPEN.
@@ -735,14 +787,73 @@ export function unfinishedRuns(events: RunEvent[]): string[] {
 /* ==================== FILE: src/reference.ts ==================== */
 
 /** The capability reference the agent reads (tool `graph_reference`) before proposing any improvement.
- * Written by hand and kept next to the code: when node types, fields, scan rules or records change, update this text.
- * (Generating it from the schema and validators would stop it going stale — a backlog item in project memory.) */
-export const GRAPH_REFERENCE = `# How you can improve how you work
+ * Now BUILT from the sources of truth (src/reference-gen.ts: node types/fields tables doc-tested against
+ * types.ts, scan rules from scan.ts, caps from artifacts.ts) — see test/reference.test.ts. */
+export { GRAPH_REFERENCE } from "./reference-gen.ts";
+
+/* ==================== FILE: src/reference-gen.ts ==================== */
+
+/** Builds the capability reference the agent reads (tool `graph_reference`) from the sources of truth:
+ * the node-type union and NodeDef fields in types.ts (declared below as tables, doc-tested against the
+ * interface), the scan rules in scan.ts, and the artifact caps in artifacts.ts. Prose sections (methods,
+ * procedure) are literals kept next to this builder. A doc test (test/reference.test.ts) fails if a
+ * NodeDef field, node type, cap or scan rule is missing from the generated text — the reference cannot
+ * silently go stale. */
+import { ARTIFACT_CAP, MAX_ARTIFACT_BYTES } from "./artifacts.ts";
+import { SCAN_RULE_LABELS } from "./scan.ts";
+import type { NodeType } from "./types.ts";
+
+/** Per-node-type description; the `Fields:` clause is generated from perTypeFields. */
+export const NODE_TYPE_INFO: Record<NodeType, string> = {
+  llm: "you do the work in the live session with your normal tools (bash, write, ...), then call node_done(output, summary, artifacts?)",
+  code: 'a JS file in nodes/ (field `file`) exporting `run({ project, graph, state, inputs, userAnswer, node })` returning { output, note?, artifacts?, options? }. CODE NODES ARE PURE COMPUTATION: the scan rejects the rules listed below. They cannot read files, run commands, spawn processes or call the network. They can only compute from `inputs`/`state` and return a label and artifacts',
+  approval: "the user picks one of the node's outputs in a dialog (labels = outputs; shows the node's declared inputs)",
+  user: "the user types free text; it becomes this node's `response` artifact and reaches the next llm node automatically",
+};
+
+/** Fields only meaningful on one node type. */
+export const PER_TYPE_FIELDS: Partial<Record<NodeType, Array<[string, string]>>> = {
+  llm: [["prompt", "instructions"]],
+  code: [["file", "JS file path relative to nodes/"]],
+};
+
+/** Fields every node type accepts (declared on NodeDef in types.ts). */
+export const COMMON_NODE_FIELDS: Array<[string, string]> = [
+  ["outputs", "required — the edge labels this node may leave by"],
+  ["inputs", "required artifacts consumed (dotted names), must be produced on every path from start"],
+  ["inputsOptional", "artifacts consumed when present; resolve to null"],
+  ["produces", "bare artifact names this node writes (its own namespace is implied)"],
+  ["context", "context policy — REJECTED unless left at the defaults until Phase B"],
+  ["model", "stored but NOT applied"],
+];
+
+/** Scan rules code-node files must satisfy (labels come straight from src/scan.ts). */
+const scanRulesClause = () => SCAN_RULE_LABELS.join("; ");
+
+export function nodeTypesSection(): string {
+  const lines = ["- Node types:"];
+  for (const [type, blurb] of Object.entries(NODE_TYPE_INFO) as Array<[NodeType, string]>) {
+    const fields = [...(PER_TYPE_FIELDS[type] ?? []), ...COMMON_NODE_FIELDS]
+      .map(([f, d]) => `\`${f}\` (${d})`)
+      .join(", ");
+    lines.push(`  - ${type}: ${blurb}. Fields: ${fields}.`);
+  }
+  lines.push(`  - Code-node scan rules: ${scanRulesClause()}.`);
+  return lines.join("\n");
+}
+
+const unimplementedClause = () =>
+  `Fields the harness does NOT implement: \`timeout\` does not exist (nothing bounds a node's running time); \`model\` is stored but not applied; \`context\` other than the default is rejected. Any OTHER extra field you add is kept in graph.json but ignored by the harness; only that node's own code can read it, as \`node\`.`;
+
+const capsClause = () =>
+  `Each artifact carries step/visit, so you can tell a fresh one from a stale one. Max ${MAX_ARTIFACT_BYTES} bytes (${MAX_ARTIFACT_BYTES / 1024} KB) each; injected values are truncated at ${ARTIFACT_CAP} characters.`;
+
+const SECTION_1_AND_2 = `# How you can improve how you work
 
 Read this before proposing an improvement. Do not guess what a node can do or which fields exist: this is the full list.
 
 ## 1. Find the failure first
-- Records: \`.pi/graph/records/events.jsonl\` has EVERY run, including stopped, paused and abandoned ones: run-start, node-enter/exit, node-ask, run-paused, run-end (how: complete|stopped|abandoned|error) and "intervention" events (the user's messages during a node, tool errors, aborts) — the user's interjections and tool errors are where failures show. \`runs.jsonl\` has completed runs with a per-node trace; llm nodes carry a \`session\` reference (file + entry ids) into the full session. \`edits.jsonl\` has approved graph edits and their predictions.
+- Records: \`.pi/graph/records/events.jsonl\` has EVERY run, including stopped, paused and abandoned ones: run-start, node-enter/exit, node-ask, run-paused, run-end (how: complete|stopped|abandoned|error) and "intervention" events (the user's messages during a node, tool errors, aborts) — the user's interjections and tool errors are where failures show. \`runs.jsonl\` has completed runs with a per-node trace; llm nodes carry a \`session\` reference (file + entry ids) into the full session, and each run lists which earlier edits it covered (\`coveredEdits\`). \`edits.jsonl\` has approved graph edits, their predictions and the nodes/edges each edit touched (\`coverage\`).
 - Name the failure concretely (what happened, at which node, what the user had to do) before choosing a method.
 
 ## 2. Choose the method (each has limits)
@@ -755,30 +866,46 @@ Read this before proposing an improvement. Do not guess what a node can do or wh
 | Project scripts/tests (e.g. tests/smoke.sh) | Repeatable checks | Run by themselves: a script helps only if something (a node's instructions, you) actually runs it, with its own timeout |
 | Harness / extension changes (tool timeouts, new node types, guards) | Anything the above cannot do | You cannot make these. Describe the need and ask the user |
 
-Rules of thumb: a rule that must always hold needs structure (a node, an approval, a script that is run), not just a sentence. Knowledge and conventions belong in memory / AGENTS.md / README, not in a node prompt. If the right fix is a harness change, say so instead of faking it with a graph edit.
+Rules of thumb: a rule that must always hold needs structure (a node, an approval, a script that is run), not just a sentence. Knowledge and conventions belong in memory / AGENTS.md / README, not in a node prompt. If the right fix is a harness change, say so instead of faking it with a graph edit.`;
 
-## 3. The graph format (.pi/graph/nodes/graph.json)
+const SECTION_3_PROSE = `## 3. The graph format (.pi/graph/nodes/graph.json)
 The live graph layer is write-protected; you edit a staged copy (graph_edit_propose creates .pi/graph/staging/, change files there with normal tools, then graph_edit_submit). Edits are refused while a run is in progress.
-- graph.json: { name, start, nodes[], edges[] }. Edge = { from, to, label }. A node leaves by choosing one of its declared \`outputs\` labels; the edge with that label is followed. A label with no edge ends the run.
-- Node types:
-  - llm: you do the work in the live session with your normal tools (bash, write, ...), then call node_done(output, summary, artifacts?). Fields: prompt (instructions), inputs, inputsOptional, produces.
-  - code: a JS file in nodes/ (field \`file\`) exporting \`run({ project, graph, state, inputs, userAnswer, node })\` returning { output, note?, artifacts?, options? }. CODE NODES ARE PURE COMPUTATION: the scan rejects any import/require/dynamic import, eval, new Function, globalThis, process.cwd/env/exit. They cannot read files, run commands, spawn processes or call the network. They can only compute from \`inputs\`/\`state\` and return a label and artifacts.
-  - approval: the user picks one of the node's outputs in a dialog (labels = outputs; shows the node's declared inputs).
-  - user: the user types free text; it becomes this node's \`response\` artifact and reaches the next llm node automatically.
-- Reserved exits valid from ANY node without drawn edges: "ask" (free-text question to the user; put the question in summary/note) and "choose" (pick-one dialog; options in \`options\`). The answer returns to the same node.
-- Artifacts (data between nodes): a node writes under its own namespace ("plan.items"). \`produces\` lists bare names; llm and user nodes also produce \`response\` (your last answer text / what the user typed). \`inputs\` are required and must be produced on EVERY path from start (validator checks); \`inputsOptional\` may be absent. node_done refuses an exit whose next node needs an input that is still missing. Each artifact carries step/visit, so you can tell a fresh one from a stale one. Max 64 KB each.
-- Fields the harness does NOT implement: \`timeout\` does not exist (nothing bounds a node's running time); \`model\` is stored but not applied; \`context\` other than the default is rejected. Any OTHER extra field you add is kept in graph.json but ignored by the harness; only that node's own code can read it, as \`node\`.
-- Validation (errors block the edit): known node types, valid start and edges, every node reachable, every cycle must pass through an approval or user node (no unattended loops), edge labels declared by the source node, code files exist inside nodes/ and pass the scan, artifact declarations consistent.
-- Approval: the user sees the list of changed files and node/edge changes in a Yes/No dialog, NOT file contents. Describe exactly what changed and why in \`change\` and \`rationale\`. Each approved edit is a new graph version; runs record the version they ran on.
-- Predictions: give a falsifiable \`prediction\` (what will measurably differ in later runs) and, where you can, structured \`predictions\` (metric, direction, size, window). Nothing evaluates them automatically yet: the user compares later runs by reading the records.
+- graph.json: { name, start, nodes[], edges[] }. Edge = { from, to, label }. A node leaves by choosing one of its declared \`outputs\` labels; the edge with that label is followed. A label with no edge ends the run.`;
 
-## 4. Procedure
+const RESERVED_EXITS = `- Reserved exits valid from ANY node without drawn edges: "ask" (free-text question to the user; put the question in summary/note) and "choose" (pick-one dialog; options in \`options\`). The answer returns to the same node.`;
+
+const ARTIFACTS_PROSE = `- Artifacts (data between nodes): a node writes under its own namespace ("plan.items"). \`produces\` lists bare names; llm and user nodes also produce \`response\` (your last answer text / what the user typed). \`inputs\` are required and must be produced on EVERY path from start (validator checks); \`inputsOptional\` may be absent. node_done refuses an exit whose next node needs an input that is still missing.`;
+
+const VALIDATION_AND_APPROVAL = `- Validation (errors block the edit): known node types, valid start and edges, every node reachable, every cycle must pass through an approval or user node (no unattended loops), edge labels declared by the source node, code files exist inside nodes/ and pass the scan, artifact declarations consistent.
+- Approval: the user sees the list of changed files and node/edge changes in a Yes/No dialog, NOT file contents. Describe exactly what changed and why in \`change\` and \`rationale\`. Each approved edit is a new graph version; runs record the version they ran on.
+- Predictions: give a falsifiable \`prediction\` (what will measurably differ in later runs) and, where you can, structured \`predictions\` (metric, direction, size, window). Nothing evaluates them automatically yet: the user compares later runs by reading the records.`;
+
+const SECTION_4 = `## 4. Procedure
 1. Read the records and the session around the failure; state the failure in one or two sentences.
 2. Pick the method(s) from section 2. More than one is fine (e.g. a memory pitfall AND a graph edit).
 3. Check your idea against section 3: can the node type you plan to use really do it?
 4. Make the change; for graph edits propose with a prediction, wait for approval, and say what you could not do and why.
 5. Do not claim behaviour you have not verified (e.g. do not record "the node is time-bounded" if nothing bounds it).
 `;
+
+export function buildGraphReference(): string {
+  const body = [
+    SECTION_1_AND_2,
+    "",
+    SECTION_3_PROSE,
+    nodeTypesSection(),
+    RESERVED_EXITS,
+    ARTIFACTS_PROSE,
+    `  ${capsClause()}`,
+    `  ${unimplementedClause()}`,
+    VALIDATION_AND_APPROVAL,
+    "",
+    SECTION_4,
+  ].join("\n");
+  return body;
+}
+
+export const GRAPH_REFERENCE = buildGraphReference();
 
 /* ==================== FILE: src/scan.ts ==================== */
 
@@ -814,6 +941,13 @@ const ESCAPE_HATCHES: Array<[RegExp, string]> = [
   [/\bnew\s+Function\s*\(/, "new Function(...)"],
   [/\bglobalThis\s*[.[]/, "globalThis access"],
   [/\bprocess\s*\.\s*(cwd|env|exit|binding)/, "process access"],
+];
+
+/** The human-readable rule labels, for generated documentation (src/reference-gen.ts) — stays in sync by construction. */
+export const SCAN_RULE_LABELS = [
+  "any import / require / dynamic import (allowlist is empty)",
+  ...NON_LITERAL.map(([, w]) => w),
+  ...ESCAPE_HATCHES.map(([, w]) => w),
 ];
 
 const WHY = "node code may not import modules (allowlist is empty; a code node only computes and returns a label)";
@@ -957,7 +1091,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "
 import { join } from "node:path";
 import { loadGraph, graphDir, hashFile } from "./loader.ts";
 import { appendEdit, approve } from "./records.ts";
-import type { EditRecord, Issue } from "./types.ts";
+import type { CoverageOps, EditRecord, Issue } from "./types.ts";
 
 export const stagingDir = (project: string) => join(project, ".pi/graph/staging");
 
@@ -995,6 +1129,8 @@ export function applyStaged(project: string, edit: EditRecord, shown?: Record<st
   }
   const r = loadGraph(staged);
   if (!r.ok) throw new Error(`staged graph invalid: ${r.error}`);
+  // coverage ops must be derived from the live↔staged diff BEFORE the swap (after it both sides are equal)
+  const coverage: CoverageOps = graphDiff(project);
   // copy to a sibling then rename-swap: the live layer is never absent for longer than one rename
   // (delete-then-copy left a window where a failure meant no live graph at all)
   const incoming = live + ".incoming";
@@ -1006,7 +1142,7 @@ export function applyStaged(project: string, edit: EditRecord, shown?: Record<st
   rmSync(outgoing, { recursive: true, force: true });
   rmSync(staged, { recursive: true, force: true });
   const version = approve(live, join(live, "..", "records"), r.graph);
-  appendEdit(join(live, "..", "records"), { ...edit, version });
+  appendEdit(join(live, "..", "records"), { ...edit, version, coverage });
 }
 
 function renamable(from: string, to: string) {
@@ -1023,13 +1159,7 @@ function renamable(from: string, to: string) {
 
 /** Coverage ops derived from the live↔staged graph diff (+ node-file hash comparison): which nodes/edges the edit
  * touches, so a run "covers" the edit if it executes a touched node or crosses an added edge. */
-export function graphDiff(project: string): {
-  addedNodes: string[];
-  removedNodes: string[];
-  changedNodes: string[];
-  addedEdges: Array<{ from: string; label: string; to: string }>;
-  removedEdges: Array<{ from: string; label: string; to: string }>;
-} {
+export function graphDiff(project: string): CoverageOps {
   const live = loadGraph(graphDir(project));
   const staged = loadGraph(stagingDir(project));
   const lg = live.ok ? live.graph : { nodes: [], edges: [] } as never;
@@ -1256,7 +1386,8 @@ import { appendEvent, readEvents, unfinishedRuns, type RunEnd } from "./src/even
 import { GRAPH_REFERENCE } from "./src/reference.ts";
 import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./src/artifacts.ts";
 import { entriesSince, lastTurnText, sessionRef, type EntryLike } from "./src/capture.ts";
-import { appendRunRecord, readVersion } from "./src/records.ts";
+import { appendRunRecord, readEdits, readVersion } from "./src/records.ts";
+import { coveredEditsForRun } from "./src/coverage.ts";
 import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
 
@@ -1570,6 +1701,8 @@ export default function (pi: ExtensionAPI) {
       gitEnd: gitHash(project),
       trace: run.trace,
       };
+      // measurement design: which earlier edits this run exercised (pure fn, computed here once per run)
+      rec.coveredEdits = coveredEditsForRun(readEdits(recordsDir(project)), rec);
       appendRunRecord(recordsDir(project), rec);
     } catch (e) {
       // never let record-writing break the run completion or swallow the completion notify
@@ -1898,7 +2031,7 @@ export default function (pi: ExtensionAPI) {
   });
 }
 
-/* ==================== FILE: src/validators/ (13 files, concatenated below) ==================== */
+/* ==================== FILE: src/validators/ (14 files, concatenated below) ==================== */
 
 /* ---------- validators/util.ts ---------- */
 
@@ -1975,6 +2108,32 @@ export const artifacts: GraphValidator = (g: GraphFile): Issue[] => {
   }
   return issues;
 };
+
+/* ---------- validators/edit-prediction-metrics.ts ---------- */
+
+import type { EditRecord, EditValidator, Issue } from "../types.ts";
+import { readEdits } from "../records.ts";
+
+/** Unknown prediction metrics: a warning, not an error (the agent may introduce a new metric id), but the
+ * proposal dialog shows it so the human knows no collector/backfill history exists for the metric yet.
+ * Known = named in an earlier approved edit's predictions. Prior edits live next to the graph layer. */
+export const editPredictionMetrics: EditValidator = (r: EditRecord, ctx): Issue[] => {
+  let known: Set<string>;
+  try {
+    known = new Set(readEdits(joinRecords(ctx.dir)).flatMap((e) => (e.predictions ?? []).map((p) => p.metric)));
+  } catch {
+    known = new Set();
+  }
+  return (r.predictions ?? [])
+    .filter((p) => p?.metric && !known.has(p.metric))
+    .map((p) => ({
+      validator: "edit-prediction-metrics",
+      severity: "warning" as const,
+      message: `metric "${p.metric}" is new (no earlier edit measured it) — fine if you intend to introduce it; if not, check the id against earlier edits`,
+    }));
+};
+
+const joinRecords = (dir: string) => `${dir}/../records`;
 
 /* ---------- validators/edit-predictions.ts ---------- */
 
@@ -2213,6 +2372,7 @@ import { editPrediction } from "./edit-prediction.ts";
 import { editRationale } from "./edit-rationale.ts";
 import { editRootCauseId } from "./edit-root-cause-id.ts";
 import { editPredictions } from "./edit-predictions.ts";
+import { editPredictionMetrics } from "./edit-prediction-metrics.ts";
 
 export const graphValidators: GraphValidator[] = [
   structural,
@@ -2229,4 +2389,5 @@ export const editValidators: EditValidator[] = [
   editRationale,
   editRootCauseId,
   editPredictions,
+  editPredictionMetrics,
 ];

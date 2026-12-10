@@ -114,12 +114,14 @@ is designed, not built.
 - **Stop / resume**: `/graph stop` records `stopped` and keeps the position in `records/run-state.stopped.json`;
   `/graph resume` restores it and re-sends the current node's prompt (refuses if the node no longer exists or the graph has
   unapproved changes). The resumed run's record is marked partial (the in-memory trace is gone).
-- **`graph_reference`** (`src/reference.ts`): the capability reference the agent reads before proposing an improvement —
-  node types and fields, what code nodes cannot do, which fields do not exist (`timeout`), the records to learn from, and
-  every improvement method (graph edit, AGENTS.md, README, memory, project scripts, harness changes) with its limits.
-  `graph_edit_propose`'s description points at it. It is written by hand: **update it when node types, fields, scan rules
-  or records change** (generating it from the schema is a backlog item). Unknown node fields are not rejected; they are
-  kept, ignored by the harness, and readable by that node's own code as `node`.
+- **`graph_reference`** (`src/reference.ts`, built by `src/reference-gen.ts`): the capability reference the agent reads
+  before proposing an improvement — node types and fields, what code nodes cannot do, which fields do not exist
+  (`timeout`), the records to learn from, and every improvement method (graph edit, AGENTS.md, README, memory, project
+  scripts, harness changes) with its limits. `graph_edit_propose`'s description points at it. It is GENERATED from the
+  sources of truth (node-type/field tables doc-tested against `types.ts`, scan rules from `scan.ts`, caps from
+  `artifacts.ts`); `test/reference.test.ts` fails if the reference drifts from the schema. Prose sections (methods,
+  procedure) are literals in `reference-gen.ts` — update those when records or methods change. Unknown node fields are
+  not rejected; they are kept, ignored by the harness, and readable by that node's own code as `node`.
 
 ## Status
 
@@ -128,8 +130,10 @@ pure walk engine with sink completion, `node_done` for llm-node exits with a set
 (`graph_edit_propose` / `graph_edit_submit`), reserved `ask`/`choose`, and the measurement now-phase: **run records**
 (`runs.jsonl`, written when a run completes; `partial: true` if pi reloaded mid-run; attributed to the version the run
 started on), **graph versions** (`version.json`, bumped at each approval), **edit records** with `rootCauseId` and
-structured `predictions` (`{metric, direction, size, window}`), and coverage ops derived from the live↔staged diff
-(`graphDiff`, shown in the approval dialog — not yet stored on the edit record).
+structured `predictions` (`{metric, direction, size, window}`), and **coverage ops**: `applyStaged` derives the touched
+nodes/edges from the live↔staged diff and stores them on the edit record (`coverage`); each completed run records which
+earlier edits it covered (`coveredEdits`, computed by the pure `src/coverage.ts`). Unknown prediction metrics (no earlier
+edit measured the id) produce a warning at propose time (`validators/edit-prediction-metrics.ts`), not an error.
 
 Planned: evaluation records (one per edit when its window closes — the SIM attempt), the one-unevaluated-edit gate,
 collectors (pure functions over traces), tolerance bands; wiring the trace's session reference (`capture.ts`) into

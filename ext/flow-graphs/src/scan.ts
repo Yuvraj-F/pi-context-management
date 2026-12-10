@@ -32,6 +32,13 @@ const ESCAPE_HATCHES: Array<[RegExp, string]> = [
   [/\bprocess\s*\.\s*(cwd|env|exit|binding)/, "process access"],
 ];
 
+/** The human-readable rule labels, for generated documentation (src/reference-gen.ts) — stays in sync by construction. */
+export const SCAN_RULE_LABELS = [
+  "any import / require / dynamic import (allowlist is empty)",
+  ...NON_LITERAL.map(([, w]) => w),
+  ...ESCAPE_HATCHES.map(([, w]) => w),
+];
+
 const WHY = "node code may not import modules (allowlist is empty; a code node only computes and returns a label)";
 
 /** Returns one message per hit, or [] if the file is clean (or absent — the file-exists validator reports that). */
