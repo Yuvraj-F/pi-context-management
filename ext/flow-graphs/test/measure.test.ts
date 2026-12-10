@@ -9,7 +9,7 @@ import { appendEvent } from "../src/events.ts";
 import { seedGraph } from "../src/seed.ts";
 import type { RunRecord } from "../src/types.ts";
 
-const project = join(import.meta.dirname, "../../tmp-test-measure");
+const project = join(import.meta.dirname, "./.tmp/measure");
 const dir = graphDir(project);
 const staged = stagingDir(project);
 const clean = () => rmSync(join(project, ".pi"), { recursive: true, force: true });

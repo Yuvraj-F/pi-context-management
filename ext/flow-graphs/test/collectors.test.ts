@@ -7,8 +7,8 @@ import { appendEvent } from "../src/events.ts";
 import { collect, collectAll, metricsKnown, reworkCount, nodesToFinish, labelExits, interruptions } from "../src/collectors.ts";
 import type { RunRecord } from "../src/types.ts";
 
-const dir = join(import.meta.dirname, "../../tmp-test-collectors/records");
-test.after(() => rmSync(join(import.meta.dirname, "../../tmp-test-collectors"), { recursive: true, force: true }));
+const dir = join(import.meta.dirname, "./.tmp/collectors/records");
+test.after(() => rmSync(join(import.meta.dirname, "./.tmp/collectors"), { recursive: true, force: true }));
 
 const rec = (over: Partial<RunRecord>): RunRecord => ({
   id: "r",

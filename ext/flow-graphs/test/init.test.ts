@@ -6,7 +6,7 @@ import { installSeed } from "../src/init.ts";
 import { graphDir, loadGraph } from "../src/loader.ts";
 import { readFileSync } from "node:fs";
 
-const project = join(import.meta.dirname, "../../tmp-test-init");
+const project = join(import.meta.dirname, "./.tmp/init");
 
 test.after(() => rmSync(join(project, ".pi"), { recursive: true, force: true }));
 

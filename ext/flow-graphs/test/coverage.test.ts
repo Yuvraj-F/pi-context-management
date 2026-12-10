@@ -12,7 +12,7 @@ import { editPredictionMetrics } from "../src/validators/edit-prediction-metrics
 import { seedGraph } from "../src/seed.ts";
 import type { CoverageOps, EditRecord } from "../src/types.ts";
 
-const project = join(import.meta.dirname, "../../tmp-test-coverage");
+const project = join(import.meta.dirname, "./.tmp/coverage");
 const dir = graphDir(project);
 const staged = stagingDir(project);
 const recordsDir = join(project, ".pi/graph/records");

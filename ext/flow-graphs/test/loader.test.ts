@@ -7,7 +7,7 @@ import { approve } from "../src/records.ts";
 import { seedGraph } from "../src/seed.ts";
 import { runEditValidators } from "../src/validators.ts";
 
-const project = join(import.meta.dirname, "../../tmp-test-project");
+const project = join(import.meta.dirname, "./.tmp/project");
 const dir = graphDir(project);
 const put = (rel: string, content: string) => {
   const parent = rel.includes("/") ? join(dir, rel.slice(0, rel.lastIndexOf("/"))) : dir;

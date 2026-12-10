@@ -8,8 +8,8 @@ import { appendJsonl, readJsonl } from "../src/jsonl.ts";
 import { appendEvent, readEvents } from "../src/events.ts";
 import { readRunRecords } from "../src/records.ts";
 
-const dir = join(import.meta.dirname, "../tmp-test-jsonl/records");
-const clean = () => rmSync(join(import.meta.dirname, "../tmp-test-jsonl"), { recursive: true, force: true });
+const dir = join(import.meta.dirname, "./.tmp/jsonl/records");
+const clean = () => rmSync(join(import.meta.dirname, "./.tmp/jsonl"), { recursive: true, force: true });
 test.after(clean);
 
 test("readJsonl skips a torn last line, keeps the rest", () => {
