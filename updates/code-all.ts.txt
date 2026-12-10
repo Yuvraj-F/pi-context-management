@@ -111,7 +111,8 @@ export interface EditRecord {
   coverage?: CoverageOps;
 }
 
-/** One completed run, facts only — no judgment (the SIM measurement design). */
+/** One completed run, facts only — no judgment (the SIM measurement design). Rides on the run's `run-end`
+ * event as the `record` payload (no separate runs.jsonl; readers derive records from events). */
 export interface RunRecord {
   id: string;
   date: string;
@@ -351,7 +352,7 @@ export interface RunState {
   nodeStartLeaf?: string | null;
   /** the node the run just came from (set by advance; unchanged by the ask/choose self-loop) */
   prevNode?: string | null;
-  /** id of this run in events.jsonl and runs.jsonl */
+  /** id of this run in events.jsonl (run-start … run-end) */
   runId?: string;
 }
 
@@ -636,27 +637,19 @@ export function sessionRef(file: string, entries: EntryLike[], fromId: string | 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hashFile } from "./loader.ts";
+import { appendJsonl, readJsonl } from "./jsonl.ts";
+import { readEvents } from "./events.ts";
 import type { EditRecord, GraphFile, RunRecord } from "./types.ts";
 
-const runRecordsPath = (recordsDir: string) => join(recordsDir, "runs.jsonl");
 const editsPath = (dir: string) => join(dir, "edits.jsonl");
 
-const appendJsonl = (path: string, r: unknown) => {
-  mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(r)}\n`, { flag: "a" });
-};
-
-const readJsonl = <T>(path: string): T[] => {
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as T);
-};
-
-export function appendRunRecord(recordsDir: string, r: RunRecord) {
-  appendJsonl(runRecordsPath(recordsDir), r);
-}
-
+/** Completed runs, DERIVED from events.jsonl: a run's completion is one `run-end` event and the whole
+ * RunRecord rides on it as `record` (there is no separate runs.jsonl). Unfinished runs (stopped, paused,
+ * abandoned) have no run-end event and are absent here — their facts live in the raw event stream. */
 export function readRunRecords(recordsDir: string): RunRecord[] {
-  return readJsonl<RunRecord>(runRecordsPath(recordsDir));
+  return readEvents(recordsDir)
+    .filter((e) => e.type === "run-end" && e.record && typeof e.record === "object")
+    .map((e) => e.record as RunRecord);
 }
 
 /** Append an approved edit proposal; one JSON object per line. */
@@ -703,10 +696,11 @@ export function approve(graphDir: string, recordsDir: string, graph: GraphFile):
 /** Coverage: which earlier edits a run exercised (pure, no I/O — tested with fakes).
  *
  * A run COVERS an edit when it executes a node the edit added or changed, or crosses an edge the edit
- * added. This is the write path for the measurement design's coverage question ("did later runs actually
- * exercise the change?") — the adapter computes it once per completed run and stores it on the RunRecord
- * (append-only: nothing on the edit or run records is rewritten). Windows/evaluation come later; this only
- * records facts. */
+ * added. Covered edits are recorded two ways: as `coverage` events appended while the run is going (so
+ * aborted runs and mid-run consumers get the facts — see index.ts's logCoverage), and on the RunRecord
+ * of completed runs. `coveredEditsFromEvents` scores every run in an event stream, including aborted
+ * ones (append-only: nothing on the edit or run records is rewritten). */
+import type { RunEvent } from "./events.ts";
 import type { CoverageOps, EditRecord, RunRecord } from "./types.ts";
 
 const edgeKey = (e: { from: string; label: string; to: string }) => `${e.from}\u0000${e.label}\u0000${e.to}`;
@@ -736,20 +730,50 @@ export function coveredEditsForRun(edits: EditRecord[], run: Pick<RunRecord, "ve
   return out.length ? out : undefined;
 }
 
+/** Coverage for EVERY run in an event stream, including the ones that never wrote a run record
+ * (stopped, crashed, abandoned) — the whole point of events being appended as things happen.
+ * Rebuilds each run's nodes/edges from node-enter/node-exit events and applies coveredEditsForRun.
+ * Edges need the `to` node, which node-exit events carry only since it was added (older events are
+ * matched on nodes only). Returns one entry per run id, in first-appearance order. */
+export function coveredEditsFromEvents(edits: EditRecord[], events: RunEvent[]): Map<string, NonNullable<RunRecord["coveredEdits"]>> {
+  const runs = new Map<string, { version: number; nodes: string[]; edges: { from: string; label: string; to?: string }[] }>();
+  const get = (run: string) => {
+    let r = runs.get(run);
+    if (!r) runs.set(run, (r = { version: 0, nodes: [], edges: [] }));
+    return r;
+  };
+  for (const e of events) {
+    if (e.type === "run-start") get(e.run).version = (e.version as number) ?? 0;
+    else if (e.type === "node-enter") {
+      const r = get(e.run);
+      if (!r.nodes.includes(e.node as string)) r.nodes.push(e.node as string);
+    } else if (e.type === "node-exit") {
+      get(e.run).edges.push({ from: e.node as string, label: e.label as string, to: e.to as string | undefined });
+    }
+  }
+  const out = new Map<string, NonNullable<RunRecord["coveredEdits"]>>();
+  for (const [runId, r] of runs) {
+    const covered = coveredEditsForRun(edits, { version: r.version, nodesExecuted: r.nodes, edgesCrossed: r.edges as RunRecord["edgesCrossed"] });
+    if (covered) out.set(runId, covered);
+  }
+  return out;
+}
+
 /* ==================== FILE: src/events.ts ==================== */
 
 /** Run event log: records/events.jsonl, one JSON line per event, appended AS THINGS HAPPEN.
- * Why: the run record (runs.jsonl) is written only when a run completes, but the runs that need improving are the ones
+ * Why: everything about a run lives in one append-only event stream (a run's completion is one `run-end`
+ * event carrying the full run record), but the runs that need improving are the ones
  * that were stopped, paused or abandoned. Events survive all of those. No pi imports; callers never let logging throw. */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { appendJsonl, readJsonl } from "./jsonl.ts";
 
 export type RunEnd = "complete" | "stopped" | "abandoned" | "error";
 
 export interface RunEvent {
   t: string;
   run: string;
-  /** run-start | node-enter | node-exit | node-ask | intervention | run-paused | run-resume | run-end */
+  /** run-start | node-enter | node-exit | node-ask | intervention | coverage | run-paused | run-resume | run-end */
   type: string;
   [key: string]: unknown;
 }
@@ -757,19 +781,11 @@ export interface RunEvent {
 const eventsPath = (recordsDir: string) => join(recordsDir, "events.jsonl");
 
 export function appendEvent(recordsDir: string, run: string, type: string, data: Record<string, unknown> = {}, now = new Date()) {
-  mkdirSync(recordsDir, { recursive: true });
-  appendFileSync(eventsPath(recordsDir), `${JSON.stringify({ t: now.toISOString(), run, type, ...data })}\n`);
+  appendJsonl(eventsPath(recordsDir), { t: now.toISOString(), run, type, ...data });
 }
 
 export function readEvents(recordsDir: string): RunEvent[] {
-  if (!existsSync(eventsPath(recordsDir))) return [];
-  return readFileSync(eventsPath(recordsDir), "utf8").split("\n").filter(Boolean).flatMap((l) => {
-    try {
-      return [JSON.parse(l) as RunEvent];
-    } catch {
-      return []; // a torn last line (crash mid-write) must not hide the rest
-    }
-  });
+  return readJsonl<RunEvent>(eventsPath(recordsDir));
 }
 
 /** Run ids that have a run-start but no run-end, oldest first. */
@@ -782,6 +798,109 @@ export function unfinishedRuns(events: RunEvent[]): string[] {
     else if (e.type === "run-end") open.delete(e.run);
   }
   return order.filter((r) => open.has(r));
+}
+
+/* ==================== FILE: src/jsonl.ts ==================== */
+
+/** Shared JSON-lines I/O for the records directory (events.jsonl, edits.jsonl).
+ * One implementation instead of the two that grew apart: append-only writes, and reads that tolerate
+ * a torn last line (a crash mid-write must not hide everything written before it). No pi imports. */
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
+
+export function appendJsonl(path: string, r: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, `${JSON.stringify(r)}\n`);
+}
+
+/** Parse a .jsonl file, skipping lines that fail to parse (torn tail after a crash). */
+export function readJsonl<T>(path: string): T[] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").split("\n").filter(Boolean).flatMap((l) => {
+    try {
+      return [JSON.parse(l) as T];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/* ==================== FILE: src/collectors.ts ==================== */
+
+/** Collectors: pure functions from per-run facts to metric observations. NO I/O inside a collector and
+ * NO stored observations — they are EXECUTED ONLY WHEN A METRIC IS NEEDED (status request, edit
+ * evaluation, window closing), and can be re-run at any time because the event log is append-only and
+ * complete. Backfill is therefore not separate machinery: collectAll over the records dir simply scores
+ * every completed run afresh. Unknown-metric bootstrap: edit proposals may name metrics no collector
+ * produces yet (see validators/edit-prediction-metrics.ts); metricsKnown() is the collector-side answer. */
+import { readRunRecords } from "./records.ts";
+import type { RunRecord } from "./types.ts";
+
+/** The per-run input a collector sees (a completed run's record; more sources later if ever needed). */
+export type RunFact = Pick<RunRecord, "id" | "version" | "exit" | "steps" | "nodesExecuted" | "edgesCrossed" | "coveredEdits">;
+
+export interface Collector {
+  /** stable collector id (namespace for its metrics) */
+  id: string;
+  /** metric ids this collector can produce */
+  metrics: string[];
+  /** metric → value for one run */
+  collect(run: RunFact): Record<string, number>;
+}
+
+/** Rework exits: nodes executed more than once in one run (the loop revisited them). nodesExecuted keeps
+ * one entry per visit after the first departure, so duplicates here are rework. */
+export const reworkCount: Collector = {
+  id: "rework-count",
+  metrics: ["rework-count"],
+  collect(run) {
+    const seen = new Set<string>();
+    let rework = 0;
+    for (const n of run.nodesExecuted) {
+      if (seen.has(n)) rework++;
+      else seen.add(n);
+    }
+    return { "rework-count": rework };
+  },
+};
+
+/** Run length: how many node executions it took to finish. */
+export const nodesToFinish: Collector = {
+  id: "nodes-to-finish",
+  metrics: ["nodes-to-finish"],
+  collect(run) {
+    return { "nodes-to-finish": run.nodesExecuted.length };
+  },
+};
+
+export const defaultCollectors: Collector[] = [reworkCount, nodesToFinish];
+
+/** One run's observations: identity + coverage context + the metric values. */
+export interface Observation {
+  runId: string;
+  version: number;
+  coveredEdits?: RunRecord["coveredEdits"];
+  metrics: Record<string, number>;
+}
+
+/** Pure core: score the given run records with the given collectors (tests pass synthetic records). */
+export function collect(records: RunFact[], collectors: Collector[] = defaultCollectors): Observation[] {
+  return records.map((r) => ({
+    runId: r.id,
+    version: r.version,
+    coveredEdits: r.coveredEdits,
+    metrics: Object.assign({}, ...collectors.map((c) => c.collect(r))),
+  }));
+}
+
+/** Score every completed run in the records dir. Run on demand — never scheduled. */
+export function collectAll(recordsDir: string, collectors: Collector[] = defaultCollectors): Observation[] {
+  return collect(readRunRecords(recordsDir) as RunFact[], collectors);
+}
+
+/** Every metric id any of the collectors can produce (plus edit-record metrics are unioned by callers). */
+export function metricsKnown(collectors: Collector[] = defaultCollectors): Set<string> {
+  return new Set(collectors.flatMap((c) => c.metrics));
 }
 
 /* ==================== FILE: src/reference.ts ==================== */
@@ -853,7 +972,7 @@ const SECTION_1_AND_2 = `# How you can improve how you work
 Read this before proposing an improvement. Do not guess what a node can do or which fields exist: this is the full list.
 
 ## 1. Find the failure first
-- Records: \`.pi/graph/records/events.jsonl\` has EVERY run, including stopped, paused and abandoned ones: run-start, node-enter/exit, node-ask, run-paused, run-end (how: complete|stopped|abandoned|error) and "intervention" events (the user's messages during a node, tool errors, aborts) — the user's interjections and tool errors are where failures show. \`runs.jsonl\` has completed runs with a per-node trace; llm nodes carry a \`session\` reference (file + entry ids) into the full session, and each run lists which earlier edits it covered (\`coveredEdits\`). \`edits.jsonl\` has approved graph edits, their predictions and the nodes/edges each edit touched (\`coverage\`).
+- Records: \`.pi/graph/records/events.jsonl\` has EVERY run, including stopped, paused and abandoned ones: run-start, node-enter/exit, node-ask, run-paused, run-end (how: complete|stopped|abandoned|error) and "intervention" events (the user's messages during a node, tool errors, aborts) — the user's interjections and tool errors are where failures show. A run's completion is one run-end event and the full run record rides on it as \`record\`: per-node trace with llm nodes carrying a \`session\` reference (file + entry ids) into the full session, plus which earlier edits the run covered (\`coveredEdits\`). \`edits.jsonl\` has approved graph edits, their predictions and the nodes/edges each edit touched (\`coverage\`).
 - Name the failure concretely (what happened, at which node, what the user had to do) before choosing a method.
 
 ## 2. Choose the method (each has limits)
@@ -1386,7 +1505,7 @@ import { appendEvent, readEvents, unfinishedRuns, type RunEnd } from "./src/even
 import { GRAPH_REFERENCE } from "./src/reference.ts";
 import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./src/artifacts.ts";
 import { entriesSince, lastTurnText, sessionRef, type EntryLike } from "./src/capture.ts";
-import { appendRunRecord, readEdits, readVersion } from "./src/records.ts";
+import { readEdits, readVersion } from "./src/records.ts";
 import { coveredEditsForRun } from "./src/coverage.ts";
 import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
@@ -1651,7 +1770,7 @@ export default function (pi: ExtensionAPI) {
 
   /** Run-record accumulation, keyed by project. Survives the settle boundary (module state); a session crash
    * mid-run loses the in-memory trace — the run record is only written on completion anyway. */
-  const openRuns = new Map<string, { entry: string; rebuilt?: boolean; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string }>();
+  const openRuns = new Map<string, { entry: string; rebuilt?: boolean; trace: NodeTrace[]; nodesExecuted: string[]; edgesCrossed: RunRecord["edgesCrossed"]; gitStart?: string; version: number; edits?: EditRecord[]; coverageKey?: string }>();
   const gitHash = (project: string): string | undefined => {
     try {
       return execSync("git rev-parse HEAD", { cwd: project, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -1664,17 +1783,38 @@ export default function (pi: ExtensionAPI) {
       // rebuilding the accumulator while run-state shows an active run means pi reloaded mid-run:
       // the trace so far is gone, so the eventual run record must be marked partial
       const resumed = readRunState(project) != null && entry === undefined;
-      openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", rebuilt: resumed, trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project) });
+      openRuns.set(project, { entry: entry ?? readRunState(project)?.node ?? "?", rebuilt: resumed, trace: [], nodesExecuted: [], edgesCrossed: [], gitStart: gitHash(project), version: (readRunState(project) as (RunState & { version?: number }) | null)?.version ?? 0 });
     }
     return openRuns.get(project)!;
   };
 
-  /** Write the run record when a run completes; clears the accumulator. */
+  /** Coverage AS THE RUN GOES: every time the covered-edit set changes, append a `coverage` event.
+   * Mid-run consumers (and aborted runs — which never write a run record) get the facts from events. */
+  const logCoverage = (project: string, runId: string | undefined, run: (typeof openRuns extends Map<string, infer V> ? V : never)) => {
+    if (!runId) return;
+    try {
+      run.edits ??= readEdits(recordsDir(project));
+      const covered = coveredEditsForRun(run.edits, { version: run.version, nodesExecuted: run.nodesExecuted, edgesCrossed: run.edgesCrossed });
+      const key = JSON.stringify(covered ?? null);
+      if (key !== run.coverageKey) {
+        run.coverageKey = key;
+        logEvent(project, runId, "coverage", { covered: covered ?? [] });
+      }
+    } catch {
+      // coverage logging must never break a run
+    }
+  };
+
+  /** Write the run record when a run completes; clears the accumulator. Completion is ONE run-end event
+   * and the whole record rides on it (no runs.jsonl); on record-building failure the event still goes out,
+   * just without the record payload. */
   function finishRun(project: string, state: RunState, exit: { node: string; label: string } | null) {
-    logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
     const run = openRuns.get(project);
-    if (!run) return;
     openRuns.delete(project);
+    if (!run) {
+      logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
+      return;
+    }
     let rec: RunRecord;
     try {
       rec = {
@@ -1703,10 +1843,11 @@ export default function (pi: ExtensionAPI) {
       };
       // measurement design: which earlier edits this run exercised (pure fn, computed here once per run)
       rec.coveredEdits = coveredEditsForRun(readEdits(recordsDir(project)), rec);
-      appendRunRecord(recordsDir(project), rec);
+      logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps, record: rec });
     } catch (e) {
       // never let record-writing break the run completion or swallow the completion notify
-      return void console.error("[flow-graphs] writing runs.jsonl failed:", (e as Error).message);
+      logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
+      return void console.error("[flow-graphs] building the run record failed:", (e as Error).message);
     }
   }
 
@@ -1743,6 +1884,7 @@ export default function (pi: ExtensionAPI) {
         t.message = a.message;
         run.trace.push(t);
         run.nodesExecuted.push(a.node.name);
+        logCoverage(project, state.runId, run);
         return a.message; // the caller delivers it: at settle as a boundary entry (see deliver), from /graph run as a message
       } else if (a.kind === "approval") {
         const shownInputs = renderInputs(a.node, state);
@@ -1818,10 +1960,11 @@ export default function (pi: ExtensionAPI) {
       if (!r.ok) return void notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
       t.output = label;
       t.exitedAt = new Date().toISOString();
-      logEvent(project, state.runId, "node-exit", { node: from, label, step: r.state.steps, note: t.code ? String((t.code.result as any)?.note ?? "").slice(0, 200) : undefined });
+      logEvent(project, state.runId, "node-exit", { node: from, label, to: r.state.node ?? "", step: r.state.steps, note: t.code ? String((t.code.result as any)?.note ?? "").slice(0, 200) : undefined });
       run.trace.push(t);
       if (!run.nodesExecuted.includes(a.node.name) || run.nodesExecuted[run.nodesExecuted.length - 1] !== a.node.name) run.nodesExecuted.push(a.node.name);
       run.edgesCrossed.push({ from, label: label!, to: r.state.node ?? "" });
+      logCoverage(project, state.runId, run);
       state = r.state;
       writeRunState(project, state);
       if (r.done) {
@@ -2017,10 +2160,11 @@ export default function (pi: ExtensionAPI) {
       logEvent(project, state.runId, "run-paused", { node: state.node, reason: r.error.slice(0, 300) });
       return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
     }
-    logEvent(project, state.runId, "node-exit", { node: from, label: pending.output, step: r.state.steps, summary: pending.summary.slice(0, 300) });
+    logEvent(project, state.runId, "node-exit", { node: from, label: pending.output, to: r.state.node ?? "", step: r.state.steps, summary: pending.summary.slice(0, 300) });
     // close the LLM trace entry (exitedAt/output set in node_done); record the crossed edge
     if (!run.nodesExecuted.includes(from)) run.nodesExecuted.push(from);
     run.edgesCrossed.push({ from, label: pending.output, to: r.state.node ?? "" });
+    logCoverage(project, state.runId, run);
     writeRunState(project, r.state);
     if (r.done) {
       finishRun(project, r.state, { node: from, label: pending.output });
@@ -2113,16 +2257,17 @@ export const artifacts: GraphValidator = (g: GraphFile): Issue[] => {
 
 import type { EditRecord, EditValidator, Issue } from "../types.ts";
 import { readEdits } from "../records.ts";
+import { metricsKnown } from "../collectors.ts";
 
 /** Unknown prediction metrics: a warning, not an error (the agent may introduce a new metric id), but the
- * proposal dialog shows it so the human knows no collector/backfill history exists for the metric yet.
- * Known = named in an earlier approved edit's predictions. Prior edits live next to the graph layer. */
+ * proposal dialog shows it so the human knows no collector history exists for the metric yet. Known = any
+ * metric a collector produces (collector-side truth, executed on demand) or an earlier approved edit measured. */
 export const editPredictionMetrics: EditValidator = (r: EditRecord, ctx): Issue[] => {
   let known: Set<string>;
   try {
-    known = new Set(readEdits(joinRecords(ctx.dir)).flatMap((e) => (e.predictions ?? []).map((p) => p.metric)));
+    known = new Set([...metricsKnown(), ...readEdits(joinRecords(ctx.dir)).flatMap((e) => (e.predictions ?? []).map((p) => p.metric))]);
   } catch {
-    known = new Set();
+    known = metricsKnown();
   }
   return (r.predictions ?? [])
     .filter((p) => p?.metric && !known.has(p.metric))
