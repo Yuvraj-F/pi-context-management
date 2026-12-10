@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { installSeed } from "../src/init.ts";
-import { graphDir, loadGraph } from "../src/loader.ts";
+import { installSeed } from "../src/core/init.ts";
+import { graphDir, loadGraph } from "../src/core/loader.ts";
 import { readFileSync } from "node:fs";
 
 const project = join(import.meta.dirname, "./.tmp/init");

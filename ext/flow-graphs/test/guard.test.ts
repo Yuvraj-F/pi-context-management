@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { blockedDirs, changed, graphPathReason, guardActive, guardDirs, restore, snap } from "../src/guard.ts";
+import { blockedDirs, changed, graphPathReason, guardActive, guardDirs, restore, snap } from "../src/adapter/guard.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "fg-guard-"));
 

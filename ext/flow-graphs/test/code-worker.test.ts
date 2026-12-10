@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readApprovedNode } from "../src/loader.ts";
-import { runCodeNode, DEFAULT_CODE_TIMEOUT_MS } from "../src/code-worker.ts";
-import { approve } from "../src/records.ts";
-import { seedGraph } from "../src/seed.ts";
+import { readApprovedNode } from "../src/core/loader.ts";
+import { runCodeNode, DEFAULT_CODE_TIMEOUT_MS } from "../src/core/code-worker.ts";
+import { approve } from "../src/core/records.ts";
+import { seedGraph } from "../src/core/seed.ts";
 
 const project = () => {
   const p = mkdtempSync(join(tmpdir(), "fg-w-"));

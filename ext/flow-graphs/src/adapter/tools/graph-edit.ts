@@ -2,11 +2,11 @@
  * copy, ask the user, apply). They share one module-level `stagedEdit` — a re-propose re-stages. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
-import { graphDir } from "../loader.ts";
-import { stageCopy, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes, stagingDir } from "../editFlow.ts";
-import { runEditValidators } from "../validators.ts";
+import { graphDir } from "../../core/loader.ts";
+import { stageCopy, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes, stagingDir } from "../../core/editFlow.ts";
+import { runEditValidators } from "../../core/validators.ts";
 import { readRunState, text } from "../runtime.ts";
-import type { EditRecord, Prediction } from "../types.ts";
+import type { EditRecord, Prediction } from "../../core/types.ts";
 
 export function registerGraphEditTools(pi: ExtensionAPI) {
   let stagedEdit: EditRecord | null = null;

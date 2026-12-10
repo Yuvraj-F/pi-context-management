@@ -1,6 +1,6 @@
 /** graph_reference: the capability reference (generated once at build time, see src/reference-gen.ts). */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { GRAPH_REFERENCE } from "../reference.ts";
+import { GRAPH_REFERENCE } from "../../core/reference.ts";
 import { text } from "../runtime.ts";
 
 export function registerReferenceTool(pi: ExtensionAPI) {

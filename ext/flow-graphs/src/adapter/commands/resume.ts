@@ -1,8 +1,8 @@
 /** `/graph resume`: continue the run `/graph stop` set aside, from the node it stopped at. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import { graphDir, loadGraph } from "../loader.ts";
-import { nodeOf, type RunState } from "../engine.ts";
+import { graphDir, loadGraph } from "../../core/loader.ts";
+import { nodeOf, type RunState } from "../../core/engine.ts";
 import { readRunState, writeRunState, logEvent, stoppedPath, writePending, openRun } from "../runtime.ts";
 import { drive } from "../drive.ts";
 

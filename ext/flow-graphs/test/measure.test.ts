@@ -2,12 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { graphDiff, stagingDir } from "../src/editFlow.ts";
-import { graphDir } from "../src/loader.ts";
-import { approve, readRunRecords, readVersion } from "../src/records.ts";
-import { appendEvent } from "../src/events.ts";
-import { seedGraph } from "../src/seed.ts";
-import type { RunRecord } from "../src/types.ts";
+import { graphDiff, stagingDir } from "../src/core/editFlow.ts";
+import { graphDir } from "../src/core/loader.ts";
+import { approve, readRunRecords, readVersion } from "../src/core/records.ts";
+import { appendEvent } from "../src/core/events.ts";
+import { seedGraph } from "../src/core/seed.ts";
+import type { RunRecord } from "../src/core/types.ts";
 
 const project = join(import.meta.dirname, "./.tmp/measure");
 const dir = graphDir(project);

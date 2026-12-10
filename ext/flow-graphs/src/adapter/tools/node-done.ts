@@ -1,12 +1,12 @@
 /** node_done: how an LLM node exits. Validated here; the chosen exit is stashed (pending-exit.json)
  * and applied at the settle boundary (src/settle.ts). */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { graphDir, loadGraph } from "../loader.ts";
-import { checkOutput, nodeOf, type RunState } from "../engine.ts";
-import { missingRequiredFor, recordArtifacts } from "../artifacts.ts";
-import { entriesSince, lastTurnText, sessionRef, type EntryLike } from "../capture.ts";
+import { graphDir, loadGraph } from "../../core/loader.ts";
+import { checkOutput, nodeOf, type RunState } from "../../core/engine.ts";
+import { missingRequiredFor, recordArtifacts } from "../../core/artifacts.ts";
+import { entriesSince, lastTurnText, sessionRef, type EntryLike } from "../../core/capture.ts";
 import { readRunState, writeRunState, text, openRun, writePending } from "../runtime.ts";
-import type { NodeTrace } from "../types.ts";
+import type { NodeTrace } from "../../core/types.ts";
 
 export function registerNodeDoneTool(pi: ExtensionAPI) {
   pi.registerTool({

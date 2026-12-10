@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import adapter from "../index.ts";
-import { installSeed } from "../src/init.ts";
-import { recordsDir } from "../src/loader.ts";
+import { installSeed } from "../src/core/init.ts";
+import { recordsDir } from "../src/core/loader.ts";
 
 const scratch = join(import.meta.dirname, "../../../tmp");
 mkdirSync(scratch, { recursive: true });

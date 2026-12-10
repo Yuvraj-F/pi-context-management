@@ -1,8 +1,8 @@
 /** `/graph stop`: park the current run at its node (`/graph resume` continues it); the run is recorded as stopped. */
 import { existsSync, writeFileSync } from "node:fs";
-import { recordsDir } from "../loader.ts";
+import { recordsDir } from "../../core/loader.ts";
 import { readRunState, writeRunState, logEvent, stoppedPath, openRuns, writePending } from "../runtime.ts";
-import type { RunEnd } from "../events.ts";
+import type { RunEnd } from "../../core/events.ts";
 
 export function stopCommand(_pi: unknown, project: string, ctx: any) {
   const cur = readRunState(project);

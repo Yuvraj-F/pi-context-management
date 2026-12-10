@@ -3,9 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { appendEvent } from "../src/events.ts";
-import { collect, collectAll, metricsKnown, reworkCount, nodesToFinish, labelExits, interruptions } from "../src/collectors.ts";
-import type { RunRecord } from "../src/types.ts";
+import { appendEvent } from "../src/core/events.ts";
+import { collect, collectAll, metricsKnown, reworkCount, nodesToFinish, labelExits, interruptions } from "../src/core/collectors.ts";
+import type { RunRecord } from "../src/core/types.ts";
 
 const dir = join(import.meta.dirname, "./.tmp/collectors/records");
 test.after(() => rmSync(join(import.meta.dirname, "./.tmp/collectors"), { recursive: true, force: true }));

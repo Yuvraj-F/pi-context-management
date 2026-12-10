@@ -5,12 +5,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildGraphReference, COMMON_NODE_FIELDS, NODE_TYPE_INFO, nodeTypesSection, PER_TYPE_FIELDS } from "../src/reference-gen.ts";
-import { GRAPH_REFERENCE } from "../src/reference.ts";
-import { SCAN_RULE_LABELS } from "../src/scan.ts";
-import { ARTIFACT_CAP, MAX_ARTIFACT_BYTES } from "../src/artifacts.ts";
+import { buildGraphReference, COMMON_NODE_FIELDS, NODE_TYPE_INFO, nodeTypesSection, PER_TYPE_FIELDS } from "../src/core/reference-gen.ts";
+import { GRAPH_REFERENCE } from "../src/core/reference.ts";
+import { SCAN_RULE_LABELS } from "../src/core/scan.ts";
+import { ARTIFACT_CAP, MAX_ARTIFACT_BYTES } from "../src/core/artifacts.ts";
 
-const typesSrc = readFileSync(join(import.meta.dirname, "../src/types.ts"), "utf8");
+const typesSrc = readFileSync(join(import.meta.dirname, "../src/core/types.ts"), "utf8");
 
 /** Field names declared on the NodeDef interface, parsed from the source (the schema isn't runtime data). */
 const nodeDefFields = (): string[] => {

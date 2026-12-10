@@ -4,12 +4,12 @@
 import { execSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { RunState } from "./engine.ts";
-import { recordsDir, graphDir, hashFile } from "./loader.ts";
-import { appendEvent, readEvents, type RunEnd } from "./events.ts";
-import { readEdits, readVersion } from "./records.ts";
-import { coveredEditsForRun } from "./coverage.ts";
-import type { EditRecord, NodeTrace, RunRecord } from "./types.ts";
+import type { RunState } from "../core/engine.ts";
+import { recordsDir, graphDir, hashFile } from "../core/loader.ts";
+import { appendEvent, readEvents, type RunEnd } from "../core/events.ts";
+import { readEdits, readVersion } from "../core/records.ts";
+import { coveredEditsForRun } from "../core/coverage.ts";
+import type { EditRecord, NodeTrace, RunRecord } from "../core/types.ts";
 
 /** Run state lives in the records dir: run-state.json. Absent or node=null → not running. */
 const runStatePath = (project: string) => join(recordsDir(project), "run-state.json");

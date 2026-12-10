@@ -1,5 +1,5 @@
 /** `/graph` (no subcommand): status — graph shape, approval state, run state. */
-import { graphDir, recordsDir, loadGraph } from "../loader.ts";
+import { graphDir, recordsDir, loadGraph } from "../../core/loader.ts";
 import { readRunState } from "../runtime.ts";
 
 export function statusCommand(_pi: unknown, project: string, ctx: any) {

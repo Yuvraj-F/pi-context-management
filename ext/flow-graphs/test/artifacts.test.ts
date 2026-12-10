@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { artifacts } from "../src/validators/artifacts.ts";
-import { renderInputs, startRun, advance } from "../src/engine.ts";
-import { seedGraph } from "../src/seed.ts";
-import type { GraphFile, NodeDef } from "../src/types.ts";
+import { artifacts } from "../src/core/validators/artifacts.ts";
+import { renderInputs, startRun, advance } from "../src/core/engine.ts";
+import { seedGraph } from "../src/core/seed.ts";
+import type { GraphFile, NodeDef } from "../src/core/types.ts";
 
 const ctx = { dir: "/x" };
 const g = (nodes: NodeDef[], edges: Array<[string, string, string]>): GraphFile => ({
@@ -116,7 +116,7 @@ test("advance carries the artifact store and visit counts through steps (spread 
   assert.deepEqual(r.state.visits, s0.visits);
 });
 
-import { enterNode, recordArtifacts, resolveInputs, missingRequiredFor, implicitProduces, qualifiedProduces, MAX_ARTIFACT_BYTES } from "../src/artifacts.ts";
+import { enterNode, recordArtifacts, resolveInputs, missingRequiredFor, implicitProduces, qualifiedProduces, MAX_ARTIFACT_BYTES } from "../src/core/artifacts.ts";
 
 test("llm and user nodes implicitly produce response; code/approval do not", () => {
   assert.deepEqual(implicitProduces({ name: "a", type: "llm", outputs: [] }), ["response"]);

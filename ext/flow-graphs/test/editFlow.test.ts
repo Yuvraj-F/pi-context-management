@@ -4,9 +4,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges } from "../src/editFlow.ts";
-import { readEdits } from "../src/records.ts";
-import { loadGraph } from "../src/loader.ts";
+import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges } from "../src/core/editFlow.ts";
+import { readEdits } from "../src/core/records.ts";
+import { loadGraph } from "../src/core/loader.ts";
 
 const project = () => {
   const p = mkdtempSync(join(tmpdir(), "fg-edit-"));

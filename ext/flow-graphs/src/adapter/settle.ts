@@ -2,8 +2,8 @@
  * the agent. Also implements the reserved "ask"/"choose" escapes (involve the user, re-enter the node). */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
-import { graphDir, loadGraph } from "./loader.ts";
-import { advance, planNode } from "./engine.ts";
+import { graphDir, loadGraph } from "../core/loader.ts";
+import { advance, planNode } from "../core/engine.ts";
 import { readRunState, writeRunState, logEvent, pendingPath, openRun, logCoverage, finishRun, writePending } from "./runtime.ts";
 import { drive } from "./drive.ts";
 

@@ -4,9 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { appendJsonl, readJsonl } from "../src/jsonl.ts";
-import { appendEvent, readEvents } from "../src/events.ts";
-import { readRunRecords } from "../src/records.ts";
+import { appendJsonl, readJsonl } from "../src/core/jsonl.ts";
+import { appendEvent, readEvents } from "../src/core/events.ts";
+import { readRunRecords } from "../src/core/records.ts";
 
 const dir = join(import.meta.dirname, "./.tmp/jsonl/records");
 const clean = () => rmSync(join(import.meta.dirname, "./.tmp/jsonl"), { recursive: true, force: true });

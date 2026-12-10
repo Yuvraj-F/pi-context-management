@@ -1,10 +1,10 @@
 /** Drive the graph: perform the current node's action; loop over non-LLM nodes, pause on LLM (waits for node_done). */
-import { loadGraph, graphDir, readApprovedNode } from "./loader.ts";
-import { advance, planNode, renderInputs, type RunState } from "./engine.ts";
-import { runCodeNode, DEFAULT_CODE_TIMEOUT_MS } from "./code-worker.ts";
-import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./artifacts.ts";
+import { loadGraph, graphDir, readApprovedNode } from "../core/loader.ts";
+import { advance, planNode, renderInputs, type RunState } from "../core/engine.ts";
+import { runCodeNode, DEFAULT_CODE_TIMEOUT_MS } from "../core/code-worker.ts";
+import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "../core/artifacts.ts";
 import { readRunState, writeRunState, logEvent, openRun, logCoverage, finishRun } from "./runtime.ts";
-import type { NodeTrace } from "./types.ts";
+import type { NodeTrace } from "../core/types.ts";
 
 export async function drive(project: string, ctx: any): Promise<string | undefined> {
   const loaded = loadGraph(graphDir(project));

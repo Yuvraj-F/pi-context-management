@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { entriesSince, lastAssistantText, sessionRef, type EntryLike } from "../src/capture.ts";
+import { entriesSince, lastAssistantText, sessionRef, type EntryLike } from "../src/core/capture.ts";
 
 const msg = (id: string, role: string, content: unknown): EntryLike => ({ id, type: "message", message: { role, content } });
 const text = (t: string) => [{ type: "text", text: t }];
@@ -48,7 +48,7 @@ test("sessionRef: file, exclusive start, last id, count, stable content hash tha
 });
 
 test("lastTurnText: only text after the last user-side entry counts", async () => {
-  const { lastTurnText } = await import("../src/capture.ts");
+  const { lastTurnText } = await import("../src/core/capture.ts");
   const a = (id: string, text: string) => ({ id, type: "message", message: { role: "assistant", content: text } });
   assert.equal(lastTurnText([{ id: "u", type: "message", message: { role: "user", content: "go" } }, a("a", "work done")]), "work done");
   // a checkpoint exchange before an injected reply: nothing after the reply → null (caller falls back to the summary)

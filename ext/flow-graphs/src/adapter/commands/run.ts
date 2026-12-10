@@ -1,10 +1,10 @@
 /** `/graph run`: approved graph + fresh run state, then drive. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
-import { startRun, type RunState } from "../engine.ts";
-import { graphDir, recordsDir, loadGraph, hashFile } from "../loader.ts";
-import { readEvents, unfinishedRuns, type RunEnd } from "../events.ts";
-import { readVersion } from "../records.ts";
+import { startRun, type RunState } from "../../core/engine.ts";
+import { graphDir, recordsDir, loadGraph, hashFile } from "../../core/loader.ts";
+import { readEvents, unfinishedRuns, type RunEnd } from "../../core/events.ts";
+import { readVersion } from "../../core/records.ts";
 import { readRunState, writeRunState, logEvent, openRun } from "../runtime.ts";
 import { drive } from "../drive.ts";
 

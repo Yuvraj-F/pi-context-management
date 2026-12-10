@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loopThroughApproval } from "../src/validators/loop-through-approval.ts";
-import { nodeFilePath } from "../src/validators/node-file-path.ts";
-import { hashState } from "../src/loader.ts";
-import { scanNodeFile } from "../src/scan.ts";
-import { advance, startRun } from "../src/engine.ts";
-import { importApprovedNode } from "../src/loader.ts";
-import { approve } from "../src/records.ts";
-import { applyStaged, stageCopy, stagingDir, stagingHashes } from "../src/editFlow.ts";
-import { runEditValidators } from "../src/validators.ts";
-import { seedGraph, seedNodeFiles } from "../src/seed.ts";
-import type { EditRecord, GraphFile, NodeType } from "../src/types.ts";
+import { loopThroughApproval } from "../src/core/validators/loop-through-approval.ts";
+import { nodeFilePath } from "../src/core/validators/node-file-path.ts";
+import { hashState } from "../src/core/loader.ts";
+import { scanNodeFile } from "../src/core/scan.ts";
+import { advance, startRun } from "../src/core/engine.ts";
+import { importApprovedNode } from "../src/core/loader.ts";
+import { approve } from "../src/core/records.ts";
+import { applyStaged, stageCopy, stagingDir, stagingHashes } from "../src/core/editFlow.ts";
+import { runEditValidators } from "../src/core/validators.ts";
+import { seedGraph, seedNodeFiles } from "../src/core/seed.ts";
+import type { EditRecord, GraphFile, NodeType } from "../src/core/types.ts";
 
 const g = (nodes: Array<[string, NodeType]>, edges: Array<[string, string]>): GraphFile => ({
   name: "t",

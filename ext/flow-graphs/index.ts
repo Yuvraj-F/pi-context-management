@@ -3,13 +3,13 @@
  * (registry pattern, like validators), the engine loop in src/drive.ts, shared runtime state in
  * src/runtime.ts, the settle boundary in src/settle.ts, tools in src/tools/. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { graphPathReason, guardActive, guardDirs, snap, restore, changed, type Snap } from "./src/guard.ts";
-import { readRunState, logEvent } from "./src/runtime.ts";
-import { registerGraphCommand } from "./src/commands.ts";
-import { registerGraphEditTools } from "./src/tools/graph-edit.ts";
-import { registerReferenceTool } from "./src/tools/reference.ts";
-import { registerNodeDoneTool } from "./src/tools/node-done.ts";
-import { registerSettle } from "./src/settle.ts";
+import { graphPathReason, guardActive, guardDirs, snap, restore, changed, type Snap } from "./src/adapter/guard.ts";
+import { readRunState, logEvent } from "./src/adapter/runtime.ts";
+import { registerGraphCommand } from "./src/adapter/commands.ts";
+import { registerGraphEditTools } from "./src/adapter/tools/graph-edit.ts";
+import { registerReferenceTool } from "./src/adapter/tools/reference.ts";
+import { registerNodeDoneTool } from "./src/adapter/tools/node-done.ts";
+import { registerSettle } from "./src/adapter/settle.ts";
 
 export default function (pi: ExtensionAPI) {
   // Effects-based guard on the editable layer (see src/guard.ts): direct write/edit blocked,

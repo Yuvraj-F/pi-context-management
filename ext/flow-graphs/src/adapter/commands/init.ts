@@ -1,5 +1,5 @@
 /** `/graph init`: install the seed graph and record its approval, so it can run immediately. */
-import { installSeed } from "../init.ts";
+import { installSeed } from "../../core/init.ts";
 
 export async function initCommand(_pi: unknown, project: string, ctx: any) {
   const yes = await ctx.ui.confirm(

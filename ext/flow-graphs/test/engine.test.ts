@@ -1,9 +1,9 @@
 /** Engine transitions: start, advance, sink completion, bad labels, planNode dispatch. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { advance, checkOutput, nodeOf, planNode, startRun, type RunState } from "../src/engine.ts";
-import { seedGraph } from "../src/seed.ts";
-import type { GraphFile } from "../src/types.ts";
+import { advance, checkOutput, nodeOf, planNode, startRun, type RunState } from "../src/core/engine.ts";
+import { seedGraph } from "../src/core/seed.ts";
+import type { GraphFile } from "../src/core/types.ts";
 
 const g = seedGraph();
 

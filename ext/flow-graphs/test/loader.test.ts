@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadGraph, graphDir, hashState } from "../src/loader.ts";
-import { approve } from "../src/records.ts";
-import { seedGraph } from "../src/seed.ts";
-import { runEditValidators } from "../src/validators.ts";
+import { loadGraph, graphDir, hashState } from "../src/core/loader.ts";
+import { approve } from "../src/core/records.ts";
+import { seedGraph } from "../src/core/seed.ts";
+import { runEditValidators } from "../src/core/validators.ts";
 
 const project = join(import.meta.dirname, "./.tmp/project");
 const dir = graphDir(project);
@@ -100,20 +100,20 @@ test("edit validators require prediction, rationale, root-cause id, valid predic
   assert.match(msgs({ ...base, predictions: [{ metric: "m", direction: "sideways", size: "s", window: "w" }] }), /direction/);
 });
 
-import { graphValidators, editValidators } from "../src/validators/index.ts";
-import { structural } from "../src/validators/structural.ts";
-import { reachability } from "../src/validators/reachability.ts";
-import { loopThroughApproval } from "../src/validators/loop-through-approval.ts";
-import { outputsMatchEdges } from "../src/validators/outputs-match-edges.ts";
-import { nodeFilesExist } from "../src/validators/node-files-exist.ts";
-import { nodeFilePath } from "../src/validators/node-file-path.ts";
-import { artifacts } from "../src/validators/artifacts.ts";
-import { unreferencedFiles } from "../src/validators/unreferenced-files.ts";
-import { editPrediction } from "../src/validators/edit-prediction.ts";
-import { editRationale } from "../src/validators/edit-rationale.ts";
-import { editRootCauseId } from "../src/validators/edit-root-cause-id.ts";
-import { editPredictions } from "../src/validators/edit-predictions.ts";
-import { editPredictionMetrics } from "../src/validators/edit-prediction-metrics.ts";
+import { graphValidators, editValidators } from "../src/core/validators/index.ts";
+import { structural } from "../src/core/validators/structural.ts";
+import { reachability } from "../src/core/validators/reachability.ts";
+import { loopThroughApproval } from "../src/core/validators/loop-through-approval.ts";
+import { outputsMatchEdges } from "../src/core/validators/outputs-match-edges.ts";
+import { nodeFilesExist } from "../src/core/validators/node-files-exist.ts";
+import { nodeFilePath } from "../src/core/validators/node-file-path.ts";
+import { artifacts } from "../src/core/validators/artifacts.ts";
+import { unreferencedFiles } from "../src/core/validators/unreferenced-files.ts";
+import { editPrediction } from "../src/core/validators/edit-prediction.ts";
+import { editRationale } from "../src/core/validators/edit-rationale.ts";
+import { editRootCauseId } from "../src/core/validators/edit-root-cause-id.ts";
+import { editPredictions } from "../src/core/validators/edit-predictions.ts";
+import { editPredictionMetrics } from "../src/core/validators/edit-prediction-metrics.ts";
 
 test("registry holds exactly the expected validators (a dropped file shows up here)", () => {
   assert.deepEqual(graphValidators, [structural, reachability, loopThroughApproval, outputsMatchEdges, nodeFilesExist, nodeFilePath, artifacts, unreferencedFiles]);
