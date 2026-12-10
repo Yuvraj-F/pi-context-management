@@ -7,6 +7,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATE_RE, OVERVIEW_NAME, RESERVED_FILES, TASKS_DIR, TASK_SLUG_RE } from "./constants.ts";
+import { allocId, formatMarker, hashFileAt, loadBindings, normalizePath, saveBindings, type BindingsData } from "./bindings.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 import { appendToSection, bareTitle, findSections, normalizeEnd, structureProblem } from "./sections.ts";
 import { commitFiles, type TxnResult } from "./txn.ts";
@@ -35,11 +36,14 @@ function newCatchAll(name: string, task: string): string {
   return `# ${task}: ${name.replace(/\.md$/, "")}\n`;
 }
 
-/** Append a dated section (or add to today's section of the same title) to decisions/pitfalls/findings. */
+/** Append a dated section (or add to today's section of the same title) to decisions/pitfalls/findings.
+ * `paths` binds the note to files/directories (file-tied memory): an ID marker is written into the prose
+ * and the sidecar bindings.json is updated in the same commit. `today` is the store-local date. */
 export function addEntry(
   root: string,
-  p: { kind: EntryKind; title: string; text: string; why?: string; provenance: Provenance; task?: string },
+  p: { kind: EntryKind; title: string; text: string; why?: string; provenance: Provenance; task?: string; paths?: string[]; retryWhen?: string; predict?: string },
   today: string,
+  cwd?: string,
 ): TxnResult {
   if (!FILE_OF[p.kind]) return fail(`kind must be one of: ${Object.keys(FILE_OF).join(", ")}`);
   if (!checkProvenance(p.provenance)) return fail('provenance must be "user" or "inferred"');
@@ -48,17 +52,61 @@ export function addEntry(
   const problem = structureProblem(p.text ?? "");
   if (problem) return fail(problem);
   if (p.why !== undefined && (!oneLine(p.why) || p.why.trim() === "")) return fail("why must be one non-empty line");
+  for (const [k, v] of Object.entries({ "retry-when": p.retryWhen, predict: p.predict })) {
+    if (v !== undefined && (!oneLine(v) || v.trim() === "")) return fail(`${k} must be one non-empty line`);
+  }
   const t = targetFile(root, FILE_OF[p.kind], p.task);
   if ("error" in t) return fail(t.error);
 
+  // Bindings: allocate the ID first (never reused, even if the commit fails), normalise paths,
+  // fingerprint existing files at bind time.
+  let data: BindingsData | null = null;
+  let id: string | null = null;
+  let marker = "";
+  let displayBinds: string[] = [];
+  let bindingRecords: ReturnType<typeof normalizePath>[] = [];
+  if (Array.isArray(p.paths) && p.paths.length && cwd) {
+    data = loadBindings(root);
+    id = allocId(data, p.kind);
+    bindingRecords = p.paths.slice(0, 8).map((x) => normalizePath(cwd, x)).filter((x): x is NonNullable<ReturnType<typeof normalizePath>> => x !== null);
+    displayBinds = bindingRecords.map((b) => b.path);
+    if (!bindingRecords.length) return fail("paths: none of the given paths could be resolved");
+    marker = formatMarker(id, {
+      binds: bindingRecords.map((b) => b.path.startsWith(cwd) ? b.path.slice(cwd.length + 1) : b.path),
+      retryWhen: p.retryWhen?.trim() || null,
+      predict: p.predict?.trim() || null,
+      verified: today,
+    });
+  }
+
   const header = `## ${today} (${title})`;
-  const body = [`[${p.provenance}] ${today}: ${p.text.trim()}${p.why ? ` Why: ${p.why.trim()}` : ""}`];
+  const bodyLine = `[${p.provenance}] ${today}: ${p.text.trim().split("\n")[0]}${marker}${p.text.includes("\n") ? "\n" + p.text.trim().split("\n").slice(1).join("\n") : ""}${p.why ? `\nWhy: ${p.why.trim()}` : ""}`;
+  const body = [bodyLine];
   const old = read(root, t.rel) ?? newCatchAll(FILE_OF[p.kind], p.task ?? "");
   let lines = old.replace(/\r\n/g, "\n").replace(/\s+$/, "").split("\n");
   const sec = findSections(lines).find((s) => s.title === header.slice(3));
   if (sec) lines = appendToSection(lines, sec, ["", ...body]);
   else lines.push("", header, "", ...body);
-  return commitFiles(root, { [t.rel]: normalizeEnd(lines.join("\n")) }, today);
+  const res = commitFiles(root, { [t.rel]: normalizeEnd(lines.join("\n")) }, today);
+  if (res.ok && data && id && bindingRecords.length) {
+    data.notes[id] = {
+      file: t.rel,
+      kind: p.kind,
+      origin: p.provenance,
+      created: today,
+      verified: today,
+      retryWhen: p.retryWhen?.trim() || null,
+      ttl: null,
+      bindings: bindingRecords.map((b) => ({ path: b.path, type: b.type, ...(b.type === "file" ? { hash: hashFileAt(b.path) } : {}) })),
+      hits: { injected: 0, confirmed: 0, lastHit: null },
+    };
+    try {
+      saveBindings(root, data);
+    } catch {
+      // sidecar write failure must not fail the entry; reindex can rebuild it
+    }
+  }
+  return res;
 }
 
 export const FACT_RE = /^- \[(?:user|inferred)\] \d{4}-\d{2}-\d{2}: \*\*(.+?)\*\*/;

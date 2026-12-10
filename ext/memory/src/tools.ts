@@ -23,7 +23,7 @@ interface Def {
   label: string;
   description: string;
   parameters: Record<string, unknown>;
-  run: (root: string, params: any, today: string) => TxnResult | string;
+  run: (root: string, params: any, today: string, cwd: string) => TxnResult | string;
 }
 
 const DEFS: Def[] = [
@@ -46,6 +46,9 @@ const DEFS: Def[] = [
         text: str("The entry: decision + outcome; pitfall as symptom → cause → fix; finding as the result. No headings."),
         why: str("Optional one-line reason (for decisions: why this was chosen)."),
         provenance: PROV,
+        paths: { type: "array", items: { type: "string" }, description: "Optional file/directory paths this note is about (file-tied memory): the note is then shown automatically whenever a tool call touches them. Use the paths this run actually touched." },
+        retryWhen: str("Optional, pitfalls only: under what condition retrying the failed approach is worthwhile (one line)."),
+        predict: str("Optional one-line predicted outcome, e.g. 'this should stop X happening again'. Confirmed later against reality."),
         task: TASK,
       },
       required: ["kind", "title", "text", "provenance"],
@@ -105,7 +108,7 @@ export function createTools() {
       try {
         const held = gateCheck(d.name, root, params);
         if (held) return { content: [{ type: "text" as const, text: `NOT saved: ${held}` }], details: {}, isError: true };
-        res = d.run(root, params ?? {}, today);
+        res = d.run(root, params ?? {}, today, ctx?.cwd ?? process.cwd());
         if (typeof res !== "string" && res.ok) gateWritten(d.name, root, params);
       } catch (e) {
         res = { ok: false, message: `error: ${(e as Error).message}`, changed: [] };
