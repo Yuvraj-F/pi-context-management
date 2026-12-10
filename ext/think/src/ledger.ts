@@ -14,6 +14,9 @@ import type { ContextEntry } from "./window.ts";
 
 export const LEDGER_TYPE = "thinker-ledger";
 
+/** The prompt sentences describing the ledger — owned here so the model is only told about it while it is active. */
+export const LEDGER_PROMPT_NOTE = "- The run ledger (a message in context) lists what earlier runs in this session did: goal, result, tools, files.";
+
 /** How many runs the ledger keeps. Bounded: the point is that context must not grow unboundedly. */
 export const MAX_LEDGER_RUNS = 6;
 /** Tool-call lines per record. */

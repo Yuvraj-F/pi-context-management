@@ -25,11 +25,12 @@
  * PI_THINKER_KEEP (default 2; 0 = keep all), so a long session stays close to a fresh session's context. The memory
  * extension supplies the durable record (index + active task state) in the system prompt (src/window.ts).
  *
- * Run ledger + snippets + recall: when a run collapses, its tool results are saved VERBATIM to
- * .pi/think/snippets/<runId>/ (src/snippets.ts), a bounded rolling ledger of the last runs stays in context
- * as ONE `custom_message` (src/ledger.ts), and the read-only `recall` tool (src/recall.ts) searches the
- * snippets — bounded context without lost information. The tool is registered once at startup and
- * refused in code while the thinker is off.
+ * Run snippets + ledger + recall: when a run collapses, its tool results are saved VERBATIM to
+ * .pi/think/snippets/<runId>/ (src/snippets.ts) — always on. The rolling ledger (src/ledger.ts,
+ * ONE `custom_message`) and the `recall` tool (src/recall.ts) are PARKED by default (2026-12-11):
+ * agents rarely used them, re-running commands instead. Enable with PI_THINKER_LEDGER=1. Each
+ * module owns its prompt sentences (PROMPT_NOTE export) so the model is only ever told about what
+ * is active; the tool is registered once at startup and refused in code while off.
  *
  * No report tool, no child process, no extra LLM request.
  *
@@ -56,9 +57,9 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { SUMMARY_TYPE, UI_COMPACT_TYPE, buildThinkerSummary, isFinalAnswer, type ThinkerSummary } from "./src/summary.ts";
 import { olderExchangeIds } from "./src/window.ts";
-import { LEDGER_TYPE, MAX_LEDGER_RUNS, buildRunRecord, findLedgerEntry, renderLedger, type RunRecord } from "./src/ledger.ts";
+import { LEDGER_PROMPT_NOTE, LEDGER_TYPE, MAX_LEDGER_RUNS, buildRunRecord, findLedgerEntry, renderLedger, type RunRecord } from "./src/ledger.ts";
 import { runSlug, saveSnippets, snippetsRoot, textOfResult, type SnippetItem } from "./src/snippets.ts";
-import { createRecallTool } from "./src/recall.ts";
+import { RECALL_PROMPT_NOTE, createRecallTool } from "./src/recall.ts";
 
 const THINKER_RULES = `
 
@@ -66,9 +67,7 @@ const THINKER_RULES = `
 Work exactly as you normally would: use tools and narrate progress as you go.
 Your FINAL message of each request (the one with no tool calls) is the only part of the work that stays in your context: once you finish, all earlier tool calls, tool results and intermediate messages are dropped, and so are older requests and answers (only the last few exchanges stay).
 So make the final message a complete, self-contained answer. Include every fact, file path, decision, command result and caveat that later turns will need, and do not refer to "above" or to earlier messages.
-Past work is not lost, only out of context:
-- The run ledger (a message in context) lists what earlier runs in this session did: goal, result, tools, files.
-- Their full verbatim tool results are saved under .pi/think/snippets/<runId>/ — use the \`recall\` tool (or read those files) to search them before re-reading files or re-running commands.
+Past work is not lost, only out of context: dropped tool results are saved verbatim under .pi/think/snippets/<runId>/ and can be searched before re-reading files or re-running commands.
 Durable knowledge belongs in project memory (memory tools); work that must outlive this session belongs in files.
 `;
 
@@ -96,9 +95,15 @@ function thinkerEnabled(cwd: string): boolean {
 	return envBool("PI_THINKER", false) || existsSync(join(thinkerDir(cwd), "enabled"));
 }
 
+/** Ledger + recall are parked by default (PI_THINKER_LEDGER=1 re-enables). Snippets always save. */
+function ledgerRecallEnabled(): boolean {
+	return envBool("PI_THINKER_LEDGER", false);
+}
+
 export default function (pi: ExtensionAPI) {
 	// Registered once at startup — a byte-stable tool list; refusal while off happens in the tool itself.
-	pi.registerTool(createRecallTool(thinkerEnabled) as any);
+	// Parked with the ledger (PI_THINKER_LEDGER=1 re-enables).
+	if (ledgerRecallEnabled()) pi.registerTool(createRecallTool(thinkerEnabled) as any);
 
 	// Entry IDs (assistant messages + tool results) of tool-using turns since the
 	// last final answer. Only valid for the current branch: reset on session start.
@@ -165,7 +170,8 @@ export default function (pi: ExtensionAPI) {
 			runPrompt = event.prompt;
 		}
 		const note = staleIds.length ? STALE_NOTE : "";
-		if (sections) sections.thinker = (THINKER_RULES + note).trim();
+		const moduleNotes = ledgerRecallEnabled() ? `\n${LEDGER_PROMPT_NOTE}\n${RECALL_PROMPT_NOTE}` : "";
+		if (sections) sections.thinker = (THINKER_RULES + moduleNotes + note).trim();
 	});
 
 	// Compaction with the thinker on: cancel the threshold compaction (manual /compact and overflow recovery keep
@@ -252,8 +258,8 @@ export default function (pi: ExtensionAPI) {
 		const ids = [...new Set([...targets, ...old])];
 		const edits = ids.map((targetId) => ({ type: "context_edit" as const, targetId, replacement: null }));
 
-		// Ledger + snippets: the results being collapsed are saved verbatim, and a bounded rolling
-		// record of this run replaces the previous ledger entry (src/ledger.ts, src/snippets.ts).
+		// Snippets always save (verbatim copies of what is being collapsed). Ledger parked by default:
+		// PI_THINKER_LEDGER=1 re-enables the rolling record entry.
 		const when = new Date();
 		const runId = runSlug(when, runPrompt ?? "");
 		let snippetsStatus: string;
@@ -262,18 +268,22 @@ export default function (pi: ExtensionAPI) {
 			if (!runResults.length) snippetsStatus = "none this run";
 			else snippetsStatus = r.truncated ? `${r.saved} saved, some truncated` : `${r.saved} saved verbatim`;
 		} catch {
-			// read-only fs etc. — the ledger still works, recall just finds nothing
-			snippetsStatus = "capture failed — recall will find nothing for this run";
+			// read-only fs etc. — snippets just capture nothing this run
+			snippetsStatus = "capture failed";
 		}
-		const prev = findLedgerEntry(event.context?.contextEntries ?? []);
-		const record = buildRunRecord({ runId, time: when.toISOString(), prompt: runPrompt ?? "(run started by an extension, not the user)", answer: runAnswer, snippets: snippetsStatus, rawCalls: runCalls });
-		const records: RunRecord[] = [...(prev?.records ?? []), record].slice(-MAX_LEDGER_RUNS);
-		const ledger = { type: "custom_message" as const, customType: LEDGER_TYPE, content: renderLedger(records), display: false, details: { records } };
-		const out = [...(event.entries ?? []), ...edits, ...(prev ? [{ type: "context_edit" as const, targetId: prev.id, replacement: null }] : []), ledger];
+		let ledger: any = null;
+		let records: RunRecord[] = [];
+		const prev = ledgerRecallEnabled() ? findLedgerEntry(event.context?.contextEntries ?? []) : null;
+		if (ledgerRecallEnabled()) {
+			const record = buildRunRecord({ runId, time: when.toISOString(), prompt: runPrompt ?? "(run started by an extension, not the user)", answer: runAnswer, snippets: snippetsStatus, rawCalls: runCalls });
+			records = [...(prev?.records ?? []), record].slice(-MAX_LEDGER_RUNS);
+			ledger = { type: "custom_message" as const, customType: LEDGER_TYPE, content: renderLedger(records), display: false, details: { records } };
+		}
+		const out = [...(event.entries ?? []), ...edits, ...(prev ? [{ type: "context_edit" as const, targetId: prev.id, replacement: null }] : []), ...(ledger ? [ledger] : [])];
 		resetRunData();
 
 		if (envBool("PI_THINKER_VERBOSE", false)) {
-			ctx.ui?.notify?.(`thinker: collapsed ${edits.length} entries from model context (ledger: ${records.length} runs, ${snippetsStatus})`, "info");
+			ctx.ui?.notify?.(`thinker: collapsed ${edits.length} entries from model context (snippets: ${snippetsStatus}${ledgerRecallEnabled() ? `, ledger: ${records.length} runs` : ""})`, "info");
 		}
 		// Verified (pi 1.5.0 emitBoundary): a handler's returned `entries` REPLACE the
 		// accumulated list, so the spread of event.entries is required.
@@ -291,7 +301,7 @@ export default function (pi: ExtensionAPI) {
 			if (!arg) {
 				ctx.ui.notify(
 					thinkerEnabled(ctx.cwd)
-						? "thinker: ON — after each run only the final answer stays in the model's context; a bounded rolling run ledger stays in context and collapsed tool results are saved to .pi/think/snippets/<runId>/ (searchable with the `recall` tool). `/think off` to pause."
+						? `thinker: ON — after each run only the final answer stays in the model's context; dropped tool results are saved to .pi/think/snippets/<runId>/${ledgerRecallEnabled() ? " (recall tool + run ledger active)" : " (recall + ledger parked; PI_THINKER_LEDGER=1 re-enables)"}. \`/think off\` to pause.`
 						: "thinker: OFF for this project. `/think on` to enable.",
 					"info",
 				);
