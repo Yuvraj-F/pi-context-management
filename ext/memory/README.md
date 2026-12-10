@@ -24,10 +24,20 @@ composes it with `ext/think`. Never load both at once (double registration).
   start). Creating a task or fact and `memory_add` (append-only) are not gated.
 - **Active task state in the prompt:** State and Next steps of the two most recently updated active tasks are injected
   with the index on every run (`src/taskstate.ts`), so a run builds on what memory records, not on old chat.
+- **File-tied memory (phase 1, `src/bindings.ts` + `src/inject.ts`):** notes can bind to files/directories
+  (`memory_add` gains `paths`, plus `retryWhen` for pitfalls and `predict` for predicted outcomes). Each bound note
+  gets a stable ID (`P-14`); the prose entry carries an ID marker, the sidecar `bindings.json` holds path → note
+  (absolute normalized paths, sha256 of the bound file at bind time, hit counters; rebuildable from the prose). When
+  a tool call touches a bound path: **edit/write are blocked once** with the note packet attached (re-send passes;
+  the same call never blocks twice), reads and bash get a non-blocking `memory-bind` message — once per file per
+  prompt. A changed file hash marks the note **stale** (a label on the packet — "verify" — never a suppression).
+  Every injection is appended to the isolated `injection-log.jsonl`; nothing else reads it. Design + schemas:
+  `tmp/memory-design/` (repo scratch).
 - **End-of-run checkpoint:** the extension records the run's successful changes (write/edit, mutating bash such as
   git commit or redirects, other non-read tools) and memory writes. If the run settles (`agent_before_settle`) with
   changes and no memory write, it asks once per prompt, with the recorded list, what belongs in memory (a
-  `memory-checkpoint` message plus one continuation). The thinker collapses the run only after that continuation, so the
+  `memory-checkpoint` message plus one continuation). The continuation also lists the paths this run touched so new
+  notes can bind to them (`paths`). The thinker collapses the run only after that continuation, so the
   agent answers with its thinking and tool calls still in context. The wording tells it to store only what a tool or the
   user showed it, never guesses about the environment. `MEMORY_CHECKPOINT=0` turns it off (`src/checkpoint.ts`).
 - **Atomic writes:** a tool call builds the new file contents, writes them, lints the whole store and restores the
@@ -42,6 +52,8 @@ composes it with `ext/think`. Never load both at once (double registration).
 
 ```
 INDEX.md                          generated, never edited          audit.jsonl   tool-write log (not indexed)
+bindings.json                     generated sidecar: path → note (file-tied memory; code-written, rebuildable)
+injection-log.jsonl               append-only injection log (isolated; nothing else reads it)
 decisions.md facts.md pitfalls.md findings.md   project-level catch-alls (H1 + dated H2 sections)
 tasks/<slug>/overview.md          task state: frontmatter status|updated|description, ## State, ## Next steps
 tasks/<slug>/{decisions,facts,pitfalls,findings}.md   task-level, on demand        tasks/<slug>/<other>   artifacts
@@ -60,9 +72,11 @@ tasks/archive/<slug>/             archived done tasks (whole dir)
 | `src/indexgen.ts` | Deterministic INDEX.md, budget, truncation, atomic write-if-changed. |
 | `src/lint.ts` · `rollup.ts` | Lint rules · archive of old done tasks. |
 | `src/txn.ts` | `commitFiles`: write → lint → keep or restore. The only code path that writes memory files for the tools. |
-| `src/ops.ts` | `addEntry`, `setFact`, `setTask`, `editSection`: build new contents, delegate to `txn`. |
+| `src/ops.ts` | `addEntry`, `setFact`, `setTask`, `editSection`: build new contents, delegate to `txn`. `addEntry` writes ID markers and registers sidecar bindings. |
 | `src/tools.ts` · `search.ts` · `audit.ts` | Tool definitions (JSON-schema params) · keyword search · audit log. |
 | `src/gate.ts` | Read-before-replace gate for the replacing tools. |
+| `src/bindings.ts` | Sidecar bindings.json (path → note, hashes, counters), entry markers, path collector. |
+| `src/inject.ts` | Injection packets (budget/priority), note prose lookup, injection log. |
 | `src/checkpoint.ts` | Which calls count as changes; the end-of-run checkpoint text. |
 | `src/taskstate.ts` | The active-task State/Next steps block added to the prompt. |
 | `src/guard.ts` · `enabled.ts` | Lock-down checks · on/off state. |

@@ -11,8 +11,8 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BUDGET_BYTES, BUDGET_LINES, LINT_CAP_PER_PROMPT, LINT_CAP_PER_SIGNATURE } from "./src/constants.ts";
-import { MEMORY_WRITE_TOOLS, checkpointText, callKey, isMutating, type Call } from "./src/checkpoint.ts";
-import { collectPaths, loadBindings, lookupPath } from "./src/bindings.ts";
+import { MEMORY_WRITE_TOOLS, bindingHint, checkpointText, callKey, isMutating, type Call } from "./src/checkpoint.ts";
+import { collectPaths, displayPath, loadBindings, lookupPath } from "./src/bindings.ts";
 import { buildPacket, countHits, logInjection, type InjectionHit } from "./src/inject.ts";
 import { resetGate } from "./src/gate.ts";
 import { WRITE_TRIGGER_RE, WRITE_TRIGGER_TEXT, loadRules } from "./src/contract.ts";
@@ -203,22 +203,28 @@ export default function (pi: ExtensionAPI) {
   // MEMORY_CHECKPOINT=0 turns it off.
   const startedArgs = new Map<string, any>();
   let runCalls: Call[] = [];
+  // Paths observed in successful tool calls this run (same collector as injection) — checkpoint binding hints.
+  let runPaths = new Set<string>();
   let memoryWrote = false;
   pi.on("agent_start", () => {
     resetGate();
     runCalls = [];
+    runPaths = new Set();
     memoryWrote = false;
     startedArgs.clear();
   });
   pi.on("tool_execution_start", (event: any) => {
     startedArgs.set(event.toolCallId, event.args);
   });
-  pi.on("tool_execution_end", (event: any) => {
+  pi.on("tool_execution_end", (event: any, ctx: any) => {
     const args = startedArgs.get(event.toolCallId);
     startedArgs.delete(event.toolCallId);
     if (event.isError || event.parentToolCallId) return;
     if ((MEMORY_WRITE_TOOLS as readonly string[]).includes(event.toolName)) memoryWrote = true;
-    else if (isMutating(event.toolName, args)) runCalls.push({ name: event.toolName, key: callKey(args) });
+    else {
+      if (isMutating(event.toolName, args)) runCalls.push({ name: event.toolName, key: callKey(args) });
+      for (const p of collectPaths(event.toolName, args, ctx?.cwd ?? process.cwd())) runPaths.add(p);
+    }
   });
   pi.on("agent_before_settle", (event: any, ctx: any) => {
     try {
@@ -228,7 +234,8 @@ export default function (pi: ExtensionAPI) {
       checkpointAsked = true; // once per prompt: the continuation's own changes do not trigger a second ask
       if (process.env.MEMORY_CHECKPOINT === "0" || inactiveReason(ctx.cwd) !== null) return;
       telemetry(pi, "checkpoint", { calls: calls.length });
-      return { entries: [...event.entries, { type: "custom_message", customType: "memory-checkpoint", content: checkpointText(calls), display: true }], continue: true };
+      const hint = bindingHint([...runPaths].map((p) => displayPath(ctx.cwd, p)));
+      return { entries: [...event.entries, { type: "custom_message", customType: "memory-checkpoint", content: checkpointText(calls) + hint, display: true }], continue: true };
     } catch {
       // the checkpoint must never break a run
     }

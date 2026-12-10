@@ -43,6 +43,20 @@ export function callKey(args: any): string {
   return typeof key === "string" ? clip(key, 100) : "";
 }
 
+/**
+ * Suggestion block for the checkpoint: paths this run touched (from the same collector the
+ * injection dedup uses), so new notes can bind to files still in context. Empty → no block.
+ */
+export function bindingHint(paths: string[]): string {
+  if (!paths.length) return "";
+  const shown = paths.slice(0, 8);
+  return [
+    "",
+    "File-tied memory: notes bound to a path are shown automatically whenever a tool call touches it. If what you store is about specific files/directories from this run, bind it with memory_add's `paths` (and `retryWhen` for pitfalls/dead ends):",
+    ...shown.map((p) => `- ${p}`),
+  ].join("\n");
+}
+
 const MAX_LISTED = 15;
 
 /** The message that asks the agent for its memory update. `calls` is the code-recorded list of changes this run. */
