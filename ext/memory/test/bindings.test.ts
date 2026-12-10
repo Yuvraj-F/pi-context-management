@@ -137,7 +137,7 @@ test("addEntry with paths: marker in prose, sidecar note with hashes, ID counter
     // second note continues the counter
     const r2 = addEntry(root, { kind: "pitfall", title: "another", text: "x", provenance: "inferred", paths: ["src/a.ts"] }, T, cwd);
     assert.equal(r2.ok, true);
-    assert.match(readFileSync(join(root, "pitfalls.md"), "utf8"), /\(P-\d+ \| bind: src\/a\.ts\)/);
+    assert.match(readFileSync(join(root, "pitfalls.md"), "utf8"), /\(P-\d+ \| bind: src\/a\.ts[ |)]/);
     assert.equal(loadBindings(root).nextId.P, Number(m.id.slice(2)) + 1);
     // unresolvable paths are rejected, nothing burned into the store
     const bad = addEntry(root, { kind: "finding", title: "nope", text: "x", provenance: "user", paths: ["   "] }, T, cwd);

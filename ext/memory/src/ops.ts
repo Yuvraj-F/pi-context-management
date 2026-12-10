@@ -80,8 +80,15 @@ export function addEntry(
   }
 
   const header = `## ${today} (${title})`;
-  const bodyLine = `[${p.provenance}] ${today}: ${p.text.trim().split("\n")[0]}${marker}${p.text.includes("\n") ? "\n" + p.text.trim().split("\n").slice(1).join("\n") : ""}${p.why ? `\nWhy: ${p.why.trim()}` : ""}`;
-  const body = [bodyLine];
+  // Marker goes at the end of the bullet's FIRST line (parseMarker reads the bullet line); Why stays inline at
+  // the end of the text as before, before the marker.
+  const textLines = p.text.trim().split("\n");
+  const first = `[${p.provenance}] ${today}: ${textLines[0]}`;
+  const rest = textLines.slice(1);
+  const withWhy = p.why ? [...rest.slice(0, -1), `${rest.length ? rest[rest.length - 1] : textLines[0]} Why: ${p.why.trim()}`] : rest;
+  // single-line: first+Why+marker; multiline: first+marker, rest…, Why at the end of the last line
+  const firstLine = rest.length ? `${first}${marker}` : `${first}${p.why ? ` Why: ${p.why.trim()}` : ""}${marker}`;
+  const body = rest.length ? [firstLine, ...withWhy] : [firstLine];
   const old = read(root, t.rel) ?? newCatchAll(FILE_OF[p.kind], p.task ?? "");
   let lines = old.replace(/\r\n/g, "\n").replace(/\s+$/, "").split("\n");
   const sec = findSections(lines).find((s) => s.title === header.slice(3));

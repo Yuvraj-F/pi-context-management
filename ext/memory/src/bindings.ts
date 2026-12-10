@@ -71,8 +71,8 @@ export function loadBindings(root: string): BindingsData {
 
 // ---- entry markers (the prose side of a binding) ----
 
-/** First line of an entry bullet: `- [user] 2026-12-11: text …` */
-export const ENTRY_BULLET_RE = /^- \[(user|inferred)\] (\d{4}-\d{2}-\d{2}): (.*)$/;
+/** First line of an entry bullet: `[user] 2026-12-11: text …` (dash optional — older stores write one). */
+export const ENTRY_BULLET_RE = /^-? ?\[(user|inferred)\] (\d{4}-\d{2}-\d{2}): (.*)$/;
 /** Trailing machine marker: ` (P-14 | bind: /a/b.ts; /c/ | retry-when: … | verified: 2026-12-11 | predict: …)` */
 const MARKER_RE = /\s*\(([A-Z])-(\d+)\s*(?:\|([^()]*))?\)\s*$/;
 
