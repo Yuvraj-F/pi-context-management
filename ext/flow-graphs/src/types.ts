@@ -129,6 +129,11 @@ export interface RunRecord {
   nodesExecuted: string[];
   /** edges crossed, in order */
   edgesCrossed: Array<{ from: string; label: string; to: string }>;
+  /** user messages sent while a node was working (intervention events, counted at run end);
+   * absent on records written before this field existed (collectors treat it as 0) */
+  steers?: number;
+  /** ask/choose consultations (node-ask events, counted at run end); same caveat as steers */
+  asks?: number;
   /** git commit hash at run start and end (repo state the run worked in) */
   gitStart?: string;
   gitEnd?: string;

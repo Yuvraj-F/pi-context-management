@@ -143,6 +143,12 @@ test("seed walk: artifacts, response capture, refused exit, session ref, run rec
   assert.equal(plan.session.file, "/s/session.jsonl");
   assert.equal(plan.session.fromId, "e0");
   assert.equal(plan.session.entries, 4);
+  // ask/choose consultations do NOT cross an edge (the node stays current); asks are counted from
+  // node-ask events instead, steers from mid-node user messages (none in this walk — all replies
+  // here went through node/user prompts)
+  assert.equal(endEvents[0].record.edgesCrossed.filter((e: any) => e.label === "ask").length, 0);
+  assert.equal(endEvents[0].record.asks, 1); // the "which format?" ask
+  assert.equal(endEvents[0].record.steers, 0);
   assert.equal(plan.session.toId, "e2");
   const picks = trace.filter((t: any) => t.node === "pick-item");
   assert.equal(picks.length, 3);

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { appendEvent } from "../src/events.ts";
-import { collect, collectAll, metricsKnown, reworkCount, nodesToFinish } from "../src/collectors.ts";
+import { collect, collectAll, metricsKnown, reworkCount, nodesToFinish, labelExits, interruptions } from "../src/collectors.ts";
 import type { RunRecord } from "../src/types.ts";
 
 const dir = join(import.meta.dirname, "../../tmp-test-collectors/records");
@@ -38,8 +38,8 @@ test("collect scores every run; coveredEdits ride along for per-edit windows", (
     rec({ id: "r2", version: 2, nodesExecuted: ["plan", "verify", "verify", "finish"], coveredEdits: [{ editId: "e1", nodes: ["verify"], edges: [] }] }),
   ]);
   assert.equal(obs.length, 2);
-  assert.deepEqual(obs[0].metrics, { "rework-count": 0, "nodes-to-finish": 2 });
-  assert.deepEqual(obs[1].metrics, { "rework-count": 1, "nodes-to-finish": 4 });
+  assert.deepEqual(obs[0].metrics, { "rework-count": 0, "nodes-to-finish": 2, "rework-exits": 0, "plan-rejection-exits": 0, "steer-count": 0, "ask-count": 0 });
+  assert.deepEqual(obs[1].metrics, { "rework-count": 1, "nodes-to-finish": 4, "rework-exits": 0, "plan-rejection-exits": 0, "steer-count": 0, "ask-count": 0 });
   assert.deepEqual(obs[1].coveredEdits?.[0].editId, "e1");
 });
 
@@ -56,9 +56,26 @@ test("collectAll reads run records from the event log (no runs.jsonl); custom co
   const obs = collectAll(dir);
   assert.equal(obs.length, 1);
   assert.equal(obs[0].runId, "r1");
-  assert.deepEqual(obs[0].metrics, { "rework-count": 0, "nodes-to-finish": 2 });
+  assert.deepEqual(obs[0].metrics, { "rework-count": 0, "nodes-to-finish": 2, "rework-exits": 0, "plan-rejection-exits": 0, "steer-count": 0, "ask-count": 0 });
+});
+
+test("label-exits counts backtrack edges per label; interruptions read steers + asks", () => {
+  const edges = [
+    { from: "verify", label: "rework", to: "feedback" },
+    { from: "feedback", label: "answered", to: "implement" },
+    { from: "plan-approval", label: "rejected", to: "plan-feedback" },
+  ];
+  const r = rec({ edgesCrossed: edges, steers: 3, asks: 2 });
+  assert.deepEqual(labelExits.collect(r), { "rework-exits": 1, "plan-rejection-exits": 1 });
+  assert.deepEqual(interruptions.collect(r), { "steer-count": 3, "ask-count": 2 });
+  // clean run + pre-field record (fields absent) → all zeros
+  const clean = rec({});
+  assert.deepEqual(labelExits.collect(clean), { "rework-exits": 0, "plan-rejection-exits": 0 });
+  assert.deepEqual(interruptions.collect(clean), { "steer-count": 0, "ask-count": 0 });
 });
 
 test("metricsKnown lists what collectors can produce", () => {
-  assert.deepEqual([...metricsKnown([reworkCount, nodesToFinish])].sort(), ["nodes-to-finish", "rework-count"]);
+  assert.deepEqual([...metricsKnown([reworkCount, nodesToFinish, labelExits, interruptions])].sort(), [
+    "ask-count", "nodes-to-finish", "plan-rejection-exits", "rework-count", "rework-exits", "steer-count",
+  ]);
 });

@@ -8,7 +8,7 @@ import { readRunRecords } from "./records.ts";
 import type { RunRecord } from "./types.ts";
 
 /** The per-run input a collector sees (a completed run's record; more sources later if ever needed). */
-export type RunFact = Pick<RunRecord, "id" | "version" | "exit" | "steps" | "nodesExecuted" | "edgesCrossed" | "coveredEdits">;
+export type RunFact = Pick<RunRecord, "id" | "version" | "exit" | "steps" | "nodesExecuted" | "edgesCrossed" | "coveredEdits" | "steers" | "asks">;
 
 export interface Collector {
   /** stable collector id (namespace for its metrics) */
@@ -44,7 +44,40 @@ export const nodesToFinish: Collector = {
   },
 };
 
-export const defaultCollectors: Collector[] = [reworkCount, nodesToFinish];
+/** Backtrack exits from the edge list, one metric per interesting label: rework (the user sent work
+ * back) and rejected (the user rejected the plan). Ask/choose are NOT edges (the node stays current),
+ * they are counted from node-ask events instead (ask-count, below). Other labels are not counted. */
+const LABEL_METRICS: Record<string, string> = {
+  rework: "rework-exits",
+  rejected: "plan-rejection-exits",
+};
+
+export const labelExits: Collector = {
+  id: "label-exits",
+  metrics: Object.values(LABEL_METRICS),
+  collect(run) {
+    const out: Record<string, number> = {};
+    for (const m of Object.values(LABEL_METRICS)) out[m] = 0;
+    for (const e of run.edgesCrossed) {
+      const metric = LABEL_METRICS[e.label];
+      if (metric) out[metric]++;
+    }
+    return out;
+  },
+};
+
+/** User interruptions of one run: steers = the user sent a message while a node was working
+ * (intervention events, counted at run end); asks = the agent consulted the user via the reserved
+ * ask/choose escapes (node-ask events, counted at run end). Absent on pre-field records → 0. */
+export const interruptions: Collector = {
+  id: "interruptions",
+  metrics: ["steer-count", "ask-count"],
+  collect(run) {
+    return { "steer-count": run.steers ?? 0, "ask-count": run.asks ?? 0 };
+  },
+};
+
+export const defaultCollectors: Collector[] = [reworkCount, nodesToFinish, labelExits, interruptions];
 
 /** One run's observations: identity + coverage context + the metric values. */
 export interface Observation {

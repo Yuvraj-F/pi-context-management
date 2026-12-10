@@ -356,6 +356,18 @@ export default function (pi: ExtensionAPI) {
       steps: state.steps,
       nodesExecuted: run.nodesExecuted,
       edgesCrossed: run.edgesCrossed,
+      // interruption counts from the event log: the user's mid-node messages (steers) and the
+      // agent's ask/choose consultations (asks) — stamped here so collectors stay pure functions
+      ...((): Pick<RunRecord, "steers" | "asks"> => {
+        let steers = 0;
+        let asks = 0;
+        for (const e of readEvents(recordsDir(project))) {
+          if (e.run !== state.runId) continue;
+          if (e.type === "intervention" && (e.kind as string) === "user-message") steers++;
+          else if (e.type === "node-ask") asks++;
+        }
+        return { steers, asks };
+      })(),
       gitStart: run.gitStart,
       gitEnd: gitHash(project),
       trace: run.trace,
