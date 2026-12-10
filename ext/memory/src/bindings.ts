@@ -15,10 +15,11 @@
  * Pure module (fs + node:path only), no pi imports; wired in ../index.ts. Tested in
  * ../test/bindings.test.ts.
  */
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { BINDINGS_NAME } from "./constants.ts";
+import { hashFileAt as _hashFileAt, sha256 } from "../../shared/hash.ts";
+import { displayPath as _displayPath, normalizePath as _normalizePath, underCwd as _underCwd } from "../../shared/path.ts";
 
 export const BINDINGS_VERSION = 1;
 
@@ -138,36 +139,12 @@ export function allocId(data: BindingsData, kind: string): string {
 }
 
 export function hashContent(content: string): string {
-  return `sha256:${createHash("sha256").update(content).digest("hex")}`;
+  return `sha256:${sha256(content)}`;
 }
 
-export function hashFileAt(path: string): string | undefined {
-  try {
-    if (!statSync(path).isFile()) return undefined;
-    return `sha256:${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
-  } catch {
-    return undefined;
-  }
-}
+export const hashFileAt = _hashFileAt;
 
-/**
- * Normalise a path as written by the agent into an absolute binding key: relative
- * paths resolve against cwd; existing paths resolve symlinks (the logical path is
- * what tool calls mention, the real path is what the fs serves — key on real, keep
- * logical for display).
- */
-export function normalizePath(cwd: string, p: string): { path: string; type: "file" | "dir" } | null {
-  if (typeof p !== "string" || !p.trim()) return null;
-  const abs = resolve(cwd, p.trim());
-  try {
-    const real = realpathSync(abs);
-    const st = statSync(real);
-    return { path: real, type: st.isDirectory() ? "dir" : "file" };
-  } catch {
-    // not present (yet): still bindable, no hash
-    return { path: abs, type: p.replace(/\\/g, "/").endsWith("/") || !/\.[A-Za-z0-9]+$/.test(abs) ? "dir" : "file" };
-  }
-}
+export const normalizePath = _normalizePath;
 
 /** Lookup one path: exact match, then parent directories (dir bindings). Returns [noteId, record, stale]. */
 export function lookupPath(
@@ -245,14 +222,6 @@ export function collectPaths(name: string, args: any, cwd: string): string[] {
   return [...out];
 }
 
-/** Under-cwd display form of an absolute path (for packets and the checkpoint). */
-export function displayPath(cwd: string, abs: string): string {
-  const rel = relative(cwd, abs);
-  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : abs;
-}
+export const displayPath = _displayPath;
 
-/** True when abs is cwd or under it. */
-export function underCwd(cwd: string, abs: string): boolean {
-  const rel = relative(cwd, abs);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
+export const underCwd = _underCwd;

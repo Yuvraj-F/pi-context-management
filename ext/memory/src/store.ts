@@ -3,9 +3,9 @@
  * content-hash snapshots and diff them, resolve refs safely inside the store.
  * All functions take the store root (`<project>/.pi/memory`), never a project id.
  */
-import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
+import { sha256 } from "../../shared/hash.ts";
 import { ARCHIVE_DIR, INDEX_NAME, OVERVIEW_NAME, RESERVED_FILES, STORE_REL, TASKS_DIR } from "./constants.ts";
 import { extractHeadings, parseFrontmatter } from "./frontmatter.ts";
 import type { ArchiveEntry, Snapshot, StoreEntry, StoreKind } from "./types.ts";
@@ -26,7 +26,7 @@ export function localDate(): string {
 }
 
 export function hashFile(path: string): string {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+  return sha256(readFileSync(path));
 }
 
 function entryFor(kind: StoreKind, rel: string, abs: string): StoreEntry {

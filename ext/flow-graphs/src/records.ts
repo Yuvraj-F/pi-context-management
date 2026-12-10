@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hashFile } from "./loader.ts";
-import { appendJsonl, readJsonl } from "./jsonl.ts";
+import { appendJsonl, readJsonl } from "../../shared/jsonl.ts";
 import type { EditRecord, GraphFile, RunRecord } from "./types.ts";
 
 const runRecordsPath = (recordsDir: string) => join(recordsDir, "runs.jsonl");

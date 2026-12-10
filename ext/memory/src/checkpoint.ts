@@ -3,6 +3,8 @@
  * (once) to decide what belongs in memory before the run settles. Pure helpers (no pi imports); wired in ../index.ts.
  */
 
+import { clip } from "../../shared/text.ts";
+
 export interface Call {
   name: string;
   /** One short line: the tool's most telling argument. */
@@ -30,11 +32,6 @@ export function isMutating(name: string, args: any): boolean {
   if (name === "bash") return typeof args?.command === "string" && MUTATING_BASH_RE.test(args.command);
   return true; // write, edit and any other tool (comfy_set, comfy_run, ...)
 }
-
-const clip = (s: string, n: number) => {
-  const t = s.replace(/\s+/g, " ").trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
 
 /** Short description of a call's most telling argument. */
 export function callKey(args: any): string {

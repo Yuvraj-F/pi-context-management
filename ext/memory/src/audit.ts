@@ -3,7 +3,7 @@
  * request, outcome, files changed. Best-effort: a failed append never fails a
  * write (the write already happened). Not .md, so never indexed or linted.
  */
-import { appendFileSync } from "node:fs";
+import { appendJsonl } from "../../shared/jsonl.ts";
 import { join } from "node:path";
 import { AUDIT_NAME } from "./constants.ts";
 
@@ -18,7 +18,7 @@ export interface AuditEntry {
 
 export function appendAudit(root: string, entry: AuditEntry): void {
   try {
-    appendFileSync(join(root, AUDIT_NAME), JSON.stringify(entry) + "\n");
+  appendJsonl(join(root, AUDIT_NAME), entry);
   } catch {
     // never break a write over the log
   }
