@@ -10,7 +10,7 @@
  *     imported from a data: URL and cannot resolve siblings anyway). An allowlist closes the old blocklist's gaps
  *     (os, http/https, vm, worker_threads, module/createRequire, …) by construction.
  *  2. ESCAPE HATCHES that are not imports: eval (direct or indirect), any Function reference, globalThis,
- *     any process reference (getBuiltinModule/env/cwd/exit/binding/...), .constructor(...) calls.
+ *     any process reference (getBuiltinModule/env/cwd/exit/binding/...), .constructor(...) calls. */
 import { existsSync, readFileSync } from "node:fs";
 
 /** Module specifiers node code may load. Empty on purpose; add an exact specifier (e.g. "node:util") when a node has a case. */
