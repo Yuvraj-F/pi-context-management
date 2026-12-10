@@ -33,6 +33,10 @@ export const LINT_CAP_PER_PROMPT = 3; // per user prompt, reset at before_agent_
 // File and directory names
 export const INDEX_NAME = "INDEX.md";
 export const AUDIT_NAME = "audit.jsonl";
+/** Sidecar binding index (file-tied memory): path → note, written only by code. */
+export const BINDINGS_NAME = "bindings.json";
+/** Append-only injection log (isolated; nothing else reads or writes it). */
+export const INJECTION_LOG_NAME = "injection-log.jsonl";
 export const OFF_NAME = ".off";
 export const OVERVIEW_NAME = "overview.md";
 export const ARCHIVE_DIR = "archive";

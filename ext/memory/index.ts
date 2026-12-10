@@ -11,7 +11,9 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BUDGET_BYTES, BUDGET_LINES, LINT_CAP_PER_PROMPT, LINT_CAP_PER_SIGNATURE } from "./src/constants.ts";
-import { MEMORY_WRITE_TOOLS, checkpointText, callKey, isMutating, type Call } from "./src/checkpoint.ts";
+import { MEMORY_WRITE_TOOLS, bindingHint, checkpointText, callKey, isMutating, type Call } from "./src/checkpoint.ts";
+import { collectPaths, displayPath, loadBindings } from "./src/bindings.ts";
+import { countHits, decideInjection, logInjection } from "./src/inject.ts";
 import { resetGate } from "./src/gate.ts";
 import { WRITE_TRIGGER_RE, WRITE_TRIGGER_TEXT, loadRules } from "./src/contract.ts";
 import { inactiveReason, setOff } from "./src/enabled.ts";
@@ -23,6 +25,7 @@ import { migrateStore } from "./src/migrate.ts";
 import { activeTaskBlock } from "./src/taskstate.ts";
 import { rollup } from "./src/rollup.ts";
 import { backlogList, memoryStatus } from "./src/status.ts";
+import { saveBindings } from "./src/bindings.ts";
 import { diffSnapshots, localDate, scanArchive, scanStore, snapshotStore, storeRootOf } from "./src/store.ts";
 import { TOOL_NAMES, createTools } from "./src/tools.ts";
 import type { Snapshot } from "./src/types.ts";
@@ -70,6 +73,11 @@ export default function (pi: ExtensionAPI) {
   let sentThisPrompt = 0;
   let checkpointAsked = false; // the end-of-run checkpoint is asked at most once per prompt
 
+  // File-tied memory: paths already injected this prompt (once-per-file-per-turn) and paths whose
+  // bound notes were shown via a block (the re-send always passes). Reset per user prompt.
+  const injectedPaths = new Set<string>();
+  const presentedPaths = new Set<string>();
+
   pi.on("session_start", (_event, ctx) => {
     toolsOn = null;
     lastSnap = null;
@@ -81,6 +89,10 @@ export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     sentThisPrompt = 0;
     checkpointAsked = false;
+    if (event.messageType === "user") {
+      injectedPaths.clear();
+      presentedPaths.clear();
+    }
     const sections = event.systemPromptOptions.sections;
     const reason = refresh(ctx.cwd);
     if (reason !== null) {
@@ -116,6 +128,45 @@ export default function (pi: ExtensionAPI) {
     else delete sections.memory_write_hint;
   });
 
+  // File-tied memory: the decision is pure (src/inject.ts decideInjection, fake-tested); this adapter
+  // applies the side effects: block the call, sendMessage, save counters, write the log.
+  pi.on("tool_call", (event, ctx) => {
+    try {
+      if (unlocked() || inactiveReason(ctx.cwd) !== null) return;
+      const root = storeRootOf(ctx.cwd);
+      const data = loadBindings(root);
+      const d = decideInjection(data, {
+        toolName: event.toolName,
+        args: event.input,
+        cwd: ctx.cwd,
+        root,
+        injectedPaths,
+        presentedPaths,
+      });
+      if (d.action === "none") return;
+      const today = localDate();
+      if (d.action === "block") {
+        for (const h of d.hits) {
+          presentedPaths.add(h.via);
+          logInjection(root, { ts: new Date().toISOString(), note: h.id, path: h.via, mode: "block", stale: h.stale });
+        }
+        countHits(data, d.hits, today);
+        try { saveBindings(root, data); } catch { /* best effort */ }
+        telemetry(pi, "block", { tool: event.toolName, notes: d.hits.map((h) => h.id) });
+        return { block: true, reason: `NOT executed — file-tied memory notes about the file(s) you are about to change follow. Re-send the call unchanged if it is still appropriate.\n\n${d.packet}` };
+      }
+      // inject (non-blocking, visible in chat)
+      for (const h of d.hits) injectedPaths.add(h.via);
+      countHits(data, d.hits, today);
+      try { saveBindings(root, data); } catch { /* best effort */ }
+      for (const h of d.hits) logInjection(root, { ts: new Date().toISOString(), note: h.id, path: h.via, mode: "inject", stale: h.stale });
+      telemetry(pi, "inject", { tool: event.toolName, notes: d.hits.map((h) => h.id) });
+      pi.sendMessage({ customType: "memory-bind", content: d.packet, display: true });
+    } catch {
+      // injection must never break a tool call
+    }
+  });
+
   // Lock-down: the agent changes the store only through the memory_* tools.
   pi.on("tool_call", (event, ctx) => {
     try {
@@ -142,22 +193,28 @@ export default function (pi: ExtensionAPI) {
   // MEMORY_CHECKPOINT=0 turns it off.
   const startedArgs = new Map<string, any>();
   let runCalls: Call[] = [];
+  // Paths observed in successful tool calls this run (same collector as injection) — checkpoint binding hints.
+  let runPaths = new Set<string>();
   let memoryWrote = false;
   pi.on("agent_start", () => {
     resetGate();
     runCalls = [];
+    runPaths = new Set();
     memoryWrote = false;
     startedArgs.clear();
   });
   pi.on("tool_execution_start", (event: any) => {
     startedArgs.set(event.toolCallId, event.args);
   });
-  pi.on("tool_execution_end", (event: any) => {
+  pi.on("tool_execution_end", (event: any, ctx: any) => {
     const args = startedArgs.get(event.toolCallId);
     startedArgs.delete(event.toolCallId);
     if (event.isError || event.parentToolCallId) return;
     if ((MEMORY_WRITE_TOOLS as readonly string[]).includes(event.toolName)) memoryWrote = true;
-    else if (isMutating(event.toolName, args)) runCalls.push({ name: event.toolName, key: callKey(args) });
+    else {
+      if (isMutating(event.toolName, args)) runCalls.push({ name: event.toolName, key: callKey(args) });
+      for (const p of collectPaths(event.toolName, args, ctx?.cwd ?? process.cwd())) runPaths.add(p);
+    }
   });
   pi.on("agent_before_settle", (event: any, ctx: any) => {
     try {
@@ -167,7 +224,8 @@ export default function (pi: ExtensionAPI) {
       checkpointAsked = true; // once per prompt: the continuation's own changes do not trigger a second ask
       if (process.env.MEMORY_CHECKPOINT === "0" || inactiveReason(ctx.cwd) !== null) return;
       telemetry(pi, "checkpoint", { calls: calls.length });
-      return { entries: [...event.entries, { type: "custom_message", customType: "memory-checkpoint", content: checkpointText(calls), display: true }], continue: true };
+      const hint = bindingHint([...runPaths].map((p) => displayPath(ctx.cwd, p)));
+      return { entries: [...event.entries, { type: "custom_message", customType: "memory-checkpoint", content: checkpointText(calls) + hint, display: true }], continue: true };
     } catch {
       // the checkpoint must never break a run
     }

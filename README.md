@@ -9,7 +9,7 @@ not in prose.
 | Folder | What it does |
 |---|---|
 | [`context-management/`](ext/context-management/README.md) | The bundle you install: composes the four below and adds the `/cm` router |
-| [`memory/`](ext/memory/README.md) | Project memory in `.pi/memory/`: injected index, deterministic `memory_*` tools (replacing writes are read-before-write), active task state in the prompt, end-of-run memory checkpoint, locked direct edits, atomic validated writes |
+| [`memory/`](ext/memory/README.md) | Project memory in `.pi/memory/`: injected index, deterministic `memory_*` tools (replacing writes are read-before-write), active task state in the prompt, end-of-run memory checkpoint, locked direct edits, atomic validated writes. **File-tied memory:** notes can bind to files/directories (`memory_add paths`) and are injected automatically when a tool call touches them — edit/write is blocked once with the note attached, reads inject non-blocking; sidecar `bindings.json`, isolated `injection-log.jsonl` |
 | [`workspace/`](ext/workspace/README.md) | Sandbox (writes outside the allowlist blocked; a Yes/No dialog allowlists a path on demand), root README injected into the prompt, README lint |
 | [`flow/`](ext/flow/README.md) | Code-driven workflow engine: plan stage, then a per-item implement loop with free-text verification the user judges and user-approved plan changes mid-loop, a commit per item (effort management `list`/`open`/`done` moved to flow-graphs) |
 | [`flow-graphs/`](ext/flow-graphs/README.md) | The workflow as a validated, agent-editable graph (successor to flow): hash-gated editable layer in `.pi/graph/nodes/`, walk engine with reserved `ask`/`choose` escapes, agent edit proposals the user approves (versioned), run records, `/graph init\|run\|stop\|resume`, a `graph_reference` capability reference for the agent, append-only run events (also unfinished runs; coverage logged as the run goes, so aborted runs keep theirs), coverage ops on edit records (which nodes/edges an edit touched, which edits each run covered); node data (artifacts passed between nodes, response capture, session refs in run traces) |
@@ -28,6 +28,7 @@ not in prose.
 node --test ext/memory/test/*.test.ts ext/workspace/test/*.test.ts ext/think/test/*.test.ts ext/context-management/test/*.test.ts
 node --test ext/flow/test/*.test.ts ext/flow-graphs/test/*.test.ts
 node ext/flow/test/e2e-rpc.mjs "<goal>"                  # real pi + local llama server, plays the user over RPC
+node ext/memory/test/e2e-rpc.mjs                         # real pi over RPC: file-tied memory loop (store → inject → block)
 ```
 
 ## Other directories
