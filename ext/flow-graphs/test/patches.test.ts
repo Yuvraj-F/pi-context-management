@@ -134,16 +134,21 @@ test("advance carries adapter-added state fields (version/graphHash) through ste
   assert.equal((r.state as any).graphHash, "abc");
 });
 
-test("scan: escape hatches that are not imports are still errors (eval, new Function, globalThis, process)", () => {
+test("scan: escape hatches that are not imports are still errors (eval, Function, globalThis, process)", () => {
   const p = mkdtempSync(join(tmpdir(), "fg-scan2-"));
   const scan = (src: string) => {
     writeFileSync(join(p, "n.js"), src);
     return scanNodeFile(join(p, "n.js")).join("; ");
   };
   assert.match(scan("export function run() { return eval('1'); }"), /eval/);
-  assert.match(scan("export function run() { return new Function('return 1')(); }"), /new Function/);
+  assert.match(scan("export function run() { return (0, eval)('1'); }"), /eval/);
+  assert.match(scan("export function run() { return new Function('return 1')(); }"), /Function/);
+  assert.match(scan("export function run() { return Function('return 1')(); }"), /Function/);
   assert.match(scan("export function run() { return globalThis.fetch; }"), /globalThis/);
-  assert.match(scan("export function run() { return process.env.HOME; }"), /process access/);
+  assert.match(scan("export function run() { return process.env.HOME; }"), /process/);
+  assert.match(scan('export function run() { return process.getBuiltinModule("node:fs"); }'), /process/);
+  assert.match(scan("export function run() { const q = process; return q.cwd(); }"), /process/);
+  assert.match(scan("export function run() { return (()=>{}).constructor('return process')(); }"), /constructor/);
   assert.equal(scan("export function run() { return { output: 'x' }; }"), "");
   rmSync(p, { recursive: true, force: true });
 });

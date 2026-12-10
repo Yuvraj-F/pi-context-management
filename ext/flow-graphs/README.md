@@ -20,10 +20,13 @@ makes the workflow a data file the agent can propose edits to, with code-validat
   edges), reachability, every cycle passes a human node (remove all approval/user nodes — any cycle left is an
   unattended loop), declared outputs match edge labels, code-node files exist and stay inside `nodes/`, artifact
   declarations (see Artifacts), and the node-code scan (`src/scan.ts`).
-- **Node-code scan**: node code only computes and returns a label. Any module reference — `import`, `export … from`,
+- **Node-code scan (a lint, not a sandbox)**: node code only computes and returns a label. Any module reference — `import`, `export … from`,
   `require`, dynamic `import()`, relative paths included — is an error unless its specifier is in `ALLOWED_MODULES`
-  (empty on purpose); a computed specifier is never allowed. Also errors: `eval`, `new Function`, `globalThis`,
-  `process.cwd/env/exit/binding`.
+  (empty on purpose); a computed specifier is never allowed. Also errors: `eval` (direct or indirect), any `Function`
+  reference, `globalThis` access, any `process` reference (covers `getBuiltinModule`, env, exit, …), and `.constructor(...)`
+  calls. The scan is deterministic pattern matching, not a security boundary: it makes the obvious bypass paths loud at
+  load/edit time, and the reference describes it as a lint. A true boundary (e.g. a `--experimental-permission`
+  subprocess) was considered and ruled out.
 - **Hash gate**: approval records sha256 of `graph.json` and every file in `nodes/`; any mismatch, extra file or deleted
   file refuses the run until a human re-approves (`/graph` shows the state).
 - **Code nodes run only approved bytes**: `importApprovedNode` reads the file once, compares that exact content to the

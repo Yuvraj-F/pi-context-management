@@ -831,8 +831,8 @@ export function readJsonl<T>(path: string): T[] {
  * NO stored observations — they are EXECUTED ONLY WHEN A METRIC IS NEEDED (status request, edit
  * evaluation, window closing), and can be re-run at any time because the event log is append-only and
  * complete. Backfill is therefore not separate machinery: collectAll over the records dir simply scores
- * every completed run afresh. Unknown-metric bootstrap: edit proposals may name metrics no collector
- * produces yet (see validators/edit-prediction-metrics.ts); metricsKnown() is the collector-side answer. */
+ * every completed run afresh. metricsKnown() is the sole source of known metric ids: an edit proposal
+ * naming any other metric is a validation ERROR (nothing can measure it until a collector exists). */
 import { readRunRecords } from "./records.ts";
 import type { RunRecord } from "./types.ts";
 
@@ -898,7 +898,7 @@ export function collectAll(recordsDir: string, collectors: Collector[] = default
   return collect(readRunRecords(recordsDir) as RunFact[], collectors);
 }
 
-/** Every metric id any of the collectors can produce (plus edit-record metrics are unioned by callers). */
+/** Every metric id any of the collectors can produce — the only known metrics (edit-prediction-metrics.ts). */
 export function metricsKnown(collectors: Collector[] = defaultCollectors): Set<string> {
   return new Set(collectors.flatMap((c) => c.metrics));
 }
@@ -925,7 +925,7 @@ import type { NodeType } from "./types.ts";
 /** Per-node-type description; the `Fields:` clause is generated from perTypeFields. */
 export const NODE_TYPE_INFO: Record<NodeType, string> = {
   llm: "you do the work in the live session with your normal tools (bash, write, ...), then call node_done(output, summary, artifacts?)",
-  code: 'a JS file in nodes/ (field `file`) exporting `run({ project, graph, state, inputs, userAnswer, node })` returning { output, note?, artifacts?, options? }. CODE NODES ARE PURE COMPUTATION: the scan rejects the rules listed below. They cannot read files, run commands, spawn processes or call the network. They can only compute from `inputs`/`state` and return a label and artifacts',
+  code: 'a JS file in nodes/ (field `file`) exporting `run({ project, graph, state, inputs, userAnswer, node })` returning { output, note?, artifacts?, options? }. CODE NODES ARE PURE COMPUTATION: they compute from `inputs`/`state` and return a label and artifacts. File/command/network access is enforced by a LINT (the scan rules listed below), not a sandbox: violating the rules is a load/edit error, but the lint is not a security boundary',
   approval: "the user picks one of the node's outputs in a dialog (labels = outputs; shows the node's declared inputs)",
   user: "the user types free text; it becomes this node's `response` artifact and reaches the next llm node automatically",
 };
@@ -1028,14 +1028,19 @@ export const GRAPH_REFERENCE = buildGraphReference();
 
 /* ==================== FILE: src/scan.ts ==================== */
 
-/** Static scan of node code. Node code computes and returns labels; it does not touch the world.
+/** Static scan (LINT, not a sandbox) of node code. Node code computes and returns labels.
+ *
+ * This is deterministic pattern matching on the source text; it is not a security boundary. A determined
+ * author can evade a regex scan (obfuscation, string building). Its job is to make the obvious paths loud
+ * at load/edit time, and the reference describes it as a lint, not a guarantee.
  *
  * Two kinds of finding, both errors:
  *  1. MODULE LOADING (import / export-from / require / dynamic import): allowed only for specifiers in
  *     ALLOWED_MODULES — currently empty, so any module reference fails (relative paths included: code nodes are
  *     imported from a data: URL and cannot resolve siblings anyway). An allowlist closes the old blocklist's gaps
  *     (os, http/https, vm, worker_threads, module/createRequire, …) by construction.
- *  2. ESCAPE HATCHES that are not imports: eval, new Function, globalThis, process.cwd/env/exit/binding. */
+ *  2. ESCAPE HATCHES that are not imports: eval (direct or indirect), any Function reference, globalThis,
+ *     any process reference (getBuiltinModule/env/cwd/exit/binding/...), .constructor(...) calls.
 import { existsSync, readFileSync } from "node:fs";
 
 /** Module specifiers node code may load. Empty on purpose; add an exact specifier (e.g. "node:util") when a node has a case. */
@@ -1056,10 +1061,11 @@ const NON_LITERAL: Array<[RegExp, string]> = [
 ];
 
 const ESCAPE_HATCHES: Array<[RegExp, string]> = [
-  [/\beval\s*\(/, "eval(...)"],
-  [/\bnew\s+Function\s*\(/, "new Function(...)"],
+  [/\beval\b/, "eval (direct or indirect, e.g. (0, eval))"],
+  [/\bFunction\b/, "`Function` reference (dynamic code, with or without new)"],
   [/\bglobalThis\s*[.[]/, "globalThis access"],
-  [/\bprocess\s*\.\s*(cwd|env|exit|binding)/, "process access"],
+  [/\bprocess\b/, "`process` reference (getBuiltinModule, env, cwd, exit, binding, ...)"],
+  [/\.\s*constructor\s*\(/, ".constructor(...) call"],
 ];
 
 /** The human-readable rule labels, for generated documentation (src/reference-gen.ts) — stays in sync by construction. */
@@ -1070,6 +1076,9 @@ export const SCAN_RULE_LABELS = [
 ];
 
 const WHY = "node code may not import modules (allowlist is empty; a code node only computes and returns a label)";
+// NOTE: the ESCAPE_HATCHES regexes match the bare identifier (process, Function, eval), not just the
+// known dangerous member accesses — a member pattern like /process\.env/ misses process.getBuiltinModule
+// and aliasing (const q = process). Comment mentions of these words also fire; that is accepted.
 
 /** Returns one message per hit, or [] if the file is clean (or absent — the file-exists validator reports that). */
 export function scanNodeFile(path: string): string[] {

@@ -13,7 +13,7 @@ graph format, status) lives in [the extension README](../README.md); this file i
 | `capture.ts` | From pi session entries: `lastAssistantText` (skips tool-call-only messages), `entriesSince`, `sessionRef` (file, from/to ids, count, content hash). Not yet used by the adapter |
 | `validators.ts` | Validation runner: imports the lists from `validators/index.ts` and runs them with crash protection. Never changes when validators are added |
 | `validators/` | One file per validator; [adding a validator](validators/README.md) |
-| `scan.ts` | Node-code scan: module references only for `ALLOWED_MODULES` (empty), no computed specifiers, no `eval`/`new Function`/`globalThis`/`process` access |
+| `scan.ts` | Node-code scan (a LINT, not a sandbox): module references only for `ALLOWED_MODULES` (empty), no computed specifiers, no `eval` (direct or indirect), no `Function`, no `globalThis`, no `process`, no `.constructor(...)` calls |
 | `guard.ts` | Effects-based guard: writes into `.pi/graph/nodes|records` blocked; bash calls snapshot those dirs and any change is restored and reported |
 | `records.ts` | completed runs derived from `run-end` events (`readRunRecords`), `edits.jsonl`, `version.json` (monotonic), `approve()` (bumps the version, stores approval hashes) |
 | `editFlow.ts` | Stage → validate → apply: `stageCopy`, `validateStaged`, `stagingHashes`, `applyStaged` (verifies staging, rename-swap, version-stamps the edit), `graphDiff` (coverage ops), `stagedChanges` |

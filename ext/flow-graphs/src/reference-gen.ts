@@ -11,7 +11,7 @@ import type { NodeType } from "./types.ts";
 /** Per-node-type description; the `Fields:` clause is generated from perTypeFields. */
 export const NODE_TYPE_INFO: Record<NodeType, string> = {
   llm: "you do the work in the live session with your normal tools (bash, write, ...), then call node_done(output, summary, artifacts?)",
-  code: 'a JS file in nodes/ (field `file`) exporting `run({ project, graph, state, inputs, userAnswer, node })` returning { output, note?, artifacts?, options? }. CODE NODES ARE PURE COMPUTATION: the scan rejects the rules listed below. They cannot read files, run commands, spawn processes or call the network. They can only compute from `inputs`/`state` and return a label and artifacts',
+  code: 'a JS file in nodes/ (field `file`) exporting `run({ project, graph, state, inputs, userAnswer, node })` returning { output, note?, artifacts?, options? }. CODE NODES ARE PURE COMPUTATION: they compute from `inputs`/`state` and return a label and artifacts. File/command/network access is enforced by a LINT (the scan rules listed below), not a sandbox: violating the rules is a load/edit error, but the lint is not a security boundary',
   approval: "the user picks one of the node's outputs in a dialog (labels = outputs; shows the node's declared inputs)",
   user: "the user types free text; it becomes this node's `response` artifact and reaches the next llm node automatically",
 };

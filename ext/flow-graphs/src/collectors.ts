@@ -2,8 +2,8 @@
  * NO stored observations — they are EXECUTED ONLY WHEN A METRIC IS NEEDED (status request, edit
  * evaluation, window closing), and can be re-run at any time because the event log is append-only and
  * complete. Backfill is therefore not separate machinery: collectAll over the records dir simply scores
- * every completed run afresh. Unknown-metric bootstrap: edit proposals may name metrics no collector
- * produces yet (see validators/edit-prediction-metrics.ts); metricsKnown() is the collector-side answer. */
+ * every completed run afresh. metricsKnown() is the sole source of known metric ids: an edit proposal
+ * naming any other metric is a validation ERROR (nothing can measure it until a collector exists). */
 import { readRunRecords } from "./records.ts";
 import type { RunRecord } from "./types.ts";
 
@@ -69,7 +69,7 @@ export function collectAll(recordsDir: string, collectors: Collector[] = default
   return collect(readRunRecords(recordsDir) as RunFact[], collectors);
 }
 
-/** Every metric id any of the collectors can produce (plus edit-record metrics are unioned by callers). */
+/** Every metric id any of the collectors can produce — the only known metrics (edit-prediction-metrics.ts). */
 export function metricsKnown(collectors: Collector[] = defaultCollectors): Set<string> {
   return new Set(collectors.flatMap((c) => c.metrics));
 }
