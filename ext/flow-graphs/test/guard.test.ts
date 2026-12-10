@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { changed, graphPathReason, guardActive, guardDirs, restore, snap } from "../src/guard.ts";
+import { blockedDirs, changed, graphPathReason, guardActive, guardDirs, restore, snap } from "../src/guard.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "fg-guard-"));
 
@@ -12,7 +12,21 @@ test("guardActive/guardDirs: active only once the graph layer exists", () => {
   assert.equal(guardActive(p), false);
   mkdirSync(join(p, ".pi/graph/nodes"), { recursive: true });
   assert.equal(guardActive(p), true);
-  assert.deepEqual(guardDirs(p), [join(p, ".pi/graph/nodes"), join(p, ".pi/graph/records")]);
+  assert.deepEqual(guardDirs(p), [join(p, ".pi/graph/nodes")]);
+  assert.deepEqual(blockedDirs(p), [join(p, ".pi/graph/nodes"), join(p, ".pi/graph/records")]);
+  rmSync(p, { recursive: true, force: true });
+});
+
+test("records dir is extension-owned: bash mutations there are NOT reverted", () => {
+  const p = tmp();
+  const rec = join(p, ".pi/graph/records");
+  mkdirSync(rec, { recursive: true });
+  writeFileSync(join(rec, "events.jsonl"), "{\"a\":1}\n");
+  const before = guardDirs(p).map(snap); // what index.ts snapshots per bash call (nodes only)
+  appendFileSync(join(rec, "events.jsonl"), "{\"b\":2}\n"); // simulates the extension appending mid-run
+  const notes = before.map((s, i) => restore(guardDirs(p)[i], s)).flat();
+  assert.deepEqual(notes, []); // nothing reverted
+  assert.match(readFileSync(join(rec, "events.jsonl"), "utf8"), /\{"b":2\}/);
   rmSync(p, { recursive: true, force: true });
 });
 

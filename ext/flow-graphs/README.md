@@ -36,8 +36,10 @@ makes the workflow a data file the agent can propose edits to, with code-validat
   lint. Each call gets a fresh Worker: no module-level state survives between calls, including across "ask" re-runs.
   A consequence: code nodes are plain `.js`/`.mjs` and cannot import sibling files.
 - **Edit flow**: the agent stages a copy and edits it with normal tools; the live layer is write-protected (bash
-  mutations are snapshotted and rolled back). Staging hashes are recorded when the approval dialog opens and
-  `applyStaged` refuses if staging changed; the swap is copy-to-sibling then rename. Edits are refused while a run is active.
+  mutations of `nodes/` are snapshotted and rolled back; `records/` is extension-owned and exempt, so live run appends
+  are never reverted — direct write/edit into it is still blocked). Staging hashes are recorded when the approval dialog
+  opens and `applyStaged` refuses if staging changed; the swap is copy-to-sibling then rename. Edits are refused while a
+  run is active.
 - Two validator registries: **graph validators** `(graph, ctx) => Issue[]` (at load, and on the staging copy at submit);
   **edit validators** `(editRecord, ctx) => Issue[]` (at `graph_edit_propose`, before staging, and again at submit):
   rationale, falsifiable prediction, root-cause id, well-formed structured predictions.
