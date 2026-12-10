@@ -2,13 +2,14 @@
 
 What happened since your spec and reviews: the engine slice, edit/approval flow, guard,
 measurement layer (your run/edit/evaluation-records design), and a first live run were built.
-Everything lives in `ext/flow-graphs/` on branch `graph-edit-flow` (pushed). This folder is
-self-contained: `code-all.ts.txt` holds **verbatim source** (1,494 lines after the first review-patch round: all `src/*` + the
-adapter `index.ts` + all 9 validators, each file delimited by a `/* ===== FILE: ... ===== */`
-header; snapshot at the current branch head — the repo, tests, and `.pi/memory/tasks/self-modifying-
-flow-graphs/` with the full decisions/findings/pitfalls are available on request).
+Everything lives in `ext/flow-graphs/`, currently on branch `collectors` (pushed; the code outgrew
+`graph-edit-flow`). This folder is self-contained: `code-all.ts.txt` holds **verbatim source**
+(2,869 lines at the current branch head: all `src/core/*` + `src/adapter/*` + `index.ts` + all
+validators, each file delimited by a `/* ===== FILE: ... ===== */` header — the repo, tests, and
+`.pi/memory/tasks/self-modifying-flow-graphs/` with the full decisions/findings/pitfalls are
+available on request).
 
-- `code-all.ts.txt` — verbatim source, one file with FILE: delimiters (src modules in dependency order, adapter last, validators section at the end); tests excluded (30/30 summarized below)
+- `code-all.ts.txt` — verbatim source, one file with FILE: delimiters (core modules in dependency order, then the adapter, then index.ts, validators, commands and tools sections); tests excluded (91/91 summarized below)
 - `implementation.md` — per-file map: what each module does, design points, deviations from the spec
 - `decisions.md` — the decisions that shaped the code, condensed, with your design's fate per point
 - `open-questions.md` — known gaps, deferred phases, and where we knowingly cut corners
