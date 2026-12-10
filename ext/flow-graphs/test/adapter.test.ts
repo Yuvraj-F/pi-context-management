@@ -1,7 +1,7 @@
 /** Adapter wiring (index.ts) against a fake pi: artifacts, response capture, session refs, refused exits. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import adapter from "../index.ts";
 import { installSeed } from "../src/init.ts";
@@ -51,6 +51,7 @@ const settle = async () => {
   for (const m of msgs) { sent.push(m.content); entries.push({ id: `m${entries.length}`, type: "custom_message" }); }
 };
 const nodeDone = (params: any) => tools.get("node_done").execute("id", params, null, null, ctx);
+const writeRunStateFile = (v: any) => writeFileSync(join(recordsDir(project), "run-state.json"), JSON.stringify(v));
 const readState = () => JSON.parse(readFileSync(join(recordsDir(project), "run-state.json"), "utf8"));
 
 test("seed walk: artifacts, response capture, refused exit, session ref, run record", async () => {
@@ -147,4 +148,54 @@ test("seed walk: artifacts, response capture, refused exit, session ref, run rec
   assert.deepEqual(Object.keys(picks[0].artifactsIn), ["plan.items"]);
   assert.deepEqual(picks[1].artifactsOut["pick-item.item"].value, "B");
   assert.equal(trace.filter((t: any) => t.node === "implement").length, 3);
+});
+
+const readEventLog = () => readFileSync(join(recordsDir(project), "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const fire = async (name: string, event: any) => { for (const h of handlers.get(name) ?? []) await h(event, ctx); };
+
+test("events: complete run is logged; stopped run keeps its log, interventions are recorded, resume continues", async () => {
+  // the first test's run completed: its events end with run-end complete
+  const first = readEventLog();
+  const firstRun = first[0].run;
+  assert.deepEqual(first.filter((e) => e.run === firstRun && e.type === "run-end").map((e) => e.how), ["complete"]);
+  assert.ok(first.some((e) => e.run === firstRun && e.type === "node-exit" && e.node === "implement"));
+  assert.ok(first.some((e) => e.run === firstRun && e.type === "node-ask" && e.node === "finish"));
+
+  // a second run: stop it mid-node after a user message and a tool error
+  sent.length = 0;
+  await commands.get("graph").handler("run", ctx);
+  assert.equal(sent.length, 1);
+  const runId = readState().runId;
+  await fire("input", { source: "interactive", text: "that opened the project manager" });
+  await fire("input", { source: "extension", text: "node prompt (not a user message)" });
+  await fire("tool_result", { isError: true, toolName: "bash", content: [{ type: "text", text: "Command aborted" }] });
+  await fire("tool_result", { isError: false, toolName: "bash", content: [] });
+  await fire("agent_settled", { aborted: true });
+  await commands.get("graph").handler("stop", ctx);
+  assert.equal(readEventLog().filter((e) => e.run === runId && e.type === "run-end").at(-1).how, "stopped");
+  const interventions = readEventLog().filter((e) => e.run === runId && e.type === "intervention");
+  assert.deepEqual(interventions.map((e) => e.kind), ["user-message", "tool-error", "aborted"]);
+  assert.equal(interventions[0].node, "plan");
+  assert.match(interventions[1].text, /aborted/);
+
+  // resume: the stopped position is restored and the node prompt is sent again
+  sent.length = 0;
+  await commands.get("graph").handler("resume", ctx);
+  assert.equal(readState().runId, runId);
+  assert.equal(readState().node, "plan");
+  assert.ok(readEventLog().some((e) => e.run === runId && e.type === "run-resume"));
+  await new Promise((r) => setTimeout(r, 10)); // drive resolves asynchronously
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /node "plan"/);
+
+  // a run left unfinished (never stopped) is marked abandoned when the next run starts
+  writeRunStateFile({ ...readState(), node: null });
+  await commands.get("graph").handler("run", ctx);
+  assert.equal(readEventLog().filter((e) => e.run === runId && e.type === "run-end").at(-1).how, "abandoned");
+});
+
+test("graph_reference: names every node type and the improvement methods", async () => {
+  const ref = (await tools.get("graph_reference").execute()).content[0].text;
+  for (const w of ["llm", "code", "approval", "user", "timeout", "AGENTS.md", "memory", "events.jsonl"]) assert.match(ref, new RegExp(w));
+  assert.match(tools.get("graph_edit_propose").description, /graph_reference/);
 });

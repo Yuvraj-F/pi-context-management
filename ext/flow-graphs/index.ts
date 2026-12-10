@@ -12,13 +12,15 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { advance, checkOutput, nodeOf, planNode, renderInputs, startRun, type RunState } from "./src/engine.ts";
 import { graphDir, recordsDir, loadGraph, hashFile, importApprovedNode } from "./src/loader.ts";
 import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes } from "./src/editFlow.ts";
 import { runEditValidators } from "./src/validators.ts";
 import { installSeed } from "./src/init.ts";
+import { appendEvent, readEvents, unfinishedRuns, type RunEnd } from "./src/events.ts";
+import { GRAPH_REFERENCE } from "./src/reference.ts";
 import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./src/artifacts.ts";
 import { entriesSince, lastTurnText, sessionRef, type EntryLike } from "./src/capture.ts";
 import { appendRunRecord, readVersion } from "./src/records.ts";
@@ -39,6 +41,17 @@ const writeRunState = (project: string, s: RunState | null) => {
   if (!existsSync(recordsDir(project))) return;
   writeFileSync(runStatePath(project), JSON.stringify(s ?? { node: null, startedAt: "", steps: 0, lastLabel: null }, null, 2));
 };
+
+/** Append a run event; logging must never break a run. */
+const logEvent = (project: string, runId: string | undefined, type: string, data: Record<string, unknown> = {}) => {
+  if (!runId) return;
+  try {
+    appendEvent(recordsDir(project), runId, type, data);
+  } catch (e) {
+    console.error("[flow-graphs] writing events.jsonl failed:", (e as Error).message);
+  }
+};
+const stoppedPath = (project: string) => join(recordsDir(project), "run-state.stopped.json");
 
 const text = (t: string, extra: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text: t }], details: {}, ...extra });
 
@@ -86,13 +99,35 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_execution_end", async (event: any) => {
     pendingSnaps.delete(event.toolCallId);
   }); // aborted calls skip tool_result
+  // Interventions: what goes wrong during a run, logged against the current node. Failed or aborted runs are the ones
+  // worth improving, and the user's interjections and the tool errors are where the failure shows.
+  pi.on("input", async (event: any, ctx: any) => {
+    if (event.source !== "interactive") return undefined;
+    const s = readRunState(ctx.cwd);
+    if (s) logEvent(ctx.cwd, s.runId, "intervention", { kind: "user-message", node: s.node, text: String(event.text ?? "").slice(0, 500) });
+    return undefined;
+  });
+  pi.on("tool_result", async (event: any, ctx: any) => {
+    if (!event.isError) return undefined;
+    const s = readRunState(ctx.cwd);
+    if (s) {
+      const out = (event.content ?? []).map((c: any) => (c?.type === "text" ? c.text : "")).join(" ");
+      logEvent(ctx.cwd, s.runId, "intervention", { kind: "tool-error", node: s.node, tool: event.toolName, text: out.slice(0, 300) });
+    }
+    return undefined;
+  });
+  pi.on("agent_settled", async (event: any, ctx: any) => {
+    if (!event.aborted) return;
+    const s = readRunState(ctx.cwd);
+    if (s) logEvent(ctx.cwd, s.runId, "intervention", { kind: "aborted", node: s.node });
+  });
   /** Edit proposal flow: the agent stages a copy, edits it with normal tools, then submits for user approval. */
   let stagedEdit: EditRecord | null = null;
   pi.registerTool({
     name: "graph_edit_propose",
     label: "Graph Edit Propose",
     description:
-      "Propose an edit to the workflow graph. Stages a copy of the graph layer at .pi/graph/staging/ — make your changes THERE with normal write/edit tools (the live layer is write-protected), then call graph_edit_submit. Provide a falsifiable prediction: what will measurably improve after the next run.",
+      "Propose an edit to the workflow graph. Call graph_reference FIRST: it explains what nodes can and cannot do and which other improvement methods exist (AGENTS.md, README, memory, scripts) — do not guess node fields or capabilities. Stages a copy of the graph layer at .pi/graph/staging/ — make your changes THERE with normal write/edit tools (the live layer is write-protected), then call graph_edit_submit. Provide a falsifiable prediction: what will measurably improve after the next run.",
     parameters: {
       type: "object",
       properties: {
@@ -202,18 +237,37 @@ export default function (pi: ExtensionAPI) {
     },
   } as any);
 
+  pi.registerTool({
+    name: "graph_reference",
+    label: "Graph Reference",
+    description:
+      "Capability reference for improving how you work: the workflow graph format (node types, fields, what each can and cannot do), the run records to learn from, and ALL the improvement methods (graph edit, AGENTS.md/README, memory, project scripts, harness changes) with what each does and its limits. Read it before proposing any improvement.",
+    parameters: { type: "object", properties: {}, required: [] },
+    executionMode: "sequential",
+    async execute() {
+      return text(GRAPH_REFERENCE);
+    },
+  } as any);
+
   pi.registerCommand("graph", {
-    description: "Graph: `/graph` status, `/graph init` (install + approve the seed graph), `/graph run` (approved graphs only), `/graph stop`.",
+    description: "Graph: `/graph` status, `/graph init` (install + approve the seed graph), `/graph run` (approved graphs only), `/graph stop`, `/graph resume` (continue a stopped run).",
     handler: async (args, ctx) => {
       const sub = args.trim();
       const project = ctx.cwd;
       if (sub === "run") return void runGraph(pi, project, ctx);
       if (sub === "init") return void initGraph(project, ctx);
       if (sub === "stop") {
-        if (!readRunState(project)) return void ctx.ui.notify("graph: no run in progress.", "info");
+        const cur = readRunState(project);
+        if (!cur) return void ctx.ui.notify("graph: no run in progress.", "info");
+        // keep the position so `/graph resume` can continue; the run is recorded as stopped either way
+        if (existsSync(recordsDir(project))) writeFileSync(stoppedPath(project), JSON.stringify(cur, null, 2));
+        logEvent(project, cur.runId, "run-end", { how: "stopped" satisfies RunEnd, node: cur.node, steps: cur.steps });
         writeRunState(project, null);
-        return void ctx.ui.notify("graph: run stopped (state kept; `/graph run` starts over).", "info");
+        openRuns.delete(project);
+        writePending(project, null);
+        return void ctx.ui.notify("graph: run stopped at \"" + cur.node + "\". `/graph resume` continues it; `/graph run` starts a new one.", "info");
       }
+      if (sub === "resume") return void resumeGraph(pi, project, ctx);
       const r = loadGraph(graphDir(project));
       if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}`, "warning");
       const errs = r.issues.filter((i) => i.severity === "error");
@@ -253,13 +307,14 @@ export default function (pi: ExtensionAPI) {
 
   /** Write the run record when a run completes; clears the accumulator. */
   function finishRun(project: string, state: RunState, exit: { node: string; label: string } | null) {
+    logEvent(project, state.runId, "run-end", { how: "complete" satisfies RunEnd, exit, steps: state.steps });
     const run = openRuns.get(project);
     if (!run) return;
     openRuns.delete(project);
     let rec: RunRecord;
     try {
       rec = {
-      id: `run-${Date.now()}`,
+      id: state.runId ?? `run-${Date.now()}`,
       date: state.startedAt,
       // captured at run start (run-state.json) — the run is attributed to the version it STARTED on,
       // even if an edit was approved mid-run
@@ -296,8 +351,14 @@ export default function (pi: ExtensionAPI) {
     const { graph } = loaded;
     let state = readRunState(project);
     if (!state) return void ctx.ui.notify("graph: no run in progress.", "info");
+    // every "run paused" notification is also logged: a paused run is unfinished, and the reason is the failure
+    const notify = (msg: string, level: string) => {
+      if (/paused/.test(msg)) logEvent(project, state?.runId, "run-paused", { node: state?.node, reason: msg.slice(0, 300) });
+      ctx.ui.notify(msg, level);
+    };
     for (;;) {
       state = enterNode(state); // bump the visit count: which visit of a node produced an artifact
+      logEvent(project, state.runId, "node-enter", { node: state.node, visit: state.visits?.[state.node ?? ""], step: state.steps });
       const planned = planNode(graph, state);
       if (!planned.ok) return void ctx.ui.notify(`graph: ${planned.error}`, "error");
       const a = planned.action;
@@ -320,13 +381,13 @@ export default function (pi: ExtensionAPI) {
       } else if (a.kind === "approval") {
         const shownInputs = renderInputs(a.node, state);
         label = await ctx.ui.select(shownInputs ? `${a.prompt}\n${shownInputs}` : a.prompt, a.node.outputs);
-        if (label == null) return void ctx.ui.notify("graph: paused — approval dismissed.", "warning");
+        if (label == null) return void notify("graph: paused — approval dismissed.", "warning");
         t.human = { prompt: a.prompt, chosen: label };
       } else if (a.kind === "user") {
         const reply = await ctx.ui.input(a.prompt, "");
-        if (reply == null) return void ctx.ui.notify("graph: paused — user input dismissed.", "warning");
+        if (reply == null) return void notify("graph: paused — user input dismissed.", "warning");
         label = a.node.outputs.length === 1 ? a.node.outputs[0] : await ctx.ui.select(`Node "${a.node.name}" — which exit?`, a.node.outputs);
-        if (label == null) return void ctx.ui.notify("graph: paused.", "warning");
+        if (label == null) return void notify("graph: paused.", "warning");
         t.human = { prompt: a.prompt, chosen: label };
         produced = { response: reply };
       } else {
@@ -334,15 +395,15 @@ export default function (pi: ExtensionAPI) {
         // checks those exact bytes against the approved hash, and imports them — no check-then-reread gap
         // (dialogs earlier in this loop can be open for minutes). Content-unique URL, so no stale import cache.
         const imp = await importApprovedNode(graphDir(project), a.file);
-        if (!imp.ok) return void ctx.ui.notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
-        if (typeof imp.mod.run !== "function") return void ctx.ui.notify(`graph: code node ${a.node.name} exports no run(); run paused.`, "error");
+        if (!imp.ok) return void notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
+        if (typeof imp.mod.run !== "function") return void notify(`graph: code node ${a.node.name} exports no run(); run paused.`, "error");
         try {
           // reserved "ask" escape: run() may return { output: "ask", note: <question> } — the user is
           // asked and the node re-runs with their answer in the context (max 3 asks per step visit)
           let userAnswer: string | undefined;
           let out: { output?: unknown; note?: unknown } | undefined;
           for (let asks = 0; ; asks++) {
-            out = (await imp.mod.run({ project, graph, state, userAnswer, inputs: inputsNow })) as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
+            out = (await imp.mod.run({ project, graph, state, userAnswer, inputs: inputsNow, node: a.node })) as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
             const kind = String(out?.output ?? "");
             if ((kind !== "ask" && kind !== "choose") || asks >= 3) break;
             const q = String(out?.note ?? "(no question given)");
@@ -364,33 +425,34 @@ export default function (pi: ExtensionAPI) {
           if (String(out?.output ?? "") === "ask" || String(out?.output ?? "") === "choose") {
             t.human = { prompt: "ask (dismissed)", chosen: "(no answer)" };
             run.trace.push(t);
-            return void ctx.ui.notify(`graph: code node ${a.node.name} asked but the user dismissed it; run paused.`, "warning");
+            return void notify(`graph: code node ${a.node.name} asked but the user dismissed it; run paused.`, "warning");
           }
           t.code = { result: out, userAnswer };
           label = String(out?.output ?? "");
           if (out?.artifacts != null) {
-            if (typeof out.artifacts !== "object" || Array.isArray(out.artifacts)) return void ctx.ui.notify(`graph: code node ${a.node.name} returned \`artifacts\` that is not an object; run paused.`, "error");
+            if (typeof out.artifacts !== "object" || Array.isArray(out.artifacts)) return void notify(`graph: code node ${a.node.name} returned \`artifacts\` that is not an object; run paused.`, "error");
             produced = out.artifacts as Record<string, unknown>;
           }
           if (label === "ask") {
-            return void ctx.ui.notify(`graph: code node ${a.node.name} still returned "ask" after 3 asks; run paused.`, "error");
+            return void notify(`graph: code node ${a.node.name} still returned "ask" after 3 asks; run paused.`, "error");
           }
           if (out?.note) ctx.ui.notify(`graph: ${a.node.name} — ${String(out.note)}`, "info");
         } catch (e) {
-          return void ctx.ui.notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
+          return void notify(`graph: code node ${a.node.name} failed (${(e as Error).message}); run paused.`, "error");
         }
       }
       const from = state.node!;
       const rec = recordArtifacts(state, a.node, produced);
-      if (!rec.ok) return void ctx.ui.notify(`graph: ${rec.error}; run paused at "${state.node}".`, "error");
+      if (!rec.ok) return void notify(`graph: ${rec.error}; run paused at "${state.node}".`, "error");
       const lacking = missingRequiredFor(graph, from, label, rec.state);
-      if (lacking.length) return void ctx.ui.notify(`graph: node "${from}" exited "${label}" but the next node needs missing artifact(s) ${lacking.join(", ")}; run paused.`, "error");
+      if (lacking.length) return void notify(`graph: node "${from}" exited "${label}" but the next node needs missing artifact(s) ${lacking.join(", ")}; run paused.`, "error");
       if (Object.keys(rec.written).length) t.artifactsOut = rec.written;
       state = rec.state;
       const r = advance(graph, state, label);
-      if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
+      if (!r.ok) return void notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
       t.output = label;
       t.exitedAt = new Date().toISOString();
+      logEvent(project, state.runId, "node-exit", { node: from, label, step: r.state.steps, note: t.code ? String((t.code.result as any)?.note ?? "").slice(0, 200) : undefined });
       run.trace.push(t);
       if (!run.nodesExecuted.includes(a.node.name) || run.nodesExecuted[run.nodesExecuted.length - 1] !== a.node.name) run.nodesExecuted.push(a.node.name);
       run.edgesCrossed.push({ from, label: label!, to: r.state.node ?? "" });
@@ -415,6 +477,29 @@ export default function (pi: ExtensionAPI) {
     return void ctx.ui.notify(`graph: seed graph installed and approved (${r.files.join(", ")}). /graph run to start.`, "info");
   }
 
+  /** `/graph resume`: continue the run `/graph stop` set aside, from the node it stopped at. */
+  function resumeGraph(pi: ExtensionAPI, project: string, ctx: any) {
+    if (readRunState(project)) return void ctx.ui.notify("graph: a run is already in progress (`/graph stop` it first).", "warning");
+    if (!existsSync(stoppedPath(project))) return void ctx.ui.notify("graph: no stopped run to resume (`/graph run` starts one).", "info");
+    const loaded = loadGraph(graphDir(project));
+    if (!loaded.ok) return void ctx.ui.notify(`graph: ${loaded.error}`, "warning");
+    if (loaded.hashState !== "approved") return void ctx.ui.notify("graph: changes since approval — re-approve before resuming.", "warning");
+    let saved: RunState;
+    try {
+      saved = JSON.parse(readFileSync(stoppedPath(project), "utf8")) as RunState;
+    } catch {
+      return void ctx.ui.notify("graph: the stopped run's state is unreadable; `/graph run` starts a new one.", "error");
+    }
+    // the graph may have been edited while the run was stopped (edits are only refused mid-run)
+    if (!nodeOf(loaded.graph, saved.node)) return void ctx.ui.notify(`graph: node "${saved.node}" no longer exists in the graph (it was edited while the run was stopped); \`/graph run\` starts a new one.`, "warning");
+    unlinkSync(stoppedPath(project));
+    writePending(project, null);
+    writeRunState(project, { ...saved, lastLabel: null });
+    logEvent(project, saved.runId, "run-resume", { node: saved.node });
+    openRun(project); // rebuilt accumulator: the run record is marked partial
+    void drive(project, ctx).then((m) => m && pi.sendUserMessage(m, { deliverAs: "followUp" }));
+  }
+
   /** `/graph run`: approved graph + fresh run state, then drive. */
   function runGraph(pi: ExtensionAPI, project: string, ctx: any) {
     const loaded = loadGraph(graphDir(project));
@@ -428,11 +513,14 @@ export default function (pi: ExtensionAPI) {
     try {
       startVersion = readVersion(recordsDir(project));
     } catch {}
-    writeRunState(project, {
-      ...startRun(loaded.graph),
-      version: startVersion,
-      graphHash: hashFile(join(graphDir(project), "graph.json")),
-    } as RunState);
+    // runs that started but never ended (crash, pi closed mid-run) are recorded as abandoned now
+    try {
+      for (const r of unfinishedRuns(readEvents(recordsDir(project)))) logEvent(project, r, "run-end", { how: "abandoned" satisfies RunEnd });
+    } catch {}
+    const runId = `run-${Date.now()}`;
+    const started: RunState = { ...startRun(loaded.graph), version: startVersion, graphHash: hashFile(join(graphDir(project), "graph.json")), runId };
+    writeRunState(project, started);
+    logEvent(project, runId, "run-start", { entry: loaded.graph.start, version: startVersion, graphHash: started.graphHash });
     openRun(project, loaded.graph.start);
     void drive(project, ctx).then((m) => m && pi.sendUserMessage(m, { deliverAs: "followUp" })); // idle session: no settle boundary to hook
   }
@@ -537,9 +625,13 @@ export default function (pi: ExtensionAPI) {
     // reserved "ask"/"choose" escapes: involve the user, then re-enter the SAME node with their
     // answer — no edge needed, the node stays current
     if (pending.output === "ask" || pending.output === "choose") {
+      logEvent(project, state.runId, "node-ask", { node: from, kind: pending.output, question: pending.summary.slice(0, 300) });
       let answer: string | null;
       if (pending.output === "choose") {
-        if (!pending.options?.length) return void ctx.ui.notify(`graph: node "${from}" exited "choose" but listed no options; run paused.`, "error");
+        if (!pending.options?.length) {
+          logEvent(project, state.runId, "run-paused", { node: from, reason: "exited choose with no options" });
+          return void ctx.ui.notify(`graph: node "${from}" exited "choose" but listed no options; run paused.`, "error");
+        }
         answer = await ctx.ui.select(`Graph "${loaded.graph.name}", node "${from}" asks: ${pending.summary}`, pending.options);
       } else {
         answer = await ctx.ui.input(`Graph "${loaded.graph.name}", node "${from}" asked: ${pending.summary}`, "");
@@ -555,7 +647,11 @@ export default function (pi: ExtensionAPI) {
       return deliver(event, `${nodeMsg}\n\nThe user was asked "${pending.summary}" and answered: ${answer}\nIncorporate this answer and continue the node, then call node_done again.`);
     }
     const r = advance(loaded.graph, { ...state, lastLabel: null }, pending.output);
-    if (!r.ok) return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
+    if (!r.ok) {
+      logEvent(project, state.runId, "run-paused", { node: state.node, reason: r.error.slice(0, 300) });
+      return void ctx.ui.notify(`graph: ${r.error}; run paused at "${state.node}".`, "error");
+    }
+    logEvent(project, state.runId, "node-exit", { node: from, label: pending.output, step: r.state.steps, summary: pending.summary.slice(0, 300) });
     // close the LLM trace entry (exitedAt/output set in node_done); record the crossed edge
     if (!run.nodesExecuted.includes(from)) run.nodesExecuted.push(from);
     run.edgesCrossed.push({ from, label: pending.output, to: r.state.node ?? "" });

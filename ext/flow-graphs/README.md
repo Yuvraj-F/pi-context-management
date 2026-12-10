@@ -8,9 +8,9 @@ makes the workflow a data file the agent can propose edits to, with code-validat
 | Layer | Where | What |
 |---|---|---|
 | framework | `src/*.ts` | Pure modules, no `ExtensionAPI` imports, tested with fakes: `types.ts`, `loader.ts` (parse + validate + hash gate, `importApprovedNode`), `engine.ts` (walk: advance/planNode), `artifacts.ts` + `capture.ts` (node data and session capture — see Artifacts), `validators.ts` + `validators/` (runner + one file per validator), `scan.ts` (node-code scan), `guard.ts` (effects-based guard), `records.ts` (run/edit records, versions, approval hashes), `editFlow.ts` (stage → validate → approve → apply), `init.ts` (`/graph init`), `seed.ts` (flow's loop as the first graph) |
-| adapter | `index.ts` | pi wiring: `/graph` status, `/graph init\|run\|stop`; tools `node_done`, `graph_edit_propose`, `graph_edit_submit`; guard hooks; settle-boundary advance; run-record accumulation |
+| adapter | `index.ts` | pi wiring: `/graph` status, `/graph init\|run\|stop\|resume`; tools `node_done`, `graph_edit_propose`, `graph_edit_submit`, `graph_reference`; guard hooks; settle-boundary advance; run-record accumulation |
 | editable layer | `<project>/.pi/graph/nodes/` | `graph.json` + node code. Agent-writable; pi never auto-loads it |
-| records | `<project>/.pi/graph/records/` | engine-only: `runs.jsonl` (one run record per completed run), `edits.jsonl` (approved edits), `version.json` (monotonic graph version), `approved-hashes.json`, `run-state.json` / `pending-exit.json` |
+| records | `<project>/.pi/graph/records/` | engine-only: `events.jsonl` (append-only run events, written as they happen: also stopped/paused/abandoned runs, plus interventions — see Run events), `runs.jsonl` (one run record per completed run), `edits.jsonl` (approved edits), `version.json` (monotonic graph version), `approved-hashes.json`, `run-state.json` / `pending-exit.json` |
 
 ## Safety model
 
@@ -103,6 +103,23 @@ naming, optional-warning; any non-default `context` is an ERROR until Phase B), 
 
 **Phase B** (context policies: thread shared/own/fresh, custom system prompt, tool allowlist, one save/restore mechanism)
 is designed, not built.
+
+## Run events and the capability reference
+
+- **Run events** (`src/events.ts`, `records/events.jsonl`): `run-start`, `node-enter`, `node-exit`, `node-ask`, `run-paused`,
+  `run-resume`, `run-end` (`how`: complete / stopped / abandoned / error), and `intervention` events logged against the
+  current node: the user's typed messages during a run, tool errors (including blocked and aborted calls) and aborts. The
+  runs that need improving are the ones that did not finish, which `runs.jsonl` never sees. A run found unfinished when the
+  next one starts is marked `abandoned`.
+- **Stop / resume**: `/graph stop` records `stopped` and keeps the position in `records/run-state.stopped.json`;
+  `/graph resume` restores it and re-sends the current node's prompt (refuses if the node no longer exists or the graph has
+  unapproved changes). The resumed run's record is marked partial (the in-memory trace is gone).
+- **`graph_reference`** (`src/reference.ts`): the capability reference the agent reads before proposing an improvement —
+  node types and fields, what code nodes cannot do, which fields do not exist (`timeout`), the records to learn from, and
+  every improvement method (graph edit, AGENTS.md, README, memory, project scripts, harness changes) with its limits.
+  `graph_edit_propose`'s description points at it. It is written by hand: **update it when node types, fields, scan rules
+  or records change** (generating it from the schema is a backlog item). Unknown node fields are not rejected; they are
+  kept, ignored by the harness, and readable by that node's own code as `node`.
 
 ## Status
 
