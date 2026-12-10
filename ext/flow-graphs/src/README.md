@@ -5,6 +5,7 @@ graph format, status) lives in [the extension README](../README.md); this file i
 
 | File | What it does |
 |---|---|
+| `collectors.ts` | Pure per-run metric collectors (executed only when a metric is needed; no stored observations), `collectAll`/`metricsKnown` |
 | `types.ts` | The contracts: `GraphFile`/`NodeDef` (incl. `prompt`, `inputs`, `inputsOptional`, `produces`, `context`), `Artifact`, `EditRecord` (+ `Prediction`), `RunRecord`, `NodeTrace`, `EvaluationRecord` (schema only), `Issue` |
 | `loader.ts` | Parse `graph.json`, run the graph validators + node-code scan, enforce the hash gate over every file in `nodes/`; `importApprovedNode` (read once, check against the approved hash, import from a `data:` URL) |
 | `engine.ts` | Pure walk: `startRun`, `advance` (declared labels only; a declared output with no edge ends the run), `planNode` (llm message incl. node prompt, rendered inputs and the reserved-escape line) |

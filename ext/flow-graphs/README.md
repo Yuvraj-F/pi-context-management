@@ -138,8 +138,11 @@ pure walk engine with sink completion, `node_done` for llm-node exits with a set
 attributed to the version the run started on), **graph versions** (`version.json`, bumped at each approval), **edit records** with `rootCauseId` and
 structured `predictions` (`{metric, direction, size, window}`), and **coverage ops**: `applyStaged` derives the touched
 nodes/edges from the live↔staged diff and stores them on the edit record (`coverage`); each completed run records which
-earlier edits it covered (`coveredEdits`, computed by the pure `src/coverage.ts`). Unknown prediction metrics (no earlier
-edit measured the id) produce a warning at propose time (`validators/edit-prediction-metrics.ts`), not an error.
+earlier edits it covered (`coveredEdits`, computed by the pure `src/coverage.ts`). **Collectors** (`src/collectors.ts`):
+pure per-run metric functions (built-ins: `rework-count`, `nodes-to-finish`) executed only when a metric is needed
+(status, edit evaluation, window closing) — no stored observations; `collectAll` re-scores the whole event log on demand.
+Unknown prediction metrics (no earlier edit measured the id and no collector produces it) produce a warning at propose
+time (`validators/edit-prediction-metrics.ts`), not an error.
 
 Planned: evaluation records (one per edit when its window closes — the SIM attempt), the one-unevaluated-edit gate,
 collectors (pure functions over traces), tolerance bands; wiring the trace's session reference (`capture.ts`) into

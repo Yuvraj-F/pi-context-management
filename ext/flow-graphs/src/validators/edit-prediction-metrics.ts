@@ -1,15 +1,16 @@
 import type { EditRecord, EditValidator, Issue } from "../types.ts";
 import { readEdits } from "../records.ts";
+import { metricsKnown } from "../collectors.ts";
 
 /** Unknown prediction metrics: a warning, not an error (the agent may introduce a new metric id), but the
- * proposal dialog shows it so the human knows no collector/backfill history exists for the metric yet.
- * Known = named in an earlier approved edit's predictions. Prior edits live next to the graph layer. */
+ * proposal dialog shows it so the human knows no collector history exists for the metric yet. Known = any
+ * metric a collector produces (collector-side truth, executed on demand) or an earlier approved edit measured. */
 export const editPredictionMetrics: EditValidator = (r: EditRecord, ctx): Issue[] => {
   let known: Set<string>;
   try {
-    known = new Set(readEdits(joinRecords(ctx.dir)).flatMap((e) => (e.predictions ?? []).map((p) => p.metric)));
+    known = new Set([...metricsKnown(), ...readEdits(joinRecords(ctx.dir)).flatMap((e) => (e.predictions ?? []).map((p) => p.metric))]);
   } catch {
-    known = new Set();
+    known = metricsKnown();
   }
   return (r.predictions ?? [])
     .filter((p) => p?.metric && !known.has(p.metric))
