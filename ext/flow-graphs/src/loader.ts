@@ -92,6 +92,26 @@ export function approvedHash(dir: string, rel: string): string | null {
 }
 
 export type CodeNodeImport = { ok: true; mod: { run?: (...a: unknown[]) => unknown }; hash: string } | { ok: false; error: string };
+export type ApprovedNode = { ok: true; src: string; hash: string } | { ok: false; error: string };
+
+/**
+ * Read a code node's file once and check it against the approval record. Returns the bytes + hash;
+ * callers either import them (`importApprovedNode`) or run them in a Worker (`runCodeNode`).
+ */
+export function readApprovedNode(dir: string, rel: string): ApprovedNode {
+  if (!/\.(m?js)$/.test(rel)) return { ok: false, error: `code node file ${rel} must be .js or .mjs` };
+  let buf: Buffer;
+  try {
+    buf = readFileSync(join(dir, rel));
+  } catch (e) {
+    return { ok: false, error: `cannot read ${rel} (${(e as Error).message})` };
+  }
+  const hash = createHash("sha256").update(buf).digest("hex");
+  const want = approvedHash(dir, rel);
+  if (want === null) return { ok: false, error: `${rel} has no approval record` };
+  if (want !== hash) return { ok: false, error: `${rel} changed since approval (hash mismatch) — refusing to run it` };
+  return { ok: true, src: buf.toString("utf8"), hash };
+}
 
 /**
  * Import a code node's module, guaranteeing that the bytes executed are the bytes that were approved.
@@ -107,20 +127,12 @@ export type CodeNodeImport = { ok: true; mod: { run?: (...a: unknown[]) => unkno
  * to data: URLs.
  */
 export async function importApprovedNode(dir: string, rel: string): Promise<CodeNodeImport> {
-  if (!/\.(m?js)$/.test(rel)) return { ok: false, error: `code node file ${rel} must be .js or .mjs` };
-  let buf: Buffer;
-  try {
-    buf = readFileSync(join(dir, rel));
-  } catch (e) {
-    return { ok: false, error: `cannot read ${rel} (${(e as Error).message})` };
-  }
-  const hash = createHash("sha256").update(buf).digest("hex");
-  const want = approvedHash(dir, rel);
-  if (want === null) return { ok: false, error: `${rel} has no approval record` };
-  if (want !== hash) return { ok: false, error: `${rel} changed since approval (hash mismatch) — refusing to run it` };
+  const ap = readApprovedNode(dir, rel);
+  if (!ap.ok) return ap;
+  const { src: raw, hash } = ap;
   try {
     // The hash in a comment makes the URL unique per content, so an approved edit is never served from the import cache.
-    const src = `${buf.toString("utf8")}\n//# flow-graphs-node=${rel}@${hash}\n`;
+    const src = `${raw}\n//# flow-graphs-node=${rel}@${hash}\n`;
     const mod = await import(`data:text/javascript;base64,${Buffer.from(src).toString("base64")}`);
     return { ok: true, mod, hash };
   } catch (e) {

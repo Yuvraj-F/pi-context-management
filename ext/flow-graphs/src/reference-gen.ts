@@ -48,7 +48,7 @@ export function nodeTypesSection(): string {
 }
 
 const unimplementedClause = () =>
-  `Fields the harness does NOT implement: \`timeout\` does not exist (nothing bounds a node's running time); \`model\` is stored but not applied; \`context\` other than the default is rejected. Any OTHER extra field you add is kept in graph.json but ignored by the harness; only that node's own code can read it, as \`node\`.`;
+  `Fields the harness does NOT implement: \`model\` is stored but not applied; \`context\` other than the default is rejected. Any OTHER extra field you add is kept in graph.json but ignored by the harness; only that node's own code can read it, as \`node\`. Code nodes: run() executes in a worker thread and is terminated if it exceeds the node's \`timeoutMs\` (default 10000 ms; raise it only for genuinely slow work). This bounds hangs — it is NOT a sandbox and cannot undo work already done.`;
 
 const capsClause = () =>
   `Each artifact carries step/visit, so you can tell a fresh one from a stale one. Max ${MAX_ARTIFACT_BYTES} bytes (${MAX_ARTIFACT_BYTES / 1024} KB) each; injected values are truncated at ${ARTIFACT_CAP} characters.`;

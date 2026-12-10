@@ -7,7 +7,8 @@ graph format, status) lives in [the extension README](../README.md); this file i
 |---|---|
 | `collectors.ts` | Pure per-run metric collectors (executed only when a metric is needed; no stored observations), `collectAll`/`metricsKnown` |
 | `types.ts` | The contracts: `GraphFile`/`NodeDef` (incl. `prompt`, `inputs`, `inputsOptional`, `produces`, `context`), `Artifact`, `EditRecord` (+ `Prediction`), `RunRecord`, `NodeTrace`, `EvaluationRecord` (schema only), `Issue` |
-| `loader.ts` | Parse `graph.json`, run the graph validators + node-code scan, enforce the hash gate over every file in `nodes/`; `importApprovedNode` (read once, check against the approved hash, import from a `data:` URL) |
+| `loader.ts` | Parse `graph.json`, run the graph validators + node-code scan, enforce the hash gate over every file in `nodes/`; `readApprovedNode` (read once, check against the approved hash) → `importApprovedNode` (data: URL import, used by tests) or `runCodeNode` |
+| `code-worker.ts` | Run a code node's approved bytes in a fresh `worker_threads` Worker per `run()` call; `terminate()` after `timeoutMs` (default 10s) — a hang guard, not a sandbox |
 | `engine.ts` | Pure walk: `startRun`, `advance` (declared labels only; a declared output with no edge ends the run), `planNode` (llm message incl. node prompt, rendered inputs and the reserved-escape line) |
 | `artifacts.ts` | Node data: namespaced `recordArtifacts` with step/visit provenance and a size cap, `resolveInputs`, `missingRequiredFor` (checks only the edge taken), `renderInputs`; llm/user nodes implicitly produce `response`. Not yet used by the adapter |
 | `capture.ts` | From pi session entries: `lastAssistantText` (skips tool-call-only messages), `entriesSince`, `sessionRef` (file, from/to ids, count, content hash). Not yet used by the adapter |

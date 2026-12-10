@@ -21,6 +21,8 @@ export interface NodeDef {
   context?: NodeContext;
   /** per-node model override (deferred feature, kept in the schema from day one) */
   model?: string;
+  /** code nodes: ms before the worker running this node's run() is terminated (default 10000) */
+  timeoutMs?: number;
 }
 
 /** Per-node context policy (Phase B — not yet enforced, so non-default values are rejected at validation). */

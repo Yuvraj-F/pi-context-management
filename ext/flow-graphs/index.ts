@@ -15,7 +15,8 @@ import { execSync } from "node:child_process";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { advance, checkOutput, nodeOf, planNode, renderInputs, startRun, type RunState } from "./src/engine.ts";
-import { graphDir, recordsDir, loadGraph, hashFile, importApprovedNode } from "./src/loader.ts";
+import { graphDir, recordsDir, loadGraph, hashFile, readApprovedNode } from "./src/loader.ts";
+import { runCodeNode, DEFAULT_CODE_TIMEOUT_MS } from "./src/code-worker.ts";
 import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes } from "./src/editFlow.ts";
 import { runEditValidators } from "./src/validators.ts";
 import { installSeed } from "./src/init.ts";
@@ -417,19 +418,24 @@ export default function (pi: ExtensionAPI) {
         t.human = { prompt: a.prompt, chosen: label };
         produced = { response: reply };
       } else {
-        // code node: import its module, run(), expect { output, note? }. importApprovedNode reads the file once,
-        // checks those exact bytes against the approved hash, and imports them — no check-then-reread gap
-        // (dialogs earlier in this loop can be open for minutes). Content-unique URL, so no stale import cache.
-        const imp = await importApprovedNode(graphDir(project), a.file);
+        // code node: read its file once, check the bytes against the approved hash, and run() them in a
+        // worker_threads Worker (see src/code-worker.ts): a hung run() is terminate()d after the node's
+        // timeoutMs (default 10s) instead of freezing the whole run. Worker-per-call: no module-level
+        // state survives between calls, including across "ask" re-runs. NOT a security boundary.
+        const imp = readApprovedNode(graphDir(project), a.file);
         if (!imp.ok) return void notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
-        if (typeof imp.mod.run !== "function") return void notify(`graph: code node ${a.node.name} exports no run(); run paused.`, "error");
+        const timeoutMs = typeof a.node.timeoutMs === "number" && a.node.timeoutMs > 0 ? a.node.timeoutMs : DEFAULT_CODE_TIMEOUT_MS;
         try {
+          const call = (userAnswer: string | undefined) =>
+            runCodeNode(imp.src, a.file, { project, graph, state, userAnswer, inputs: inputsNow, node: a.node }, timeoutMs);
           // reserved "ask" escape: run() may return { output: "ask", note: <question> } — the user is
           // asked and the node re-runs with their answer in the context (max 3 asks per step visit)
           let userAnswer: string | undefined;
           let out: { output?: unknown; note?: unknown } | undefined;
           for (let asks = 0; ; asks++) {
-            out = (await imp.mod.run({ project, graph, state, userAnswer, inputs: inputsNow, node: a.node })) as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
+            const r = await call(userAnswer);
+            if (!r.ok) return void notify(`graph: code node ${a.node.name} failed — ${r.error}; run paused.`, "error");
+            out = r.result as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
             const kind = String(out?.output ?? "");
             if ((kind !== "ask" && kind !== "choose") || asks >= 3) break;
             const q = String(out?.note ?? "(no question given)");

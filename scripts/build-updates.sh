@@ -10,7 +10,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ext=ext/flow-graphs
 out="${1:-updates/code-all.ts.txt}"
 
-src_order=(types loader engine artifacts capture records coverage events jsonl collectors reference reference-gen scan guard editFlow init seed validators)
+src_order=(types loader code-worker engine artifacts capture records coverage events jsonl collectors reference reference-gen scan guard editFlow init seed validators)
 validator_files=$(cd "$ext/src/validators" && ls *.ts | grep -vx 'index.ts' | grep -vx 'util.ts' | sort)
 
 # every source file must be accounted for

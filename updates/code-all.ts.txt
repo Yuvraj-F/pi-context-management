@@ -24,6 +24,8 @@ export interface NodeDef {
   context?: NodeContext;
   /** per-node model override (deferred feature, kept in the schema from day one) */
   model?: string;
+  /** code nodes: ms before the worker running this node's run() is terminated (default 10000) */
+  timeoutMs?: number;
 }
 
 /** Per-node context policy (Phase B — not yet enforced, so non-default values are rejected at validation). */
@@ -272,6 +274,26 @@ export function approvedHash(dir: string, rel: string): string | null {
 }
 
 export type CodeNodeImport = { ok: true; mod: { run?: (...a: unknown[]) => unknown }; hash: string } | { ok: false; error: string };
+export type ApprovedNode = { ok: true; src: string; hash: string } | { ok: false; error: string };
+
+/**
+ * Read a code node's file once and check it against the approval record. Returns the bytes + hash;
+ * callers either import them (`importApprovedNode`) or run them in a Worker (`runCodeNode`).
+ */
+export function readApprovedNode(dir: string, rel: string): ApprovedNode {
+  if (!/\.(m?js)$/.test(rel)) return { ok: false, error: `code node file ${rel} must be .js or .mjs` };
+  let buf: Buffer;
+  try {
+    buf = readFileSync(join(dir, rel));
+  } catch (e) {
+    return { ok: false, error: `cannot read ${rel} (${(e as Error).message})` };
+  }
+  const hash = createHash("sha256").update(buf).digest("hex");
+  const want = approvedHash(dir, rel);
+  if (want === null) return { ok: false, error: `${rel} has no approval record` };
+  if (want !== hash) return { ok: false, error: `${rel} changed since approval (hash mismatch) — refusing to run it` };
+  return { ok: true, src: buf.toString("utf8"), hash };
+}
 
 /**
  * Import a code node's module, guaranteeing that the bytes executed are the bytes that were approved.
@@ -287,26 +309,92 @@ export type CodeNodeImport = { ok: true; mod: { run?: (...a: unknown[]) => unkno
  * to data: URLs.
  */
 export async function importApprovedNode(dir: string, rel: string): Promise<CodeNodeImport> {
-  if (!/\.(m?js)$/.test(rel)) return { ok: false, error: `code node file ${rel} must be .js or .mjs` };
-  let buf: Buffer;
-  try {
-    buf = readFileSync(join(dir, rel));
-  } catch (e) {
-    return { ok: false, error: `cannot read ${rel} (${(e as Error).message})` };
-  }
-  const hash = createHash("sha256").update(buf).digest("hex");
-  const want = approvedHash(dir, rel);
-  if (want === null) return { ok: false, error: `${rel} has no approval record` };
-  if (want !== hash) return { ok: false, error: `${rel} changed since approval (hash mismatch) — refusing to run it` };
+  const ap = readApprovedNode(dir, rel);
+  if (!ap.ok) return ap;
+  const { src: raw, hash } = ap;
   try {
     // The hash in a comment makes the URL unique per content, so an approved edit is never served from the import cache.
-    const src = `${buf.toString("utf8")}\n//# flow-graphs-node=${rel}@${hash}\n`;
+    const src = `${raw}\n//# flow-graphs-node=${rel}@${hash}\n`;
     const mod = await import(`data:text/javascript;base64,${Buffer.from(src).toString("base64")}`);
     return { ok: true, mod, hash };
   } catch (e) {
     const msg = (e as Error).message.replace(/data:text\/javascript;base64,[A-Za-z0-9+/=]+/g, rel);
     return { ok: false, error: `import of ${rel} failed (${msg})` };
   }
+}
+
+/* ==================== FILE: src/code-worker.ts ==================== */
+
+/**
+ * Code nodes run in a worker_threads Worker.
+ *
+ * Why: an approved node's run() executes in-process today, so a hang (infinite loop, stuck await)
+ * freezes the whole graph run with no way to recover except killing pi. A Worker bounds that: the
+ * caller sets a timer and terminate()s the thread — the extension survives, the run pauses with an
+ * error. The Worker is torn down after every single run() call, so module-level state never
+ * survives between calls (including across the "ask" re-runs).
+ *
+ * NOT a security boundary. A Worker has the same fs/network/process access as the host; the lint
+ * (scan.ts) is what makes obvious escape hatches loud at edit time. This is purely a hang guard.
+ */
+import { Worker } from "node:worker_threads";
+
+export const DEFAULT_CODE_TIMEOUT_MS = 10_000;
+
+export type CodeRunResult =
+  | { ok: true; result: unknown }
+  | { ok: false; error: string; timedOut: boolean };
+
+const workerSrc = `
+const { parentPort, workerData } = require("node:worker_threads");
+const { src } = workerData;
+import("data:text/javascript;base64," + Buffer.from(src).toString("base64"))
+  .then((ns) => {
+    const run = ns.run ?? ns.default?.run;
+    if (typeof run !== "function") throw new Error("module exports no run()");
+    return run(workerData.ctx);
+  })
+  .then((result) => parentPort.postMessage({ ok: true, result }))
+  .catch((e) => parentPort.postMessage({ ok: false, error: String((e && e.stack) || e) }));
+`;
+
+/**
+ * Run one run() call of a code node from its already-approved source bytes in a fresh Worker.
+ * Terminates the Worker after timeoutMs and reports { timedOut: true }. This cannot cancel work
+ * already done (a file the node wrote stays written); it only stops the hang.
+ */
+export function runCodeNode(src: string, rel: string, ctx: unknown, timeoutMs: number): Promise<CodeRunResult> {
+  return new Promise((resolve) => {
+    let worker: Worker;
+    let timer: NodeJS.Timeout | undefined;
+    let settled = false;
+    const finish = (r: CodeRunResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(r);
+    };
+    worker = new Worker(workerSrc, {
+      eval: true,
+      workerData: { src, ctx },
+      // code nodes are plain JS from data: URLs; nothing here needs execArgv from the host process
+      // (e.g. --experimental-strip-types would be inherited and slow/odd in the worker)
+      execArgv: [],
+    });
+    timer = setTimeout(() => {
+      const t = timeoutMs;
+      finish({ ok: false, timedOut: true, error: `${rel} exceeded its ${t}ms timeout — worker terminated (run() hung; set "timeoutMs" higher on this node if the work is legitimately slow)` });
+      void worker.terminate();
+    }, timeoutMs);
+    worker.on("message", (m: { ok: boolean; result?: unknown; error?: string }) => {
+      if (m.ok) finish({ ok: true, result: m.result });
+      else finish({ ok: false, timedOut: false, error: m.error ?? "worker run() failed" });
+    });
+    worker.on("error", (e) => finish({ ok: false, timedOut: false, error: `worker error in ${rel}: ${e.message}` }));
+    worker.on("exit", (code) => {
+      if (!settled && code !== 0) finish({ ok: false, timedOut: false, error: `worker for ${rel} exited with code ${code}` });
+    });
+  });
 }
 
 /* ==================== FILE: src/engine.ts ==================== */
@@ -962,7 +1050,7 @@ export function nodeTypesSection(): string {
 }
 
 const unimplementedClause = () =>
-  `Fields the harness does NOT implement: \`timeout\` does not exist (nothing bounds a node's running time); \`model\` is stored but not applied; \`context\` other than the default is rejected. Any OTHER extra field you add is kept in graph.json but ignored by the harness; only that node's own code can read it, as \`node\`.`;
+  `Fields the harness does NOT implement: \`model\` is stored but not applied; \`context\` other than the default is rejected. Any OTHER extra field you add is kept in graph.json but ignored by the harness; only that node's own code can read it, as \`node\`. Code nodes: run() executes in a worker thread and is terminated if it exceeds the node's \`timeoutMs\` (default 10000 ms; raise it only for genuinely slow work). This bounds hangs — it is NOT a sandbox and cannot undo work already done.`;
 
 const capsClause = () =>
   `Each artifact carries step/visit, so you can tell a fresh one from a stale one. Max ${MAX_ARTIFACT_BYTES} bytes (${MAX_ARTIFACT_BYTES / 1024} KB) each; injected values are truncated at ${ARTIFACT_CAP} characters.`;
@@ -1506,7 +1594,8 @@ import { execSync } from "node:child_process";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { advance, checkOutput, nodeOf, planNode, renderInputs, startRun, type RunState } from "./src/engine.ts";
-import { graphDir, recordsDir, loadGraph, hashFile, importApprovedNode } from "./src/loader.ts";
+import { graphDir, recordsDir, loadGraph, hashFile, readApprovedNode } from "./src/loader.ts";
+import { runCodeNode, DEFAULT_CODE_TIMEOUT_MS } from "./src/code-worker.ts";
 import { stageCopy, stagingDir, validateStaged, applyStaged, stagedChanges, graphDiff, stagingHashes } from "./src/editFlow.ts";
 import { runEditValidators } from "./src/validators.ts";
 import { installSeed } from "./src/init.ts";
@@ -1908,19 +1997,24 @@ export default function (pi: ExtensionAPI) {
         t.human = { prompt: a.prompt, chosen: label };
         produced = { response: reply };
       } else {
-        // code node: import its module, run(), expect { output, note? }. importApprovedNode reads the file once,
-        // checks those exact bytes against the approved hash, and imports them — no check-then-reread gap
-        // (dialogs earlier in this loop can be open for minutes). Content-unique URL, so no stale import cache.
-        const imp = await importApprovedNode(graphDir(project), a.file);
+        // code node: read its file once, check the bytes against the approved hash, and run() them in a
+        // worker_threads Worker (see src/code-worker.ts): a hung run() is terminate()d after the node's
+        // timeoutMs (default 10s) instead of freezing the whole run. Worker-per-call: no module-level
+        // state survives between calls, including across "ask" re-runs. NOT a security boundary.
+        const imp = readApprovedNode(graphDir(project), a.file);
         if (!imp.ok) return void notify(`graph: code node ${a.node.name} not run — ${imp.error}; run paused.`, "error");
-        if (typeof imp.mod.run !== "function") return void notify(`graph: code node ${a.node.name} exports no run(); run paused.`, "error");
+        const timeoutMs = typeof a.node.timeoutMs === "number" && a.node.timeoutMs > 0 ? a.node.timeoutMs : DEFAULT_CODE_TIMEOUT_MS;
         try {
+          const call = (userAnswer: string | undefined) =>
+            runCodeNode(imp.src, a.file, { project, graph, state, userAnswer, inputs: inputsNow, node: a.node }, timeoutMs);
           // reserved "ask" escape: run() may return { output: "ask", note: <question> } — the user is
           // asked and the node re-runs with their answer in the context (max 3 asks per step visit)
           let userAnswer: string | undefined;
           let out: { output?: unknown; note?: unknown } | undefined;
           for (let asks = 0; ; asks++) {
-            out = (await imp.mod.run({ project, graph, state, userAnswer, inputs: inputsNow, node: a.node })) as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
+            const r = await call(userAnswer);
+            if (!r.ok) return void notify(`graph: code node ${a.node.name} failed — ${r.error}; run paused.`, "error");
+            out = r.result as { output?: unknown; note?: unknown; options?: unknown; artifacts?: unknown } | undefined;
             const kind = String(out?.output ?? "");
             if ((kind !== "ask" && kind !== "choose") || asks >= 3) break;
             const q = String(out?.note ?? "(no question given)");

@@ -29,9 +29,12 @@ makes the workflow a data file the agent can propose edits to, with code-validat
   subprocess) was considered and ruled out.
 - **Hash gate**: approval records sha256 of `graph.json` and every file in `nodes/`; any mismatch, extra file or deleted
   file refuses the run until a human re-approves (`/graph` shows the state).
-- **Code nodes run only approved bytes**: `importApprovedNode` reads the file once, compares that exact content to the
-  approved hash, and imports it from a `data:` URL — no check-then-reread gap, no stale import cache. A consequence:
-  code nodes are plain `.js`/`.mjs` and cannot import sibling files.
+- **Code nodes run only approved bytes**: `readApprovedNode` reads the file once and compares that exact content to the
+  approved hash; then `runCodeNode` runs it in a `worker_threads` Worker — no check-then-reread gap, no stale import
+  cache. A hung `run()` is terminated after the node's `timeoutMs` (default 10s, per-node configurable) so the run
+  pauses with an error instead of freezing pi. NOT a security boundary (same access as the host); the scan is the
+  lint. Each call gets a fresh Worker: no module-level state survives between calls, including across "ask" re-runs.
+  A consequence: code nodes are plain `.js`/`.mjs` and cannot import sibling files.
 - **Edit flow**: the agent stages a copy and edits it with normal tools; the live layer is write-protected (bash
   mutations are snapshotted and rolled back). Staging hashes are recorded when the approval dialog opens and
   `applyStaged` refuses if staging changed; the swap is copy-to-sibling then rename. Edits are refused while a run is active.
