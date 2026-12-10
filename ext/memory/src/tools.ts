@@ -53,7 +53,7 @@ const DEFS: Def[] = [
       },
       required: ["kind", "title", "text", "provenance"],
     },
-    run: (root, p, today) => addEntry(root, p, today),
+    run: (root, p, today, cwd) => addEntry(root, p, today, cwd),
   },
   {
     name: "memory_fact",

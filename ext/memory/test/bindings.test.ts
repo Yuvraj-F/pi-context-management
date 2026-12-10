@@ -290,3 +290,20 @@ test("replay: normalization variants fire the right notes and nothing else", asy
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test("execute path: memory_add tool with paths writes marker + sidecar (regression: run() dropped cwd)", async () => {
+  const { createTools } = await import("../src/tools.ts");
+  const cwd = tmpProject();
+  const root = storeRootOf(cwd);
+  try {
+    ensureStore(root);
+    put(cwd, { "src/a.ts": "v\n" });
+    const add = createTools().find((x) => x.name === "memory_add");
+    const r = await add.execute("x1", { kind: "pitfall", title: "via tool", text: "Symptom: s. Cause: c. Fix: f.", provenance: "user", paths: ["src/a.ts"] }, undefined, undefined, { cwd });
+    assert.match(r.content[0].text, /saved/);
+    assert.match(readFileSync(join(root, "pitfalls.md"), "utf8"), /\(P-\d+ \| bind: src\/a\.ts/);
+    assert.ok(existsSync(join(root, "bindings.json")));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
