@@ -3,7 +3,7 @@
  * The v1 per-run AttemptRecord was removed before anything was deployed live, so there is no migration. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hashFile } from "./loader.ts";
+import { hashFile, walkFiles } from "./loader.ts";
 import { appendJsonl, readJsonl } from "./jsonl.ts";
 import { readEvents } from "./events.ts";
 import type { EditRecord, GraphFile, RunRecord } from "./types.ts";
@@ -50,8 +50,11 @@ export function readVersion(recordsDir: string): number {
  * The loader refuses mismatches; runs record the returned version. */
 export function approve(graphDir: string, recordsDir: string, graph: GraphFile): number {
   mkdirSync(recordsDir, { recursive: true });
-  const files: Record<string, string> = { "graph.json": hashFile(join(graphDir, "graph.json")) };
-  for (const n of graph.nodes) if (n.file) files[n.file] = hashFile(join(graphDir, n.file));
+  // hash EVERY file under the editable layer, not just graph.json + referenced node files: hashState()
+  // treats any unreferenced file as unapproved content, so approval and checking must use the same set —
+  // hashing only the referenced files let a stray sibling file permanently brick the graph after an edit
+  const files: Record<string, string> = {};
+  for (const rel of walkFiles(graphDir)) files[rel] = hashFile(join(graphDir, rel));
   const version = readVersion(recordsDir) + 1;
   writeFileSync(versionPath(recordsDir), `${JSON.stringify({ version }, null, 2)}\n`);
   writeFileSync(join(recordsDir, "approved-hashes.json"), `${JSON.stringify({ version, files }, null, 2)}\n`);

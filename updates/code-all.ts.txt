@@ -225,7 +225,8 @@ export function loadGraph(dir: string): LoadResult {
   return { ok: true, graph, issues, hashState: hashState(dir) };
 }
 
-/** Compare current file hashes against the approval record. */
+/** Compare current file hashes against the approval record. Approved iff the current file set and hashes
+ * are exactly the recorded ones — approve() records every file in the layer, referenced or not. */
 export function hashState(dir: string): "approved" | "unapproved" | "none" {
   const hp = hashesPath(dir);
   if (!existsSync(hp)) return "none";
@@ -235,20 +236,16 @@ export function hashState(dir: string): "approved" | "unapproved" | "none" {
   } catch {
     return "unapproved";
   }
-  const want: Record<string, true> = { "graph.json": true };
-  const graph = JSON.parse(readFileSync(join(dir, "graph.json"), "utf8")) as GraphFile;
-  for (const n of graph.nodes) if (n.file) want[n.file] = true;
-  for (const rel of Object.keys(want)) {
+  const current = walkFiles(dir);
+  if (current.length !== Object.keys(recorded.files ?? {}).length) return "unapproved";
+  for (const rel of current) {
     const p = join(dir, rel);
     if (!existsSync(p) || recorded.files[rel] !== hashFile(p)) return "unapproved";
   }
-  // every OTHER file in the editable layer must also be approved — a helper file that slipped in
-  // unhashed (or a change to one) is unapproved content, even if no node references it
-  for (const rel of walkFiles(dir)) if (!want[rel]) return "unapproved";
   return "approved";
 }
 
-function walkFiles(dir: string, base = ""): string[] {
+export function walkFiles(dir: string, base = ""): string[] {
   const out: string[] = [];
   let entries;
   try {
@@ -636,7 +633,7 @@ export function sessionRef(file: string, entries: EntryLike[], fromId: string | 
  * The v1 per-run AttemptRecord was removed before anything was deployed live, so there is no migration. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hashFile } from "./loader.ts";
+import { hashFile, walkFiles } from "./loader.ts";
 import { appendJsonl, readJsonl } from "./jsonl.ts";
 import { readEvents } from "./events.ts";
 import type { EditRecord, GraphFile, RunRecord } from "./types.ts";
@@ -683,8 +680,11 @@ export function readVersion(recordsDir: string): number {
  * The loader refuses mismatches; runs record the returned version. */
 export function approve(graphDir: string, recordsDir: string, graph: GraphFile): number {
   mkdirSync(recordsDir, { recursive: true });
-  const files: Record<string, string> = { "graph.json": hashFile(join(graphDir, "graph.json")) };
-  for (const n of graph.nodes) if (n.file) files[n.file] = hashFile(join(graphDir, n.file));
+  // hash EVERY file under the editable layer, not just graph.json + referenced node files: hashState()
+  // treats any unreferenced file as unapproved content, so approval and checking must use the same set —
+  // hashing only the referenced files let a stray sibling file permanently brick the graph after an edit
+  const files: Record<string, string> = {};
+  for (const rel of walkFiles(graphDir)) files[rel] = hashFile(join(graphDir, rel));
   const version = readVersion(recordsDir) + 1;
   writeFileSync(versionPath(recordsDir), `${JSON.stringify({ version }, null, 2)}\n`);
   writeFileSync(join(recordsDir, "approved-hashes.json"), `${JSON.stringify({ version, files }, null, 2)}\n`);
@@ -2175,7 +2175,7 @@ export default function (pi: ExtensionAPI) {
   });
 }
 
-/* ==================== FILE: src/validators/ (14 files, concatenated below) ==================== */
+/* ==================== FILE: src/validators/ (15 files, concatenated below) ==================== */
 
 /* ---------- validators/util.ts ---------- */
 
@@ -2256,25 +2256,21 @@ export const artifacts: GraphValidator = (g: GraphFile): Issue[] => {
 /* ---------- validators/edit-prediction-metrics.ts ---------- */
 
 import type { EditRecord, EditValidator, Issue } from "../types.ts";
-import { readEdits } from "../records.ts";
 import { metricsKnown } from "../collectors.ts";
 
-/** Unknown prediction metrics: a warning, not an error (the agent may introduce a new metric id), but the
- * proposal dialog shows it so the human knows no collector history exists for the metric yet. Known = any
- * metric a collector produces (collector-side truth, executed on demand) or an earlier approved edit measured. */
+/** Unknown prediction metrics are an ERROR: the known set is exactly what collectors can produce, and no
+ * collector can ever measure a metric the agent invented — counting earlier edits' metrics as "known" let a
+ * typo ("rework-cout") warn once and then legitimize itself forever. If the agent wants a new metric, the
+ * fix is a collector, not a bare prediction id. */
 export const editPredictionMetrics: EditValidator = (r: EditRecord, ctx): Issue[] => {
-  let known: Set<string>;
-  try {
-    known = new Set([...metricsKnown(), ...readEdits(joinRecords(ctx.dir)).flatMap((e) => (e.predictions ?? []).map((p) => p.metric))]);
-  } catch {
-    known = metricsKnown();
-  }
+  const known = metricsKnown();
+  void ctx;
   return (r.predictions ?? [])
     .filter((p) => p?.metric && !known.has(p.metric))
     .map((p) => ({
       validator: "edit-prediction-metrics",
-      severity: "warning" as const,
-      message: `metric "${p.metric}" is new (no earlier edit measured it) — fine if you intend to introduce it; if not, check the id against earlier edits`,
+      severity: "error" as const,
+      message: `metric "${p.metric}" is not produced by any collector — nothing can ever measure it; use a collector metric id or propose a collector for it`,
     }));
 };
 
@@ -2501,6 +2497,34 @@ export const structural: GraphValidator = (g: GraphFile): Issue[] => {
   return out;
 };
 
+/* ---------- validators/unreferenced-files.ts ---------- */
+
+/** Warning (not error) for files in the editable layer that no node references. hashState() counts them
+ * as content that must be approved, so an unnoticed stray file turns the graph unapproved after the next
+ * approve(); surfacing it at validation time makes the cause visible instead of a generic "changes since
+ * approval" message later. */
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import type { GraphFile, GraphValidator, Issue, ValidationCtx } from "../types.ts";
+
+export const unreferencedFiles: GraphValidator = (g: GraphFile, ctx: ValidationCtx): Issue[] => {
+  let entries: string[];
+  try {
+    entries = readdirSync(ctx.dir);
+  } catch {
+    return [];
+  }
+  const referenced = new Set(g.nodes.filter((n) => n.file).map((n) => n.file as string));
+  return entries
+    .filter((name) => name !== "graph.json" && !referenced.has(name))
+    .sort()
+    .map((name) => ({
+      validator: "unreferenced-file",
+      severity: "warning" as const,
+      message: `file "${name}" in the graph layer is not referenced by any node — it must be approved like everything else; remove it or reference it`,
+    }));
+};
+
 /* ---------- validators/index.ts ---------- */
 
 /** The list of active validators — one line each. Add: new file in this dir, one import + one entry.
@@ -2513,6 +2537,7 @@ import { outputsMatchEdges } from "./outputs-match-edges.ts";
 import { nodeFilesExist } from "./node-files-exist.ts";
 import { nodeFilePath } from "./node-file-path.ts";
 import { artifacts } from "./artifacts.ts";
+import { unreferencedFiles } from "./unreferenced-files.ts";
 import { editPrediction } from "./edit-prediction.ts";
 import { editRationale } from "./edit-rationale.ts";
 import { editRootCauseId } from "./edit-root-cause-id.ts";
@@ -2527,6 +2552,7 @@ export const graphValidators: GraphValidator[] = [
   nodeFilesExist,
   nodeFilePath,
   artifacts,
+  unreferencedFiles,
 ];
 
 export const editValidators: EditValidator[] = [

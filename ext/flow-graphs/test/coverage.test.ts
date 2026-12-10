@@ -93,17 +93,18 @@ test("applyStaged records coverage ops derived before the swap", () => {
   assert.deepEqual(graphDiff(project).changedNodes, []);
 });
 
-test("editPredictionMetrics warns on a metric no earlier edit measured", () => {
+test("editPredictionMetrics: unknown metric is an error even if an earlier edit used it (typo self-legitimization)", () => {
   clean();
   seedProject();
   mkdirSync(recordsDir, { recursive: true });
+  // an earlier edit used "rework-exits" — that must NOT make it known; only collectors are truth
   appendEdit(recordsDir, edit({ id: "e0", predictions: [{ metric: "rework-exits", direction: "down", size: ">20%", window: "5 covering runs" }] }));
   const ctx = { dir };
-  const known = editPredictionMetrics(edit({ id: "e1", predictions: [{ metric: "rework-exits", direction: "down", size: ">10%", window: "3 covering runs" }] }), ctx);
-  assert.deepEqual(known, []);
+  const builtin = editPredictionMetrics(edit({ id: "e1", predictions: [{ metric: "rework-count", direction: "down", size: ">10%", window: "3 covering runs" }] }), ctx);
+  assert.deepEqual(builtin, []);
   const unknown = editPredictionMetrics(edit({ id: "e2", predictions: [{ metric: "typo-metric", direction: "up", size: "x", window: "1 run" }] }), ctx);
   assert.equal(unknown.length, 1);
-  assert.equal(unknown[0].severity, "warning");
+  assert.equal(unknown[0].severity, "error");
   assert.ok(unknown[0].message.includes("typo-metric"));
 });
 

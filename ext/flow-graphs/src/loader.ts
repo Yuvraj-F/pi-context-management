@@ -45,7 +45,8 @@ export function loadGraph(dir: string): LoadResult {
   return { ok: true, graph, issues, hashState: hashState(dir) };
 }
 
-/** Compare current file hashes against the approval record. */
+/** Compare current file hashes against the approval record. Approved iff the current file set and hashes
+ * are exactly the recorded ones — approve() records every file in the layer, referenced or not. */
 export function hashState(dir: string): "approved" | "unapproved" | "none" {
   const hp = hashesPath(dir);
   if (!existsSync(hp)) return "none";
@@ -55,20 +56,16 @@ export function hashState(dir: string): "approved" | "unapproved" | "none" {
   } catch {
     return "unapproved";
   }
-  const want: Record<string, true> = { "graph.json": true };
-  const graph = JSON.parse(readFileSync(join(dir, "graph.json"), "utf8")) as GraphFile;
-  for (const n of graph.nodes) if (n.file) want[n.file] = true;
-  for (const rel of Object.keys(want)) {
+  const current = walkFiles(dir);
+  if (current.length !== Object.keys(recorded.files ?? {}).length) return "unapproved";
+  for (const rel of current) {
     const p = join(dir, rel);
     if (!existsSync(p) || recorded.files[rel] !== hashFile(p)) return "unapproved";
   }
-  // every OTHER file in the editable layer must also be approved — a helper file that slipped in
-  // unhashed (or a change to one) is unapproved content, even if no node references it
-  for (const rel of walkFiles(dir)) if (!want[rel]) return "unapproved";
   return "approved";
 }
 
-function walkFiles(dir: string, base = ""): string[] {
+export function walkFiles(dir: string, base = ""): string[] {
   const out: string[] = [];
   let entries;
   try {

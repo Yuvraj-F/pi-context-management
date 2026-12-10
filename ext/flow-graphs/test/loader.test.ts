@@ -69,9 +69,27 @@ test("hash gate: none → approved after approve() → unapproved after a post-a
   assert.equal(hashState(dir), "unapproved");
 });
 
+test("approve() covers every file in the layer: a stray unreferenced file does not brick the graph", () => {
+  clean();
+  put("graph.json", JSON.stringify(seedGraph()));
+  put("pick-item.js", "export const pick = () => 1;\n");
+  const loaded = loadGraph(dir);
+  assert.ok(loaded.ok);
+  approve(dir, join(project, ".pi/graph/records"), loaded.graph);
+  // stray file appears AFTER approval — hashState may say unapproved, but a fresh approve() must
+  // clear it (previously approve() only hashed referenced files, so the stray stayed unhashable)
+  put("notes.md", "agent scratch\n");
+  approve(dir, join(project, ".pi/graph/records"), loaded.graph);
+  assert.equal(hashState(dir), "approved");
+  // and the warning validator names the stray at proposal time
+  const warns = unreferencedFiles(seedGraph(), { dir });
+  assert.equal(warns.length, 1);
+  assert.equal(warns[0].severity, "warning");
+  assert.match(warns[0].message, /notes\.md/);
+});
+
 test("edit validators require prediction, rationale, root-cause id, valid predictions", () => {
-  const base = { id: "e1", date: "d", rootCauseId: "rc-1", rootCause: "x", change: "y", rationale: "r", prediction: "p", predictions: [{ metric: "m", direction: "up", size: "+10%", window: "3 covering runs" }] };
-  // errors must be empty (the unknown-metric warning for a first metric is expected and fine)
+  const base = { id: "e1", date: "d", rootCauseId: "rc-1", rootCause: "x", change: "y", rationale: "r", prediction: "p", predictions: [{ metric: "rework-count", direction: "up", size: "+10%", window: "3 covering runs" }] };
   assert.deepEqual(runEditValidators(base as any, { dir: "/x" }).filter((i: any) => i.severity === "error"), []);
   const msgs = (r: any) => runEditValidators(r as any, { dir: "/x" }).map((i: any) => i.message).join("; ");
   assert.match(msgs({ ...base, prediction: "" }), /prediction/);
@@ -90,6 +108,7 @@ import { outputsMatchEdges } from "../src/validators/outputs-match-edges.ts";
 import { nodeFilesExist } from "../src/validators/node-files-exist.ts";
 import { nodeFilePath } from "../src/validators/node-file-path.ts";
 import { artifacts } from "../src/validators/artifacts.ts";
+import { unreferencedFiles } from "../src/validators/unreferenced-files.ts";
 import { editPrediction } from "../src/validators/edit-prediction.ts";
 import { editRationale } from "../src/validators/edit-rationale.ts";
 import { editRootCauseId } from "../src/validators/edit-root-cause-id.ts";
@@ -97,6 +116,6 @@ import { editPredictions } from "../src/validators/edit-predictions.ts";
 import { editPredictionMetrics } from "../src/validators/edit-prediction-metrics.ts";
 
 test("registry holds exactly the expected validators (a dropped file shows up here)", () => {
-  assert.deepEqual(graphValidators, [structural, reachability, loopThroughApproval, outputsMatchEdges, nodeFilesExist, nodeFilePath, artifacts]);
+  assert.deepEqual(graphValidators, [structural, reachability, loopThroughApproval, outputsMatchEdges, nodeFilesExist, nodeFilePath, artifacts, unreferencedFiles]);
   assert.deepEqual(editValidators, [editPrediction, editRationale, editRootCauseId, editPredictions, editPredictionMetrics]);
 });

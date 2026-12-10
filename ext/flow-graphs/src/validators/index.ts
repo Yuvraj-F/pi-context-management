@@ -8,6 +8,7 @@ import { outputsMatchEdges } from "./outputs-match-edges.ts";
 import { nodeFilesExist } from "./node-files-exist.ts";
 import { nodeFilePath } from "./node-file-path.ts";
 import { artifacts } from "./artifacts.ts";
+import { unreferencedFiles } from "./unreferenced-files.ts";
 import { editPrediction } from "./edit-prediction.ts";
 import { editRationale } from "./edit-rationale.ts";
 import { editRootCauseId } from "./edit-root-cause-id.ts";
@@ -22,6 +23,7 @@ export const graphValidators: GraphValidator[] = [
   nodeFilesExist,
   nodeFilePath,
   artifacts,
+  unreferencedFiles,
 ];
 
 export const editValidators: EditValidator[] = [

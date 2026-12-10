@@ -67,7 +67,7 @@ test("importApprovedNode: runs approved bytes, refuses modified files and relati
 
 const edit: EditRecord = {
   id: "e1", date: "", version: 0, rootCauseId: "rc-test", rootCause: "r", change: "c", rationale: "why", prediction: "p",
-  predictions: [{ metric: "steps", direction: "down", size: "-1", window: "3 covering runs" }],
+  predictions: [{ metric: "rework-count", direction: "down", size: "-1", window: "3 covering runs" }],
 };
 
 test("applyStaged: refuses when staging changed after the dialog snapshot", () => {
@@ -86,7 +86,7 @@ test("edit validators: blank root-cause id and malformed predictions are errors"
   assert.deepEqual(errs(edit), []);
   assert.equal(errs({ ...edit, rootCauseId: "" }).length, 1);
   assert.equal(errs({ ...edit, rootCauseId: "Not Kebab" }).length, 1);
-  assert.equal(errs({ ...edit, predictions: [{ metric: "steps", direction: "sideways" as never, size: "", window: "w" }] }).length, 2);
+  assert.equal(errs({ ...edit, predictions: [{ metric: "rework-count", direction: "sideways" as never, size: "", window: "w" }] }).length, 2);
 });
 
 test("node-file-path: escapes and absolute paths are errors, in-layer paths pass", () => {
