@@ -28,6 +28,7 @@ not in prose.
 node --test ext/memory/test/*.test.ts ext/workspace/test/*.test.ts ext/think/test/*.test.ts ext/context-management/test/*.test.ts
 node --test ext/flow/test/*.test.ts ext/flow-graphs/test/*.test.ts
 node ext/flow/test/e2e-rpc.mjs "<goal>"                  # real pi + local llama server, plays the user over RPC
+node ext/memory/test/e2e-rpc.mjs                         # real pi over RPC: file-tied memory loop (store → inject → block)
 ```
 
 ## Other directories

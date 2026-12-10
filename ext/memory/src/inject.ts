@@ -14,7 +14,7 @@
 import { readFileSync } from "node:fs";
 import { appendFileSync } from "node:fs";
 import { INJECTION_LOG_NAME } from "./constants.ts";
-import { ENTRY_BULLET_RE, displayPath, type BindingsData, type NoteRecord } from "./bindings.ts";
+import { ENTRY_BULLET_RE, collectPaths, displayPath, lookupPath, type BindingsData, type NoteRecord } from "./bindings.ts";
 
 const KIND_RANK: Record<string, number> = { pitfall: 3, decision: 2, fact: 1, finding: 0, task: 1 };
 
@@ -109,3 +109,60 @@ export function countHits(data: BindingsData, hits: InjectionHit[], today: strin
     }
   }
 }
+
+// ---- pure decision (framework layer, fake-tested): the adapter executes what this returns ----
+
+export type InjectionAction =
+  | { action: "none" }
+  | { action: "block"; packet: string; hits: InjectionHit[] }
+  | { action: "inject"; packet: string; hits: InjectionHit[] };
+
+/**
+ * Decide what a tool call touching bound paths does. Pure: no fs, no pi. The adapter applies the
+ * side effects (block the call / sendMessage / save counters / log lines) and owns the per-prompt
+ * dedup state (injectedPaths, presentedPaths) that is passed in.
+ */
+export function decideInjection(
+  data: BindingsData,
+  opts: {
+    toolName: string;
+    args: any;
+    cwd: string;
+    /** Store root, for reading note prose at packet build time. */
+    root: string;
+    /** Paths already injected this prompt (once-per-file-per-turn). */
+    injectedPaths: Set<string>;
+    /** Paths whose bound notes were shown via a block (the re-send always passes). */
+    presentedPaths: Set<string>;
+  },
+): InjectionAction {
+  if (!Object.keys(data.notes).length) return { action: "none" };
+  const touched = collectPaths(opts.toolName, opts.args, opts.cwd);
+  if (!touched.length) return { action: "none" };
+  const hits: InjectionHit[] = [];
+  const seenIds = new Set<string>();
+  for (const p of touched) {
+    for (const h of lookupPath(data, opts.cwd, p)) {
+      if (!seenIds.has(h.id)) {
+        seenIds.add(h.id);
+        hits.push({ ...h, via: p });
+      }
+    }
+  }
+  if (!hits.length) return { action: "none" };
+  const mutatingFileTool = isMutatingTool(opts.toolName, opts.args);
+  if (mutatingFileTool && !hits.every((h) => opts.presentedPaths.has(h.via))) {
+    return { action: "block", packet: buildPacket(opts.cwd, hits, opts.root), hits };
+  }
+  const fresh = hits.filter((h) => !opts.injectedPaths.has(h.via));
+  if (!fresh.length) return { action: "none" };
+  return { action: "inject", packet: buildPacket(opts.cwd, fresh, opts.root), hits: fresh };
+}
+
+/** Edit/write-like tools block once; bash and reads inject without blocking. */
+function isMutatingTool(name: string, args: any): boolean {
+  if (name === "bash" || READ_ONLY_RE.test(name)) return false;
+  return true; // edit, write and any other non-read tool
+}
+
+const READ_ONLY_RE = /^(read|grep|find|ls|glob|memory_search|web_?(fetch|search)|comfy_(list|inspect|get|status|view|search|log)\w*)$/;

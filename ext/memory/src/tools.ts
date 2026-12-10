@@ -18,12 +18,19 @@ const PROV = { type: "string", enum: ["user", "inferred"], description: '"user" 
 const TASK = str("Optional task slug: target tasks/<slug>/<file> instead of the root-level file (for overview.md, edit that task's own Goal/State/Next steps).");
 
 type Ctx = { cwd: string };
+/** One object instead of positional args: adding a field can't be silently dropped by a run() closure
+ * (the dropped-trailing-arg bug class — see pitfalls: tools.ts cwd drop, found by live RPC e2e). */
+export interface MemoryToolCtx {
+  root: string;
+  cwd: string;
+  today: string;
+}
 interface Def {
   name: string;
   label: string;
   description: string;
   parameters: Record<string, unknown>;
-  run: (root: string, params: any, today: string, cwd: string) => TxnResult | string;
+  run: (ctx: MemoryToolCtx, params: any) => TxnResult | string;
 }
 
 const DEFS: Def[] = [
@@ -32,7 +39,7 @@ const DEFS: Def[] = [
     label: "Memory Search",
     description: "Search project memory by keywords. Returns the best-matching sections verbatim with path:lines, or NOTHING FOUND. Use before reading files when you do not know where something is.",
     parameters: { type: "object", properties: { query: str("Keywords, e.g. 'llama slot context cache'."), limit: { type: "integer", description: "Max sections to return (default 5)." } }, required: ["query"] },
-    run: (root, p) => searchMemory(root, p.query ?? "", Math.min(Math.max(Number(p.limit) || 5, 1), 10)),
+    run: (ctx, p) => searchMemory(ctx.root, p.query ?? "", Math.min(Math.max(Number(p.limit) || 5, 1), 10)),
   },
   {
     name: "memory_add",
@@ -53,14 +60,14 @@ const DEFS: Def[] = [
       },
       required: ["kind", "title", "text", "provenance"],
     },
-    run: (root, p, today, cwd) => addEntry(root, p, today, cwd),
+    run: (ctx, p) => addEntry(ctx.root, p, ctx.today, ctx.cwd),
   },
   {
     name: "memory_fact",
     label: "Memory Fact",
     description: "Set a current truth. Replaces the existing fact with the same key, or adds it. One line of text. Replacing shows you the stored text first and saves nothing; re-send to save.",
     parameters: { type: "object", properties: { key: str("Short stable name of the fact, e.g. 'llama server flags'."), text: str("The fact, one line."), provenance: PROV, task: TASK }, required: ["key", "text", "provenance"] },
-    run: (root, p, today) => setFact(root, p, today),
+    run: (ctx, p) => setFact(ctx.root, p, ctx.today),
   },
   {
     name: "memory_task",
@@ -78,7 +85,7 @@ const DEFS: Def[] = [
       },
       required: ["slug"],
     },
-    run: (root, p, today) => setTask(root, p, today),
+    run: (ctx, p) => setTask(ctx.root, p, ctx.today),
   },
   {
     name: "memory_edit",
@@ -89,7 +96,7 @@ const DEFS: Def[] = [
       properties: { file: str("decisions.md, facts.md, pitfalls.md, findings.md (or another root *.md); or overview.md together with task to edit that task's own file."), heading: str("The section's title, with or without its leading date; for overview.md: Goal, State or Next steps."), text: str("New body for the section. No headings."), task: TASK },
       required: ["file", "heading", "text"],
     },
-    run: (root, p, today) => editSection(root, p, today),
+    run: (ctx, p) => editSection(ctx.root, p, ctx.today),
   },
 ];
 
@@ -102,19 +109,18 @@ export function createTools() {
     parameters: d.parameters,
     executionMode: "sequential",
     async execute(_id: string, params: any, _signal: unknown, _onUpdate: unknown, ctx: Ctx) {
-      const root = storeRootOf(ctx.cwd);
-      const today = localDate();
+      const mctx = { root: storeRootOf(ctx.cwd), cwd: ctx?.cwd ?? process.cwd(), today: localDate() };
       let res: TxnResult | string;
       try {
-        const held = gateCheck(d.name, root, params);
+        const held = gateCheck(d.name, mctx.root, params);
         if (held) return { content: [{ type: "text" as const, text: `NOT saved: ${held}` }], details: {}, isError: true };
-        res = d.run(root, params ?? {}, today, ctx?.cwd ?? process.cwd());
-        if (typeof res !== "string" && res.ok) gateWritten(d.name, root, params);
+        res = d.run(mctx, params ?? {});
+        if (typeof res !== "string" && res.ok) gateWritten(d.name, mctx.root, params);
       } catch (e) {
         res = { ok: false, message: `error: ${(e as Error).message}`, changed: [] };
       }
       if (typeof res === "string") return { content: [{ type: "text" as const, text: res }], details: {} };
-      appendAudit(root, { time: new Date().toISOString(), tool: d.name, request: params ?? {}, ok: res.ok, outcome: res.message, changed: res.changed });
+      appendAudit(mctx.root, { time: new Date().toISOString(), tool: d.name, request: params ?? {}, ok: res.ok, outcome: res.message, changed: res.changed });
       const text = res.ok ? `saved (${res.changed.join(", ")})` : `NOT saved: ${res.message}`;
       return { content: [{ type: "text" as const, text }], details: { changed: res.changed }, isError: !res.ok };
     },

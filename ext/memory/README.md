@@ -73,10 +73,10 @@ tasks/archive/<slug>/             archived done tasks (whole dir)
 | `src/lint.ts` · `rollup.ts` | Lint rules · archive of old done tasks. |
 | `src/txn.ts` | `commitFiles`: write → lint → keep or restore. The only code path that writes memory files for the tools. |
 | `src/ops.ts` | `addEntry`, `setFact`, `setTask`, `editSection`: build new contents, delegate to `txn`. `addEntry` writes ID markers and registers sidecar bindings. |
-| `src/tools.ts` · `search.ts` · `audit.ts` | Tool definitions (JSON-schema params) · keyword search · audit log. |
+| `src/tools.ts` · `search.ts` · `audit.ts` | Tool definitions (JSON-schema params; run() takes one typed MemoryToolCtx object — never positional args, they get dropped by closures) · keyword search · audit log. |
 | `src/gate.ts` | Read-before-replace gate for the replacing tools. |
 | `src/bindings.ts` | Sidecar bindings.json (path → note, hashes, counters), entry markers, path collector. |
-| `src/inject.ts` | Injection packets (budget/priority), note prose lookup, injection log. |
+| `src/inject.ts` | Injection packets (budget/priority), note prose lookup, injection log, and the pure `decideInjection` (framework layer — the adapter in index.ts applies its side effects). |
 | `src/checkpoint.ts` | Which calls count as changes; the end-of-run checkpoint text. |
 | `src/taskstate.ts` | The active-task State/Next steps block added to the prompt. |
 | `src/guard.ts` · `enabled.ts` | Lock-down checks · on/off state. |
@@ -89,3 +89,6 @@ tasks/archive/<slug>/             archived done tasks (whole dir)
   `node --test`. Only `index.ts` has a type-only import of the pi API.
 - Code docs (this README, comments) live outside the store; the store holds only memory content.
 - Behavior changes need a test: `node --test ext/memory/test/*.test.ts` (temp projects in `test/.tmp`, gitignored).
+- Tool-behavior changes also need the live e2e: `node ext/memory/test/e2e-rpc.mjs` (real pi over RPC in a fresh
+  tmp dir, needs the local llama server; NOT part of node --test). It exercises the full hop unit tests miss
+  (tool registration → ajv validation → execute) — the layer where the dropped-cwd bug lived.

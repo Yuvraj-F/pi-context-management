@@ -12,8 +12,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BUDGET_BYTES, BUDGET_LINES, LINT_CAP_PER_PROMPT, LINT_CAP_PER_SIGNATURE } from "./src/constants.ts";
 import { MEMORY_WRITE_TOOLS, bindingHint, checkpointText, callKey, isMutating, type Call } from "./src/checkpoint.ts";
-import { collectPaths, displayPath, loadBindings, lookupPath } from "./src/bindings.ts";
-import { buildPacket, countHits, logInjection, type InjectionHit } from "./src/inject.ts";
+import { collectPaths, displayPath, loadBindings } from "./src/bindings.ts";
+import { countHits, decideInjection, logInjection } from "./src/inject.ts";
 import { resetGate } from "./src/gate.ts";
 import { WRITE_TRIGGER_RE, WRITE_TRIGGER_TEXT, loadRules } from "./src/contract.ts";
 import { inactiveReason, setOff } from "./src/enabled.ts";
@@ -128,50 +128,40 @@ export default function (pi: ExtensionAPI) {
     else delete sections.memory_write_hint;
   });
 
-  // File-tied memory: surface notes bound to paths a tool call touches. Edit/write calls are
-  // BLOCKED once with the notes attached (re-send passes); reads and bash get a non-blocking
-  // message. Once per file per prompt; every injection lands in the injection log.
+  // File-tied memory: the decision is pure (src/inject.ts decideInjection, fake-tested); this adapter
+  // applies the side effects: block the call, sendMessage, save counters, write the log.
   pi.on("tool_call", (event, ctx) => {
     try {
       if (unlocked() || inactiveReason(ctx.cwd) !== null) return;
       const root = storeRootOf(ctx.cwd);
       const data = loadBindings(root);
-      if (!Object.keys(data.notes).length) return;
-      const touched = collectPaths(event.toolName, event.input, ctx.cwd);
-      if (!touched.length) return;
-      const hits: InjectionHit[] = [];
-      const seenIds = new Set<string>();
-      for (const p of touched) {
-        for (const h of lookupPath(data, ctx.cwd, p)) {
-          if (!seenIds.has(h.id)) {
-            seenIds.add(h.id);
-            hits.push({ ...h, via: p });
-          }
-        }
-      }
-      if (!hits.length) return;
+      const d = decideInjection(data, {
+        toolName: event.toolName,
+        args: event.input,
+        cwd: ctx.cwd,
+        root,
+        injectedPaths,
+        presentedPaths,
+      });
+      if (d.action === "none") return;
       const today = localDate();
-      const mutatingFileTool = isMutating(event.toolName, event.input) && event.toolName !== "bash";
-      const packet = buildPacket(ctx.cwd, hits, root);
-      if (mutatingFileTool && !hits.every((h) => presentedPaths.has(h.via))) {
-        for (const h of hits) {
+      if (d.action === "block") {
+        for (const h of d.hits) {
           presentedPaths.add(h.via);
           logInjection(root, { ts: new Date().toISOString(), note: h.id, path: h.via, mode: "block", stale: h.stale });
         }
-        countHits(data, hits, today);
+        countHits(data, d.hits, today);
         try { saveBindings(root, data); } catch { /* best effort */ }
-        telemetry(pi, "block", { tool: event.toolName, notes: hits.map((h) => h.id) });
-        return { block: true, reason: `NOT executed — file-tied memory notes about the file(s) you are about to change follow. Re-send the call unchanged if it is still appropriate.\n\n${packet}` };
+        telemetry(pi, "block", { tool: event.toolName, notes: d.hits.map((h) => h.id) });
+        return { block: true, reason: `NOT executed — file-tied memory notes about the file(s) you are about to change follow. Re-send the call unchanged if it is still appropriate.\n\n${d.packet}` };
       }
-      // Non-blocking: once per touched file per prompt.
-      const fresh = hits.filter((h) => !injectedPaths.has(h.via));
-      if (!fresh.length) return;
-      for (const h of fresh) injectedPaths.add(h.via);
-      countHits(data, fresh, today);
+      // inject (non-blocking, visible in chat)
+      for (const h of d.hits) injectedPaths.add(h.via);
+      countHits(data, d.hits, today);
       try { saveBindings(root, data); } catch { /* best effort */ }
-      for (const h of fresh) logInjection(root, { ts: new Date().toISOString(), note: h.id, path: h.via, mode: "inject", stale: h.stale });
-      telemetry(pi, "inject", { tool: event.toolName, notes: fresh.map((h) => h.id) });
-      pi.sendMessage({ customType: "memory-bind", content: packet, display: true });
+      for (const h of d.hits) logInjection(root, { ts: new Date().toISOString(), note: h.id, path: h.via, mode: "inject", stale: h.stale });
+      telemetry(pi, "inject", { tool: event.toolName, notes: d.hits.map((h) => h.id) });
+      pi.sendMessage({ customType: "memory-bind", content: d.packet, display: true });
     } catch {
       // injection must never break a tool call
     }
