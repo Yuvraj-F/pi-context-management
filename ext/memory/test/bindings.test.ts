@@ -236,3 +236,57 @@ test("injection wiring: block-on-edit re-sends through, read injects once per pr
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+// ---- replay test (memory-schema.md §7): tricky path shapes must reach the right notes ----
+test("replay: normalization variants fire the right notes and nothing else", async () => {
+  const cwd = tmpProject();
+  const root = storeRootOf(cwd);
+  try {
+    ensureStore(root);
+    put(cwd, { "src/a.ts": "v1\n", "src/deep/b.ts": "x\n", "tests/t.ts": "y\n" });
+    mkdirSync(join(cwd, "lnk"));
+    try { rmSync(join(cwd, "lnk/src"), { recursive: true, force: true }); } catch { /* fresh */ }
+    writeFileSync(join(cwd, "lnk/src"), ""); // placeholder replaced by symlink below
+    rmSync(join(cwd, "lnk/src"));
+    try { (await import("node:fs")).symlinkSync(join(cwd, "src"), join(cwd, "lnk/src")); } catch { /* fs may not allow */ }
+    for (const [kind, title, paths] of [
+      ["pitfall", "note a", ["src/a.ts"]],
+      ["decision", "note src dir", ["src"]],
+      ["finding", "note tests", ["tests/t.ts"]],
+    ] as Array<[any, string, string[]]>) {
+      const r = addEntry(root, { kind, title, text: "probe", provenance: "user", paths }, T, cwd);
+      assert.equal(r.ok, true, r.message);
+    }
+    const h = fakePi();
+    memory(h.pi);
+    const ctx = { cwd, ui: { notify() {} } };
+    await h.fire("before_agent_start", { systemPromptOptions: { sections: {} }, messageType: "user", prompt: "go" }, ctx);
+
+    let n = 0;
+    const notesTouched = async (tool: string, input: any) => {
+      n += 1;
+      await h.fire("before_agent_start", { systemPromptOptions: { sections: {} }, messageType: "user", prompt: `case ${n}` }, ctx); // fresh dedup per case
+      const before = h.sent.length;
+      const blocked = await h.fire("tool_call", { toolName: tool, input }, ctx);
+      const text = blocked?.reason ?? h.sent.slice(before).filter((m: any) => m.customType === "memory-bind").at(-1)?.content ?? "";
+      return [...text.matchAll(/\[([PDFK]-\d+) ·/g)].map((m) => m[1]);
+    };
+    // relative with ./ and .. resolves to the same file
+    assert.deepEqual(await notesTouched("read", { path: "./src/../src/a.ts" }), ["P-1", "D-1"]);
+    // absolute path, same file
+    assert.deepEqual(await notesTouched("read", { path: join(cwd, "src/a.ts") }).then((x: any) => x), ["P-1", "D-1"].length ? ["P-1", "D-1"] : []);
+    // bash relative token reaches the note (non-blocking message)
+    assert.deepEqual(await notesTouched("bash", { command: "wc -l src/a.ts" }), ["P-1", "D-1"]);
+    // deep file only fires the dir note
+    assert.deepEqual(await notesTouched("read", { path: "src/deep/b.ts" }), ["D-1"]);
+    // tests file fires its own note only
+    assert.deepEqual(await notesTouched("edit", { path: "tests/t.ts" }), ["F-1"]);
+    // symlinked path lands on the real file's notes (when symlinks are supported)
+    const note = await notesTouched("read", { path: "lnk/src/a.ts" });
+    if ((await import("node:fs")).existsSync(join(cwd, "lnk/src/a.ts"))) assert.deepEqual(note, ["P-1", "D-1"]);
+    // unrelated path: nothing
+    assert.deepEqual(await notesTouched("read", { path: "README.md" }), []);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
