@@ -10,7 +10,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "
 import { join } from "node:path";
 import { loadGraph, graphDir, hashFile } from "./loader.ts";
 import { appendEdit, approve } from "./records.ts";
-import type { EditRecord, Issue } from "./types.ts";
+import type { CoverageOps, EditRecord, Issue } from "./types.ts";
 
 export const stagingDir = (project: string) => join(project, ".pi/graph/staging");
 
@@ -48,6 +48,8 @@ export function applyStaged(project: string, edit: EditRecord, shown?: Record<st
   }
   const r = loadGraph(staged);
   if (!r.ok) throw new Error(`staged graph invalid: ${r.error}`);
+  // coverage ops must be derived from the live↔staged diff BEFORE the swap (after it both sides are equal)
+  const coverage: CoverageOps = graphDiff(project);
   // copy to a sibling then rename-swap: the live layer is never absent for longer than one rename
   // (delete-then-copy left a window where a failure meant no live graph at all)
   const incoming = live + ".incoming";
@@ -59,7 +61,7 @@ export function applyStaged(project: string, edit: EditRecord, shown?: Record<st
   rmSync(outgoing, { recursive: true, force: true });
   rmSync(staged, { recursive: true, force: true });
   const version = approve(live, join(live, "..", "records"), r.graph);
-  appendEdit(join(live, "..", "records"), { ...edit, version });
+  appendEdit(join(live, "..", "records"), { ...edit, version, coverage });
 }
 
 function renamable(from: string, to: string) {
@@ -76,13 +78,7 @@ function renamable(from: string, to: string) {
 
 /** Coverage ops derived from the live↔staged graph diff (+ node-file hash comparison): which nodes/edges the edit
  * touches, so a run "covers" the edit if it executes a touched node or crosses an added edge. */
-export function graphDiff(project: string): {
-  addedNodes: string[];
-  removedNodes: string[];
-  changedNodes: string[];
-  addedEdges: Array<{ from: string; label: string; to: string }>;
-  removedEdges: Array<{ from: string; label: string; to: string }>;
-} {
+export function graphDiff(project: string): CoverageOps {
   const live = loadGraph(graphDir(project));
   const staged = loadGraph(stagingDir(project));
   const lg = live.ok ? live.graph : { nodes: [], edges: [] } as never;

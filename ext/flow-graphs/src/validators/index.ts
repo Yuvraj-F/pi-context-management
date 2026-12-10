@@ -12,6 +12,7 @@ import { editPrediction } from "./edit-prediction.ts";
 import { editRationale } from "./edit-rationale.ts";
 import { editRootCauseId } from "./edit-root-cause-id.ts";
 import { editPredictions } from "./edit-predictions.ts";
+import { editPredictionMetrics } from "./edit-prediction-metrics.ts";
 
 export const graphValidators: GraphValidator[] = [
   structural,
@@ -28,4 +29,5 @@ export const editValidators: EditValidator[] = [
   editRationale,
   editRootCauseId,
   editPredictions,
+  editPredictionMetrics,
 ];

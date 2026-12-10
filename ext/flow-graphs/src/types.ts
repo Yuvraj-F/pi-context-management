@@ -78,6 +78,16 @@ export interface Prediction {
   window: string;
 }
 
+/** Which nodes/edges an edit touches, derived from the live↔staged diff at approval time (editFlow.graphDiff).
+ * A run "covers" the edit when it executes a touched node or crosses an added edge. */
+export interface CoverageOps {
+  addedNodes: string[];
+  removedNodes: string[];
+  changedNodes: string[];
+  addedEdges: Array<{ from: string; label: string; to: string }>;
+  removedEdges: Array<{ from: string; label: string; to: string }>;
+}
+
 /** An agent-proposed graph edit, as data (keep-forever interface). */
 export interface EditRecord {
   id: string;
@@ -94,6 +104,8 @@ export interface EditRecord {
   prediction: string;
   /** structured, mechanically judgeable predictions (the SIM measurement design) */
   predictions: Prediction[];
+  /** touched nodes/edges at approval time (applyStaged derives it from graphDiff); absent on seed installs */
+  coverage?: CoverageOps;
 }
 
 /** One completed run, facts only — no judgment (the SIM measurement design). */
@@ -119,6 +131,8 @@ export interface RunRecord {
   gitEnd?: string;
   /** per-node trace detail, sufficient for later collector backfill */
   trace: NodeTrace[];
+  /** which earlier edits this run covered (executed a touched node / crossed an added edge), computed at run end */
+  coveredEdits?: Array<{ editId: string; nodes: string[]; edges: string[] }>;
 }
 
 /** Per-node execution detail. LLM nodes reference the pi session (no prompt duplication); code nodes keep before/after. */

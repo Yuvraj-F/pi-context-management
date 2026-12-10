@@ -23,7 +23,8 @@ import { appendEvent, readEvents, unfinishedRuns, type RunEnd } from "./src/even
 import { GRAPH_REFERENCE } from "./src/reference.ts";
 import { enterNode, missingRequiredFor, recordArtifacts, resolveInputs } from "./src/artifacts.ts";
 import { entriesSince, lastTurnText, sessionRef, type EntryLike } from "./src/capture.ts";
-import { appendRunRecord, readVersion } from "./src/records.ts";
+import { appendRunRecord, readEdits, readVersion } from "./src/records.ts";
+import { coveredEditsForRun } from "./src/coverage.ts";
 import type { EditRecord, NodeTrace, Prediction, RunRecord } from "./src/types.ts";
 import { changed, graphPathReason, guardActive, guardDirs, restore, snap, type Snap } from "./src/guard.ts";
 
@@ -337,6 +338,8 @@ export default function (pi: ExtensionAPI) {
       gitEnd: gitHash(project),
       trace: run.trace,
       };
+      // measurement design: which earlier edits this run exercised (pure fn, computed here once per run)
+      rec.coveredEdits = coveredEditsForRun(readEdits(recordsDir(project)), rec);
       appendRunRecord(recordsDir(project), rec);
     } catch (e) {
       // never let record-writing break the run completion or swallow the completion notify

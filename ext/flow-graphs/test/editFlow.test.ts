@@ -81,8 +81,8 @@ test("applyStaged swaps staging in, records hashes and the edit; loadGraph says 
   const r = loadGraph(join(p, ".pi/graph/nodes"));
   assert.equal(r.ok, true, r.ok ? "" : r.error);
   assert.equal((r as any).hashState, "approved");
-  // edit recorded, version-stamped by applyStaged (first approval → version 1)
-  assert.deepEqual(readEdits(join(p, ".pi/graph/records")), [{ ...edit, version: 1 }]);
+  // edit recorded, version-stamped by applyStaged (first approval → version 1), with coverage ops (no diff: only graph.json's name changed... which IS a graph.json change but no node/edge ops)
+  assert.deepEqual(readEdits(join(p, ".pi/graph/records")), [{ ...edit, version: 1, coverage: { addedNodes: [], removedNodes: [], changedNodes: [], addedEdges: [], removedEdges: [] } }]);
   rmSync(p, { recursive: true, force: true });
 });
 

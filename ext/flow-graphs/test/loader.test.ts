@@ -71,7 +71,8 @@ test("hash gate: none → approved after approve() → unapproved after a post-a
 
 test("edit validators require prediction, rationale, root-cause id, valid predictions", () => {
   const base = { id: "e1", date: "d", rootCauseId: "rc-1", rootCause: "x", change: "y", rationale: "r", prediction: "p", predictions: [{ metric: "m", direction: "up", size: "+10%", window: "3 covering runs" }] };
-  assert.deepEqual(runEditValidators(base as any, { dir: "/x" }), []);
+  // errors must be empty (the unknown-metric warning for a first metric is expected and fine)
+  assert.deepEqual(runEditValidators(base as any, { dir: "/x" }).filter((i: any) => i.severity === "error"), []);
   const msgs = (r: any) => runEditValidators(r as any, { dir: "/x" }).map((i: any) => i.message).join("; ");
   assert.match(msgs({ ...base, prediction: "" }), /prediction/);
   assert.match(msgs({ ...base, rationale: "" }), /rationale/);
@@ -93,8 +94,9 @@ import { editPrediction } from "../src/validators/edit-prediction.ts";
 import { editRationale } from "../src/validators/edit-rationale.ts";
 import { editRootCauseId } from "../src/validators/edit-root-cause-id.ts";
 import { editPredictions } from "../src/validators/edit-predictions.ts";
+import { editPredictionMetrics } from "../src/validators/edit-prediction-metrics.ts";
 
 test("registry holds exactly the expected validators (a dropped file shows up here)", () => {
   assert.deepEqual(graphValidators, [structural, reachability, loopThroughApproval, outputsMatchEdges, nodeFilesExist, nodeFilePath, artifacts]);
-  assert.deepEqual(editValidators, [editPrediction, editRationale, editRootCauseId, editPredictions]);
+  assert.deepEqual(editValidators, [editPrediction, editRationale, editRootCauseId, editPredictions, editPredictionMetrics]);
 });
